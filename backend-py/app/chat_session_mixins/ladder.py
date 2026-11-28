@@ -195,6 +195,28 @@ class LadderMixin:
         if turn is not None and turn.active and wire is not None:
             turn.observe(wire)
 
+    async def _ladder_stall_check(self) -> None:
+        """After each message of the turn: a turn that fails again and again, repeats the same tool, or has run very long (the
+        limits in app/claude_ladder.py) is moved up to the top model at once, in the middle of the turn -- the session is the
+        same, the next call is made by the stronger model. The end-of-turn verifier never sees such a turn in time: it is only
+        asked when the turn ends."""
+        turn = self._ladder
+        if turn is None or not turn.active:
+            return
+        try:
+            reason = turn.stall_reason()
+            if not reason:
+                return
+            was = turn.model
+            turn.raise_to_top(reason)
+            if await self._ladder_set_model(turn.model):
+                log_event("engine", "claude_ladder_stall_raised", tab_id=self.tab_id, frm=was, to=turn.model, reason=reason,
+                          calls=turn.calls, failures=turn.failures)
+            else:
+                turn.rung = claude_ladder.rung_index(was) or 0       # could not switch: the turn stays where it was
+        except Exception as exc:  # noqa: BLE001 -- the turn goes on as it was
+            log_event("engine", "claude_ladder_stall_check_failed", tab_id=self.tab_id, error=str(exc)[:200])
+
     def _ladder_hold(self, wire: dict[str, Any] | None) -> bool:
         """True: this assistant message waits for the verdict (it is kept, not sent)."""
         turn = self._ladder

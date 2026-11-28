@@ -327,3 +327,87 @@ def test_real_message_descends_only_after_raised_work(monkeypatch):
     s._ladder_raised_calls = 8
     run(s._ladder_before_yield(user_item()))
     assert s.client.models == ["haiku"] and s._ladder_raised_calls == 0
+
+
+# --- the stall guard: a turn going round in circles is raised to the top rung in the middle of it ------------------
+
+def result_wire(call_id, content, is_error=False):
+    block = {"type": "tool_result", "tool_use_id": call_id, "content": content}
+    if is_error:
+        block["is_error"] = True
+    return {"type": "user", "message": {"content": [block]}}
+
+
+def call(turn, n, name="viewer_restart", content='{"ok":true,"level":"main","errors":[]}'):
+    turn.observe({"type": "assistant", "message": {"content": [{"type": "tool_use", "id": f"c{n}", "name": name, "input": {"n": n}}]}})
+    turn.observe(result_wire(f"c{n}", content))
+
+
+def test_result_failed_reads_the_flag_and_the_words():
+    assert cl.result_failed({"is_error": True, "content": "x"})
+    assert cl.result_failed({"content": 'unknown command "edit.entity.set"'})
+    assert cl.result_failed({"content": "the game is not running in the viewer: viewer_restart first"})
+    assert cl.result_failed({"content": '{"ok":false}'})
+    assert not cl.result_failed({"content": '{"ok":true,"level":"main","errors":[]}'})
+    assert not cl.result_failed({"content": "built drag-race-0.2.0.fex: 12.6 KB"})
+
+
+def test_stall_by_failures():
+    turn = cl.LadderTurn(user_text="x")
+    for n in range(3):
+        call(turn, n, name=f"t{n}", content="HTTP 404")
+    assert turn.stall_reason() == ""
+    call(turn, 3, name="t3", content="HTTP 404")
+    assert "4 tool calls failed" in turn.stall_reason()
+
+
+def test_stall_by_the_same_tool_over_time():
+    turn = cl.LadderTurn(user_text="x")
+    for n in range(8):
+        call(turn, n)                                   # eight restarts that all went well
+    assert turn.stall_reason(now=turn.began_at + 100) == ""          # quick: a loop, but not for long
+    assert "viewer_restart called 8 times" in turn.stall_reason(now=turn.began_at + 300)
+
+
+def test_stall_by_a_long_turn_needs_failures_or_a_loop():
+    turn = cl.LadderTurn(user_text="x")
+    for n in range(30):
+        turn.observe(tool_wire(f"w{n}"))                # 30 calls (all "Bash")
+        turn.observe(result_wire(f"w{n}", "fine"))
+    turn.tool_counts = {f"t{i}": 1 for i in range(30)}  # thirty different tools: no loop, no failure
+    assert turn.stall_reason(now=turn.began_at + 3000) == ""
+    turn.failures = 1
+    assert "calls in" in turn.stall_reason(now=turn.began_at + 3000)
+    assert turn.stall_reason(now=turn.began_at + 100) == ""
+
+
+def test_stall_not_on_the_top_rung_or_twice():
+    turn = cl.LadderTurn(user_text="x", rung=2)
+    turn.failures = 10
+    assert turn.stall_reason() == ""
+    turn = cl.LadderTurn(user_text="x")
+    turn.failures = 10
+    turn.raise_to_top("why")
+    assert turn.is_top and turn.stalled and turn.escalations[-1].startswith("haiku: stalled")
+
+
+def test_stall_check_raises_the_session_to_the_top_model():
+    session = Session()
+    run(session._ladder_before_yield(user_item()))
+    turn = session._ladder
+    assert turn is not None and turn.model == "haiku"
+    turn.failures = 5
+    run(session._ladder_stall_check())
+    assert turn.is_top and session._ladder_model == "opus" and session.client.models[-1] == "opus"
+    run(session._ladder_stall_check())                   # raised once only
+    assert session.client.models.count("opus") == 1
+    assert not session._ladder_hold(text_wire("on the top rung nothing is held"))
+
+
+def test_stall_check_leaves_the_turn_if_the_switch_fails():
+    session = Session(FakeClient())
+    run(session._ladder_before_yield(user_item()))
+    session.client.fail = True
+    session._ladder.failures = 5
+    run(session._ladder_stall_check())
+    assert session._ladder.model == "haiku"

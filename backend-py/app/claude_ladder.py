@@ -18,6 +18,7 @@ from __future__ import annotations
 
 import json
 import re
+import time
 from dataclasses import dataclass, field
 from typing import Any
 
@@ -32,6 +33,27 @@ NO_UPDATE_SENTINEL = "[[NO_UPDATE]]"
 CACHE_TTL_S = 300
 # Calls made on the raised rungs after which going back down pays for the rewrite (a turn is ~12 calls).
 DESCEND_MIN_CALLS = 6
+# A turn that is going round in circles is handed to the top rung without waiting for its end (2026-11-28: a turn on a
+# simple matter -- grass showing through asphalt -- made 39 calls and 8 restarts of the game in 14.7 minutes on Sonnet,
+# one failed tool call, and no verdict was ever asked because the turn had not ended). Any one of these raises it:
+STALL_FAILURES = 4                 # tool calls that came back as failures
+STALL_REPEATS = 6                  # the same tool called this many times (an attempt-and-check loop) ...
+STALL_REPEAT_AFTER_S = 240         # ... after at least this long
+STALL_LONG_S = 480                 # a turn this long, with at least STALL_LONG_CALLS calls, and a failure or a loop in it
+STALL_LONG_CALLS = 25
+# What a tool result that did not work looks like (its first lines only).
+_FAILED_RESULT = re.compile(
+    r'"ok"\s*:\s*false|\btimed out\b|\bunknown command\b|\bHTTP [45]\d\d\b|^\s*error\b|\bnot found\b|\bis outside the project\b'
+    r'|\bis not running\b|\bwas stopped\b|\bis a binary file\b|\bfailed\b|\bcannot\b',
+    re.IGNORECASE,
+)
+
+
+def result_failed(block: dict[str, Any]) -> bool:
+    """Whether a tool_result block reports a failure: the tool's own flag, or the words a failed call answers with."""
+    if block.get("is_error"):
+        return True
+    return bool(_FAILED_RESULT.search(_result_text(block.get("content"))[:400]))
 
 
 @dataclass
@@ -52,6 +74,12 @@ class LadderTurn:
     escalations: list[str] = field(default_factory=list)
     # Model calls made in this turn (all rungs), for may_descend.
     calls: int = 0
+    # The turn's progress, for stall_reason: when it began, how many tool calls failed, how often each tool was called.
+    began_at: float = field(default_factory=time.monotonic)
+    failures: int = 0
+    tool_counts: dict[str, int] = field(default_factory=dict)
+    # Set once the stall guard has raised this turn to the top rung (it is raised only once).
+    stalled: bool = False
 
     @property
     def model(self) -> str:
@@ -74,8 +102,11 @@ class LadderTurn:
             if block.get("type") == "tool_use" and wire.get("type") == "assistant":
                 args = json.dumps(block.get("input") or {}, ensure_ascii=False, default=str)
                 self.open_calls[str(block.get("id"))] = (str(block.get("name")), args[:600])
+                self.tool_counts[str(block.get("name"))] = self.tool_counts.get(str(block.get("name")), 0) + 1
             elif block.get("type") == "tool_result" and wire.get("type") == "user":
                 name, args = self.open_calls.pop(str(block.get("tool_use_id")), ("?", "{}"))
+                if result_failed(block):
+                    self.failures += 1
                 self.trace.append(f"- {name}({args}) -> {_result_text(block.get('content'))[:TRACE_RESULT_CHARS]}")
         del self.trace[:-TRACE_LINES_KEPT]
 
@@ -87,6 +118,31 @@ class LadderTurn:
         if wire.get("type") != "assistant" or wire.get("parent_tool_use_id"):
             return False
         return bool(visible_text(wire))
+
+    def stall_reason(self, now: float | None = None) -> str:
+        """Why this turn counts as going round in circles ("" when it does not, or when it cannot be raised any more): too
+        many failed tool calls, the same tool called again and again for a while (the edit-restart-look loop), or a long turn
+        that has failures or such a loop in it."""
+        if self.is_top or self.stalled or not self.active:
+            return ""
+        elapsed = (time.monotonic() if now is None else now) - self.began_at
+        repeats = max(self.tool_counts.values(), default=0)
+        looping = repeats >= STALL_REPEATS
+        if self.failures >= STALL_FAILURES:
+            return f"{self.failures} tool calls failed in {elapsed / 60:.0f} min"
+        if looping and elapsed >= STALL_REPEAT_AFTER_S:
+            tool = max(self.tool_counts, key=lambda k: self.tool_counts[k])
+            return f"{tool} called {repeats} times in {elapsed / 60:.0f} min without the task finishing"
+        if elapsed >= STALL_LONG_S and self.calls >= STALL_LONG_CALLS and (self.failures or looping):
+            return f"{self.calls} calls in {elapsed / 60:.0f} min with {self.failures} failures"
+        return ""
+
+    def raise_to_top(self, reason: str) -> None:
+        """The stall guard's step: straight to the top rung, in the middle of the turn. What the lower rung did stays in the
+        session; what it held back is kept for the end of the turn (the top rung's turn is not judged)."""
+        self.escalations.append(f"{self.model}: stalled ({reason})")
+        self.rung = len(RUNGS) - 1
+        self.stalled = True
 
     def next_rung(self, note: str) -> None:
         self.escalations.append(f"{self.model}: {note}")
