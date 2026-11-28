@@ -55,6 +55,12 @@ _TABLE: list[tuple[str, str, dict[str, str]]] = [
      {"path": "string", "old": "string", "new": "string", "all": "boolean?"}),
     ("project_delete", "Delete a file (ferret.json cannot be deleted). {path}", {"path": "string"}),
     ("project_move", "Rename or move a file. {from, to}", {"from": "string", "to": "string"}),
+    ("project_add", "Add a scene, a world's project or a model to the OPEN project without replacing anything: it goes into imports/<name>/ as it came (a project unpacked "
+     "there, a package as one file), and the build and checks pass imports/ by until you take something out of it (move a level into levels/, models into assets/, code "
+     "into src/ -- whatever the person asked). {from: 'store' (ferret3d.com: what the person bought or published; key, or title to find it; without either it lists them) "
+     "| 'catspace' (the person's projects in Cat Space; id, or none to list them)}. A publication the person does not own is taken on ferret3d.com first (buying asks a "
+     "captcha); a file from their computer comes with the chat's paperclip (project_import_upload). -> {folder, kind: project|package, files} or the list",
+     {"from": "string", "key": "string?", "title": "string?", "id": "string?"}),
     ("api_docs", "The release's Ferret API docs and types. {topic?} lists the topics when omitted.", {"topic": "string?"}),
     ("ferret_check", "Check the project as the compiler does (manifest, levels, code, engine sources refused) and read the game's logic (logic/*.fgl) without starting the game: errors at file:line:col. Run it before viewer_restart. -> {ok, issues, warnings}", {}),
     ("ferret_build", "Build the .fex of the project (a check that it builds). -> {ok, name, bytes, report, download} or the issues. `download` is the Markdown link [<name>.fex](ferret-build:fex) -- put it in your reply as it is: the person clicks it and the editor builds the game and downloads the .fex to their computer. Give that link whenever they ask for the game, the .fex or a build.", {"standalone": "boolean?"}),
@@ -74,7 +80,8 @@ _TABLE: list[tuple[str, str, dict[str, str]]] = [
      "person asked for it, never on your own. What is published already is UPDATED: a world or a scene whose project id this project has, an item whose package id the "
      "package has, gets a new version of the same publication (same address, kind and channel; buyers download the newest) -- publications marks it thisProject; say so "
      "before you call. Anything else becomes a new publication, which needs title, description, tags and price; an update takes only what changes, the rest stays. "
-     "{kind: 'scene' (a finished show or a game) | 'world' (a base for one's own scenes, with no script of events) | 'item' (one "
+     "{kind: 'world' (ready to play as it is: a finished game or show; buyers play it in the player, full screen, VR, multiplayer, and take its project) | "
+     "'scene' (material for someone else's world: a landscape, a place, a set; buyers load it into the constructor) | 'item' (one "
      "thing -- a model, a character ... -- sold as its package; the open project is then its demo scene and package_path is the thing), title?, description? (both ENGLISH), "
      "tags?: 1 to 20 short English words, price? in PIA (piastres; 0 = free to take; the person's choice: ask when they did not say), channel?: the name of their channel, "
      "encrypt?: seal the packages, package_path?: an item's .fmdl or .ferret in the project (needed for 'item'), camera?: 'scene' (filmed by the project's own camera) | "
@@ -414,6 +421,7 @@ if ENABLED:
         "publish_scene": "the project being built, its preview video recorded and the publication uploaded to ferret3d.com",
         "publish_status": "the publication to ferret3d.com being finished",
         "unpublish": "the publication being taken off ferret3d.com",
+        "project_add": "a scene or a project being added to the open project",
     })
 
 PLUGIN = Plugin(
