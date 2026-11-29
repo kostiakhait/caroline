@@ -436,15 +436,24 @@ class PermissionGuardMixin:
             self._persist_action_state()
 
         if facts is None:
+            from app import pseudo_tab, standing_agents
+            if pseudo_tab.is_pseudo_tab_id(self.tab_id) and standing_agents.is_agent_activity(pseudo_tab.activity_id_from_pseudo(self.tab_id)):
+                # A standing agent has nobody to ask: with no facts its send is not let through (fail-closed).
+                log_event("engine", "send_policy_no_facts_blocked_agent", tab_id=self.tab_id, tool=tool_name)
+                self.pending_unapproved_action = f"{tool_name}: whose name this goes out under could not be established; a standing agent does not send it."
+                return self.pending_unapproved_action
             log_event("engine", "send_policy_no_facts_allowed", tab_id=self.tab_id, tool=tool_name)
             return None
         action = self.action_registry.get(self._action_id_for_pending_send) if self._action_id_for_pending_send else None
         gate_reason, gate_checked = None, False
         from app.permission_policy import is_own_identity_communication
-        if is_own_identity_communication(facts):
+        from app import pseudo_tab, standing_agents
+        standing_agent = pseudo_tab.is_pseudo_tab_id(self.tab_id) and standing_agents.is_agent_activity(pseudo_tab.activity_id_from_pseudo(self.tab_id))
+        if is_own_identity_communication(facts) and not standing_agent:
             gate_reason, gate_checked = await self._final_text_gate(tool_name, args, action.summary if action else summary)
         reason = send_block_reason(
             facts, approved=bool(action and action.approved), final_text_reason=gate_reason, final_text_checked=gate_checked,
+            standing_agent=standing_agent,
         )
         log_event(
             "engine", "send_policy_decided", tab_id=self.tab_id, tool=tool_name,

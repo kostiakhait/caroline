@@ -664,6 +664,10 @@ async def _start_ratatosk_background_loops() -> None:
     # due while the app was closed); a reminder is only marked fired once
     # it's actually been injected into a live session (see _on_reminder_due).
     start_due_check_loop(_on_reminder_due)
+    # Standing agents (app/standing_agents.py): installs the one gate every background activity passes (the reliable
+    # stop) and resumes every agent from where it was.
+    from app import standing_agents
+    standing_agents.start(sessions.get)
     # Per explicit instruction (2026-10-13): the durable save-queue drain and
     # the background topic-prefetch loop -- see memory_plugin.py's own
     # start_save_drain_loop/start_topic_prefetch_loop docstrings. Plain
@@ -1587,6 +1591,26 @@ async def _handle_control_request_inner(
         text = checked.text
         log_event("engine", "stt_done", request_id=request_id, text_len=len(text), sanity=checked.verdict, sanity_by=checked.by)
         return {"type": "control_response", "op": op, "ok": True, "stdout": text, "requestId": request_id}
+    if op in ("agents_get", "agent_delete", "agent_correct", "stop_everything", "resume_everything"):
+        # Standing agents and reminders, from the agents panel (app/standing_agents.py): the owner's own controls.
+        from app import standing_agents
+        try:
+            if op == "agent_delete":
+                target = str(parsed.get("id") or "")
+                if standing_agents.is_agent_activity(target):
+                    standing_agents.delete(target)
+                else:
+                    standing_agents.cancel_reminder_now(target)
+            elif op == "agent_correct":
+                standing_agents.correct(str(parsed.get("id") or ""), str(parsed.get("instruction") or ""))
+            elif op == "stop_everything":
+                standing_agents.stop_everything()
+            elif op == "resume_everything":
+                standing_agents.resume_everything()
+        except ValueError as exc:
+            return {"type": "control_response", "op": op, "ok": False, "stderr": str(exc), "requestId": request_id}
+        log_event("engine", "agents_control", op=op, id=parsed.get("id"))
+        return {"type": "control_response", "op": op, "ok": True, "stdout": json.dumps(standing_agents.overview_rows(), ensure_ascii=False), "requestId": request_id}
     if op == "local_stt_get":
         stdout = json.dumps({"enabled": is_local_stt_enabled(WORKSPACE_DIR), "available": is_local_stt_available()})
         return {"type": "control_response", "op": op, "ok": True, "stdout": stdout, "requestId": request_id}

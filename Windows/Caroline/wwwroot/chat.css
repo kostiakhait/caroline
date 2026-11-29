@@ -235,6 +235,70 @@ a.attachment-chip {
   text-overflow: ellipsis;
 }
 
+.agents-chip {
+  border: 1px solid #d3d6ea;
+  background: white;
+  color: #4a5070;
+  border-radius: 10px;
+  padding: 1px 8px;
+  font-size: 11px;
+  cursor: pointer;
+}
+
+.agents-chip.stopped {
+  border-color: #c0392b;
+  color: #c0392b;
+  font-weight: 600;
+}
+
+.agents-list {
+  font-size: 12px;
+  color: #333;
+}
+
+.agents-row {
+  border: 1px solid #e2e4f0;
+  border-radius: 8px;
+  padding: 6px 8px;
+  margin-bottom: 6px;
+  background: white;
+}
+
+.agents-row .agents-title { font-weight: 600; }
+
+.agents-row .agents-meta {
+  color: #6b7290;
+  font-size: 11px;
+  margin: 2px 0 4px;
+}
+
+.agents-row .agents-actions {
+  display: flex;
+  gap: 6px;
+  align-items: center;
+}
+
+.agents-row .agents-actions input {
+  flex: 1;
+  min-width: 0;
+  padding: 4px 6px;
+  border-radius: 6px;
+  border: 1px solid #d3d6ea;
+  font-size: 12px;
+  font-family: inherit;
+}
+
+.settings-section .agents-row button {
+  padding: 3px 9px;
+  font-size: 12px;
+}
+
+.agents-total {
+  color: #6b7290;
+  font-size: 11px;
+  margin-top: 4px;
+}
+
 .statusbar-lamps {
   flex: none;
   display: flex;

@@ -63,6 +63,11 @@
   const messagesEl = document.getElementById("messages");
   const statusBarText = document.getElementById("statusBarText");
   const lampBackend = document.getElementById("lampBackend");
+  const agentsChip = document.getElementById("agentsChip");
+  const agentsList = document.getElementById("agentsList");
+  const agentsStopAllBtn = document.getElementById("agentsStopAllBtn");
+  const agentsResumeBtn = document.getElementById("agentsResumeBtn");
+  const agentsRefreshBtn = document.getElementById("agentsRefreshBtn");
   const inputEl = document.getElementById("input");
   const sendBtn = document.getElementById("sendBtn");
   const stopBtn = document.getElementById("stopBtn");
@@ -2230,6 +2235,9 @@
         visualModeEnabled.disabled = !v.available;
         visualModeUnavailableHint.style.display = v.available ? "none" : "block";
       } catch { /* leave as-is */ }
+    } else if (["agents_get", "agent_delete", "agent_correct", "stop_everything", "resume_everything"].includes(evt.op)) {
+      if (!evt.ok) addBanner(`Agents: ${evt.stderr || "unknown error"}`);
+      try { renderAgents(JSON.parse(evt.stdout || "null")); } catch { /* leave as-is */ }
     } else if (evt.op === "local_stt_get") {
       try {
         const v = JSON.parse(evt.stdout || "{}");
@@ -2371,6 +2379,7 @@
     sendControl("visual_mode_get");
       sendControl("continuous_dialogue_get");
     sendControl("local_stt_get");
+    sendControl("agents_get");
     // edition:cut claude-openai answer source (settings)
     sendControl("mode_get");
     // edition:end
@@ -2469,6 +2478,93 @@
       if (heading) heading.scrollIntoView({ block: "start" });
     }
   }
+
+  // Standing agents and reminders (backend app/standing_agents.py): the list with spend, Delete, Correct, Stop everything.
+  function agentsWhen(row) {
+    const parts = [];
+    if (row.state === "round") parts.push("running now");
+    if (row.mode === "cron") parts.push(`every ${row.cron}, next ${(row.next || "").replace("T", " ").slice(0, 16)}`);
+    else if (row.mode === "once") parts.push(`once at ${(row.next || "").replace("T", " ").slice(0, 16)}`);
+    else if (row.mode === "until_finished") parts.push("works until finished");
+    else if (row.mode === "watch") parts.push("wakes on a change");
+    if (row.pausedUntil) parts.push(`paused until ${row.pausedUntil.replace("T", " ").slice(0, 16)}`);
+    return parts.join(" · ");
+  }
+
+  function agentsSpend(s) {
+    return `${s.rounds} round${s.rounds === 1 ? "" : "s"} · ${Math.round(s.pia)} PIA ($${s.usd.toFixed(2)})`;
+  }
+
+  function renderAgents(data) {
+    if (!data) return;
+    const rows = data.rows || [];
+    agentsStopAllBtn.style.display = data.stopped ? "none" : "";
+    agentsResumeBtn.style.display = data.stopped ? "" : "none";
+    if (rows.length || data.stopped) {
+      agentsChip.style.display = "";
+      agentsChip.classList.toggle("stopped", !!data.stopped);
+      const agents = rows.filter((r) => r.kind === "agent").length;
+      const reminders = rows.length - agents;
+      agentsChip.textContent = data.stopped
+        ? "All stopped"
+        : `${agents} agent${agents === 1 ? "" : "s"} · ${reminders} reminder${reminders === 1 ? "" : "s"} · ${Math.round(data.total.pia)} PIA`;
+    } else {
+      agentsChip.style.display = "none";
+    }
+    agentsList.textContent = "";
+    if (!rows.length) {
+      agentsList.textContent = "Nothing runs on its own.";
+      return;
+    }
+    for (const row of rows) {
+      const box = document.createElement("div");
+      box.className = "agents-row";
+      box.style.marginLeft = `${(row.depth || 0) * 16}px`;
+      const title = document.createElement("div");
+      title.className = "agents-title";
+      title.textContent = `${row.kind === "agent" ? "Agent" : "Reminder"}: ${row.title}`;
+      const meta = document.createElement("div");
+      meta.className = "agents-meta";
+      meta.textContent = [agentsWhen(row), `spent ${agentsSpend(row.spend)}`, row.step ? `at: ${row.step}` : ""].filter(Boolean).join(" · ");
+      const actions = document.createElement("div");
+      actions.className = "agents-actions";
+      if (row.kind === "agent") {
+        const input = document.createElement("input");
+        input.placeholder = "Correction, e.g. pause until Monday";
+        const correctBtn = document.createElement("button");
+        correctBtn.className = "secondary";
+        correctBtn.textContent = "Correct";
+        correctBtn.addEventListener("click", () => {
+          const text = input.value.trim();
+          if (text) sendControl("agent_correct", { id: row.id, instruction: text });
+        });
+        actions.append(input, correctBtn);
+      }
+      const deleteBtn = document.createElement("button");
+      deleteBtn.textContent = "Delete";
+      deleteBtn.title = row.kind === "agent" ? "Delete the agent with everything tied to it, the agents it created too" : "Cancel the reminder";
+      deleteBtn.addEventListener("click", () => {
+        const what = row.kind === "agent" ? `the agent "${row.title}" and the agents it created` : `the reminder "${row.title}"`;
+        if (confirm(`Delete ${what}?`)) sendControl("agent_delete", { id: row.id });
+      });
+      actions.append(deleteBtn);
+      box.append(title, meta, actions);
+      agentsList.append(box);
+    }
+    const total = document.createElement("div");
+    total.className = "agents-total";
+    total.textContent = `Spent in all: ${Math.round(data.total.pia)} PIA ($${data.total.usd.toFixed(2)})`;
+    agentsList.append(total);
+  }
+
+  agentsStopAllBtn.addEventListener("click", () => sendControl("stop_everything"));
+  agentsResumeBtn.addEventListener("click", () => sendControl("resume_everything"));
+  agentsRefreshBtn.addEventListener("click", () => sendControl("agents_get"));
+  agentsChip.addEventListener("click", () => openSettings("agents"));
+  // The status bar's chip stays current without the panel open.
+  setInterval(() => {
+    if (ws && ws.readyState === WebSocket.OPEN) sendControl("agents_get");
+  }, 30000);
 
   ratatoskRegisterBtn.addEventListener("click", () => {
     ratatoskRegisterBtn.disabled = true;
