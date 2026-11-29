@@ -28,6 +28,13 @@ order is not enough, nor is an edit he dictated; the final text is shown and ans
 
 A communication whose identity could not be classified ("n/a") is treated as
 the user's own -- the side where a wrong guess costs nothing but a question.
+
+A standing agent's session (app/standing_agents.py; PLAN-CAROLINE-QA part C, 2026-11-29) has two more lines, and
+they win over everything above, the brief included (a brief is not the user's order for a send or a spend):
+
+    communication under the user's own identity             blocked always
+    money                                                   blocked always; the reason tells the agent to hand
+                                                            the question to the owner (agent_ask_owner)
 """
 
 from __future__ import annotations
@@ -49,19 +56,26 @@ def is_own_identity_communication(facts: Optional[dict]) -> bool:
 
 def send_block_reason(
     facts: Optional[dict], approved: bool, final_text_reason: Optional[str] = None, final_text_checked: bool = False,
+    standing_agent: bool = False,
 ) -> Optional[str]:
     """None when the call may run; otherwise one sentence for the model,
     saying what needs the user's word. `facts` are turn.permission.identify's;
     `approved` is whether the open action this call belongs to is approved.
     `final_text_reason` / `final_text_checked`: the result of the final-text gate
     (app/own_identity_gate.py), which decides alone for own-identity communication;
-    unchecked means blocked."""
+    unchecked means blocked. `standing_agent`: the call is made in a standing agent's round (the two lines above)."""
     action_type = (facts or {}).get("action_type") or NONE
     if action_type == NONE:
         return None
     identity = facts.get("sender_identity")
     if action_type == COMMUNICATION and identity in (ASSISTANT_OWN, PERSONA):
         return None
+    if standing_agent:
+        summary = (facts.get("action_summary") or "this action").strip().rstrip(".")
+        if action_type == MONEY:
+            return (f"{summary}: a standing agent takes no financial decision. Hand the question to the owner with "
+                    "agent_ask_owner, note it in your notebook, and go on with what does not depend on it.")
+        return f"{summary}: a standing agent never sends anything in the owner's name. Send as Caroline, or leave it."
     summary = (facts.get("action_summary") or "this action").strip().rstrip(".")
     if is_own_identity_communication(facts):
         summary = (facts.get("action_summary") or "this message").strip().rstrip(".")

@@ -82,7 +82,8 @@ completion:
 * **Voice:** `speech_plugin`, `voice_api`, `voice_playback_plugin`, `visual_models_plugin`.
 * **Account and platform:** `login_plugin`, `sw_api` (the shared SquirrelWisdom v2 client:
   `call_v2`, credentials in `~/.mcp-notes/credentials.json`), `consult_plugin`, `anvar_plugin`,
-  `calendar_plugin`, `scheduler_plugin` (reminders), `shell_plugin`, `skills_plugin`
+  `calendar_plugin`, `scheduler_plugin` (reminders), `standing_agents_plugin` (agents that work over days, the
+  claims, Stop everything; see STANDING_AGENTS.md), `shell_plugin`, `skills_plugin`
   (`use_skill`, `read_skill_file`), `time_plugin`.
 
 ## Adding a tool

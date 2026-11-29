@@ -494,6 +494,12 @@ async def email_send(args: dict[str, Any], _rp: Any) -> dict[str, Any]:
             "use email_send_reply (folder + uid of the message you are answering; it takes the addressee, the subject and "
             "the thread from the original). For a NEW message, write a subject that does not start with \"Re:\"."
         )
+    # One owner of each item (app/agent_claims.py): a reply takes the mail it answers, so a standing agent and the
+    # main flow never both answer it.
+    from app.agent_claims import claim_mail_reply
+    held = claim_mail_reply(args.get("inReplyTo"))
+    if held:
+        raise ValueError(held)
     args = {**args, **{k: _address_strings(args.get(k)) for k in ("to", "cc", "bcc") if args.get(k) is not None}}
     _validate_addresses(args.get("from"), "from")
     _validate_addresses(args.get("to"), "to")

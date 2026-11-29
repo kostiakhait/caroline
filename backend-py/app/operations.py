@@ -63,6 +63,15 @@ _SEND_TOOL_NAME_MARKER = "send"
 _FINANCIAL_TOOLS = frozenset({"purchase_visual_model"})
 
 
+def _standing_agent_of(tab_id: str | None) -> str | None:
+    """The standing agent whose round this call is made in (app/standing_agents.py), or None."""
+    from app import pseudo_tab, standing_agents  # local: both import this module's neighbours
+    if not tab_id or not pseudo_tab.is_pseudo_tab_id(tab_id):
+        return None
+    activity = pseudo_tab.activity_id_from_pseudo(tab_id)
+    return activity if standing_agents.is_agent_activity(activity) else None
+
+
 def _guarded_action(tool_name: str) -> bool:
     """A call the permission guard exists for: a send on the user's behalf, or
     spending money. Every other call -- reading, searching, drafting -- is not an
@@ -288,6 +297,13 @@ async def dispatch(
     Only a guarded action (see _guarded_action) consults that check: anything
     else runs, and the pending block stays armed for the action itself."""
     tab_id = get_tab_id()
+    agent = _standing_agent_of(tab_id)
+    if agent and tool_name in _FINANCIAL_TOOLS:
+        # A standing agent takes no financial decision, whatever its brief says (PLAN-CAROLINE-QA part C, 2026-11-29).
+        log_event(f"plugin:{plugin_name}", "operation_blocked_standing_agent_money", tool=tool_name, agent=agent)
+        return {"operation_id": "", "status": "error", "error": (
+            f"Blocked: {tool_name} spends the owner's money and a standing agent takes no financial decision. Hand the "
+            "question to the owner with agent_ask_owner, note it in your notebook, and go on with what does not depend on it.")}
     blocked_reason = get_permission_block(tab_id, tool_name, args) if _guarded_action(tool_name) else None
     if blocked_reason:
         log_event(f"plugin:{plugin_name}", "operation_blocked_unapproved", tool=tool_name, reason=blocked_reason)
@@ -304,6 +320,8 @@ async def dispatch(
         send_blocked_reason = await check_send_action(tab_id, tool_name, args)
         if send_blocked_reason:
             log_event(f"plugin:{plugin_name}", "operation_blocked_unapproved_send", tool=tool_name, reason=send_blocked_reason)
+            if agent:
+                return {"operation_id": "", "status": "error", "error": f"Blocked: {send_blocked_reason} Do not try it again."}
             return {"operation_id": "", "status": "error", "error": f"Blocked: {send_blocked_reason} Ask the user explicitly and wait for a real answer before trying this again."}
     # A local file leaving the machine (2026-10-22; saving received files is not checked, 2026-11-10):
     # the session's turn.file.transfer microagent decides, from what is known about
