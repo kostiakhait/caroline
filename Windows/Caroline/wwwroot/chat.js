@@ -2560,7 +2560,8 @@
   agentsStopAllBtn.addEventListener("click", () => sendControl("stop_everything"));
   agentsResumeBtn.addEventListener("click", () => sendControl("resume_everything"));
   agentsRefreshBtn.addEventListener("click", () => sendControl("agents_get"));
-  agentsChip.addEventListener("click", () => openSettings("agents"));
+  // A host that does not use her settings panel (the Ferret constructor) shows the list itself.
+  agentsChip.addEventListener("click", () => (window.carolineAgentsHost ? window.carolineAgentsHost() : openSettings("agents")));
   // The status bar's chip stays current without the panel open.
   setInterval(() => {
     if (ws && ws.readyState === WebSocket.OPEN) sendControl("agents_get");
