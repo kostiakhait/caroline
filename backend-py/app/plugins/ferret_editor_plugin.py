@@ -57,9 +57,10 @@ _TABLE: list[tuple[str, str, dict[str, str]]] = [
     ("project_move", "Rename or move a file. {from, to}", {"from": "string", "to": "string"}),
     ("project_add", "Add a scene, a world's project or a model to the OPEN project without replacing anything: it goes into imports/<name>/ as it came (a project unpacked "
      "there, a package as one file), and the build and checks pass imports/ by until you take something out of it (move a level into levels/, models into assets/, code "
-     "into src/ -- whatever the person asked). {from: 'store' (ferret3d.com: what the person bought or published; key, or title to find it; without either it lists them) "
+     "into src/ -- whatever the person asked). A model (.fmdl) also stands at once in the open level, in front of the viewer's camera, on what lies there: its copy "
+     "in levels/<level>/models/ and an entry in the level manifest's `models` ({file, position, yaw?, onGround}); move or remove it there. {from: 'store' (ferret3d.com: what the person bought or published; key, or title to find it; without either it lists them) "
      "| 'catspace' (the person's projects in Cat Space; id, or none to list them)}. A publication the person does not own is taken on ferret3d.com first (buying asks a "
-     "captcha); a file from their computer comes with the chat's paperclip (project_import_upload). -> {folder, kind: project|package, files} or the list",
+     "captcha); a file from their computer comes with the chat's paperclip (project_import_upload). -> {folder, kind: project|package, files, placed?: {level, path, entry}} or the list",
      {"from": "string", "key": "string?", "title": "string?", "id": "string?"}),
     ("api_docs", "The release's Ferret API docs and types. {topic?} lists the topics when omitted.", {"topic": "string?"}),
     ("ferret_check", "Check the project as the compiler does (manifest, levels, code, engine sources refused) and read the game's logic (logic/*.fgl) without starting the game: errors at file:line:col. Run it before viewer_restart. -> {ok, issues, warnings}", {}),
@@ -421,7 +422,7 @@ if ENABLED:
         "publish_scene": "the project being built, its preview video recorded and the publication uploaded to ferret3d.com",
         "publish_status": "the publication to ferret3d.com being finished",
         "unpublish": "the publication being taken off ferret3d.com",
-        "project_add": "a scene or a project being added to the open project",
+        "project_add": "a scene, a project or a model being added to the open project",
     })
 
 PLUGIN = Plugin(
