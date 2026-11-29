@@ -17,10 +17,10 @@ PBS_PYTHON_VERSION="3.12.15"
 PBS_TARBALL="cpython-${PBS_PYTHON_VERSION}+${PBS_RELEASE}-x86_64-unknown-linux-gnu-install_only.tar.gz"
 PBS_URL="https://github.com/astral-sh/python-build-standalone/releases/download/${PBS_RELEASE}/${PBS_TARBALL}"
 
-CODEX_VERSION="0.155.1"
+CODEX_VERSION="0.172.0"
 CODEX_ARCHIVE="codex-app-server-package-x86_64-unknown-linux-musl.tar.gz"
 CODEX_URL="https://github.com/openai/codex/releases/download/rust-v${CODEX_VERSION}/${CODEX_ARCHIVE}"
-CODEX_SHA256="a1784b0f3991e4853caaddcc167d2bc8c540f12eddb1b5e40b1ec49f2dbcc024"
+CODEX_SHA256="5dca8bb097be5dc3844d167d6d5276f92be11b2b894a87cfce4332a7514c2731"
 
 # signal-cli's own "-Linux-native" build (GraalVM native-image) is fully
 # self-contained -- no separate JRE to provision/pin, unlike the plain

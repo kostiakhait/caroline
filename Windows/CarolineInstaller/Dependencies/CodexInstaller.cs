@@ -28,10 +28,11 @@ namespace CarolineInstaller.Dependencies;
 /// </summary>
 internal static class CodexInstaller
 {
-    // openai/codex release rust-v0.155.1, codex-app-server-package-x86_64-pc-windows-msvc.tar.gz.
-    private const string Version = "0.155.1";
+    // openai/codex release rust-v0.172.0, codex-app-server-package-x86_64-pc-windows-msvc.tar.gz (hash = the release's own
+    // codex-package_SHA256SUMS). 0.155.1's model list lacked the current models the Codex model ladder chooses from (2026-11-28).
+    private const string Version = "0.172.0";
     private const string ArchiveFileName = $"codex-app-server-package-{Version}-win-x64.tar.gz";
-    private const string ExpectedSha256 = "fcb5234b13ca915a68a1de1e4bcdcca1c789da5702f2f281733882608570aee7";
+    private const string ExpectedSha256 = "3375f63216cbc9584c8244aeef3ec21d89374b57c1174b958cbfdb931ebfc4b7";
 
     private static string VersionMarker => Path.Combine(AppPaths.CodexDir, "version.txt");
 
