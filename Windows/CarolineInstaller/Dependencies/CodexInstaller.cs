@@ -25,6 +25,11 @@ namespace CarolineInstaller.Dependencies;
 /// A normal fatal step like every other dependency (see Program.cs) -- nothing installs
 /// partially. Idempotent: does nothing if AppPaths.CodexExe already exists at the pinned
 /// version (see VersionMarker).
+///
+/// A new version over an old one is two steps (2026-11-29, seen live with 0.155.1 -> 0.172.0: a running Caroline's backend
+/// holds codex-app-server.exe, and replacing it before the stop failed the update with E16): InstallAsync, while Caroline
+/// still runs, downloads, verifies and extracts into PreparedDir; FinishPreparedAsync, after the stop, moves it in place.
+/// A first install (nothing there, nothing running it) is finished at once.
 /// </summary>
 internal static class CodexInstaller
 {
@@ -36,9 +41,18 @@ internal static class CodexInstaller
 
     private static string VersionMarker => Path.Combine(AppPaths.CodexDir, "version.txt");
 
+    // The extracted new version waiting for FinishPreparedAsync; its own marker names the version it holds.
+    private static string PreparedDir => AppPaths.CodexDir + ".new";
+    private static string PreparedMarker => Path.Combine(PreparedDir, "version.txt");
+
     public static bool IsInstalled() =>
         File.Exists(AppPaths.CodexExe) && File.Exists(VersionMarker) && File.ReadAllText(VersionMarker).Trim() == Version;
 
+    private static bool IsPrepared() =>
+        File.Exists(PreparedMarker) && File.ReadAllText(PreparedMarker).Trim() == Version;
+
+    /// <summary>Runs while Caroline still runs: downloads, verifies and extracts. Nothing installed yet: put in place at
+    /// once. An older version in place (her backend may be running it): left in PreparedDir for FinishPreparedAsync.</summary>
     public static async Task InstallAsync(Downloader downloader,
         Action<string> onStatus, Action<DownloadProgress> onProgress, CancellationToken ct)
     {
@@ -48,45 +62,97 @@ internal static class CodexInstaller
             return;
         }
 
-        Directory.CreateDirectory(AppPaths.CodexDir);
-        var archivePath = Path.Combine(AppPaths.Root, ArchiveFileName);
-        onStatus("Downloading OpenAI support (Codex)…");
-        await downloader.DownloadAsync($"{AppPaths.DependencyMirrorBaseUrl}/{ArchiveFileName}", archivePath, ExpectedSha256,
-            p => onProgress(p), ct);
+        if (!IsPrepared())
+        {
+            var archivePath = Path.Combine(AppPaths.Root, ArchiveFileName);
+            onStatus("Downloading OpenAI support (Codex)…");
+            await downloader.DownloadAsync($"{AppPaths.DependencyMirrorBaseUrl}/{ArchiveFileName}", archivePath, ExpectedSha256,
+                p => onProgress(p), ct);
 
+            onStatus("Preparing OpenAI support (Codex)…");
+            await Task.Run(() =>
+            {
+                if (Directory.Exists(PreparedDir)) Directory.Delete(PreparedDir, recursive: true);
+                Directory.CreateDirectory(PreparedDir);
+                using (var fileStream = File.OpenRead(archivePath))
+                using (var gzipStream = new GZipStream(fileStream, CompressionMode.Decompress))
+                {
+                    TarFile.ExtractToDirectory(gzipStream, PreparedDir, overwriteFiles: true);
+                }
+                // Written last: a marker means the whole archive is there.
+                File.WriteAllText(PreparedMarker, Version);
+                File.Delete(archivePath);
+            }, ct);
+        }
+
+        if (File.Exists(AppPaths.CodexExe))
+        {
+            Logger.Log($"CodexInstaller: {Version} prepared in {PreparedDir}; put in place after Caroline is stopped");
+            return;
+        }
+        await Task.Run(MovePreparedIntoPlace, ct);
+    }
+
+    /// <summary>After Caroline is stopped: puts a version InstallAsync prepared in place. Local only, never downloads. Fatal
+    /// on failure like the rest of the step: the old version is replaced entry by entry, and a half-replaced Codex must not
+    /// be left looking installed (the marker is written last, so the next run does it again).</summary>
+    public static async Task FinishPreparedAsync(Action<string> onStatus, CancellationToken ct)
+    {
+        if (!IsPrepared()) return;
         onStatus("Installing OpenAI support (Codex)…");
-        var tmpDir = AppPaths.CodexDir + ".new";
         await Task.Run(() =>
         {
-            if (Directory.Exists(tmpDir)) Directory.Delete(tmpDir, recursive: true);
-            Directory.CreateDirectory(tmpDir);
-            using (var fileStream = File.OpenRead(archivePath))
-            using (var gzipStream = new GZipStream(fileStream, CompressionMode.Decompress))
-            {
-                TarFile.ExtractToDirectory(gzipStream, tmpDir, overwriteFiles: true);
-            }
-
-            // Move each extracted entry into place individually (not a directory swap --
-            // AppPaths.CodexDir may already exist, e.g. left over from a prior failed
-            // attempt) so a partial prior state never blocks a clean reinstall.
-            foreach (var entry in Directory.GetFileSystemEntries(tmpDir))
-            {
-                var dest = Path.Combine(AppPaths.CodexDir, Path.GetFileName(entry));
-                if (Directory.Exists(dest)) Directory.Delete(dest, recursive: true);
-                else if (File.Exists(dest)) File.Delete(dest);
-                if (Directory.Exists(entry)) Directory.Move(entry, dest);
-                else File.Move(entry, dest);
-            }
-            Directory.Delete(tmpDir, recursive: true);
-
-            File.WriteAllText(VersionMarker, Version);
-            File.Delete(archivePath);
+            StopProcessesRunningFrom(AppPaths.CodexDir);
+            MovePreparedIntoPlace();
         }, ct);
+    }
+
+    private static void MovePreparedIntoPlace()
+    {
+        Directory.CreateDirectory(AppPaths.CodexDir);
+        File.Delete(VersionMarker);
+        // Move each extracted entry into place individually (not a directory swap -- AppPaths.CodexDir may already exist,
+        // e.g. left over from a prior failed attempt) so a partial prior state never blocks a clean reinstall.
+        foreach (var entry in Directory.GetFileSystemEntries(PreparedDir))
+        {
+            if (string.Equals(entry, PreparedMarker, StringComparison.OrdinalIgnoreCase)) continue;
+            var dest = Path.Combine(AppPaths.CodexDir, Path.GetFileName(entry));
+            if (Directory.Exists(dest)) Directory.Delete(dest, recursive: true);
+            else if (File.Exists(dest)) File.Delete(dest);
+            if (Directory.Exists(entry)) Directory.Move(entry, dest);
+            else File.Move(entry, dest);
+        }
+        Directory.Delete(PreparedDir, recursive: true);
 
         if (!File.Exists(AppPaths.CodexExe))
         {
             throw new InvalidOperationException($"Codex install verification failed: {AppPaths.CodexExe} not found after extracting.");
         }
-        Logger.Log($"CodexInstaller: installed to {AppPaths.CodexExe}");
+        File.WriteAllText(VersionMarker, Version);
+        Logger.Log($"CodexInstaller: {Version} installed to {AppPaths.CodexExe}");
+    }
+
+    /// <summary>Stops every process whose executable lies under `dir` (codex-app-server and the helpers it spawns). Normally
+    /// Autostart.StopRunningClientAsync already did; this covers an update where Caroline herself was not replaced.</summary>
+    private static void StopProcessesRunningFrom(string dir)
+    {
+        var root = Path.GetFullPath(dir).TrimEnd(Path.DirectorySeparatorChar) + Path.DirectorySeparatorChar;
+        foreach (var proc in System.Diagnostics.Process.GetProcesses())
+        {
+            string? path;
+            try { path = proc.MainModule?.FileName; }
+            catch { continue; } // another user's or a protected process: not ours
+            if (path is null || !path.StartsWith(root, StringComparison.OrdinalIgnoreCase)) continue;
+            try
+            {
+                Logger.Log($"CodexInstaller: stopping pid={proc.Id} ({path}) to replace Codex");
+                proc.Kill(entireProcessTree: true);
+                proc.WaitForExit(8000);
+            }
+            catch (Exception ex)
+            {
+                Logger.Log($"CodexInstaller: couldn't stop pid={proc.Id}: {ex.Message}");
+            }
+        }
     }
 }
