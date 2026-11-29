@@ -1,10 +1,11 @@
 """The start rung decided by a model (app/rung_advice.py, app/microagents/turn_rung_advice.py) and its wiring
-into the Claude ladder, Codex's effort and the sw cascade. Run: python -m pytest test_rung_advice.py -q"""
+into the Claude ladder, the Codex ladder and the sw cascade. Run: python -m pytest test_rung_advice.py -q"""
 
 import asyncio
 
 import pytest
 
+from app import codex_rungs
 from app import rung_advice as ra
 from app import small_model_engine as sme
 from app.engines.codex_engine import CodexEngine, CodexOptions
@@ -219,46 +220,84 @@ def test_message_joining_a_judged_turn_drops_its_advice(monkeypatch):
 
 # --- Codex -----------------------------------------------------------------------
 
-def test_codex_effort_follows_the_advice_and_is_put_back(monkeypatch, isolated):
+CODEX_RUNGS = ("cheap-m", "main-m", "strong-m")
+
+
+def codex_session(monkeypatch, isolated, rungs=CODEX_RUNGS):
     s = Session()
     s.engine_kind, s.workspace_dir = "openai", str(isolated)
-    calls = advice(monkeypatch, (2, "legal"), (None, ""), (0, "small talk"))
-    first, second, third = user_item("court papers"), user_item("thanks"), user_item("weather?")
+
+    async def fake_resolve(ws, models, assign=None):
+        return codex_rungs.Resolution(rungs)
+
+    monkeypatch.setattr(codex_rungs, "resolve", fake_resolve)
+    return s
+
+
+def test_codex_climbs_its_models_by_the_advice(monkeypatch, isolated):
+    s = codex_session(monkeypatch, isolated)
+    calls = advice(monkeypatch, (1, "a document"))
+    verdicts(monkeypatch, ("done", ""))
+    first = user_item("read the contract")
     run(begin_and_yield(s, first))
-    assert first["message"]["codex_effort"] == "xhigh" and calls[0]["engine"] == "codex"
+    assert calls[0]["engine"] == "codex" and calls[0]["ladder"] == list(CODEX_RUNGS)
+    assert s.client.models == ["main-m"] and s._ladder.rungs == CODEX_RUNGS
     run(s._ladder_on_result(result_msg()))
-    run(begin_and_yield(s, second))
-    assert second["message"]["codex_effort"] == "medium"       # Codex keeps an effort: put back explicitly
-    run(begin_and_yield(s, third))
-    assert "codex_effort" not in third["message"]               # already on the default
-    assert s.client.models == []                                 # no model switching on Codex
     [entry] = ra.recent(str(isolated), "t")
-    assert entry["engine"] == "codex" and entry["started"] == "xhigh"
+    assert entry["engine"] == "codex" and entry["started"] == "main-m" and entry["ended"] == "main-m"
+
+
+def test_codex_without_rungs_has_no_ladder(monkeypatch, isolated):
+    s = codex_session(monkeypatch, isolated, rungs=None)
+    advice(monkeypatch, (2, "x"))
+    run(begin_and_yield(s, user_item("hi")))
+    assert s._ladder is None and s.client.models == []
 
 
 class FakeRpc:
-    def __init__(self, reject_effort=False):
-        self.calls, self.reject_effort = [], reject_effort
+    def __init__(self, reject=()):
+        self.calls, self.reject = [], set(reject)
 
     async def request(self, method, params, timeout=None):
         self.calls.append((method, params))
-        if self.reject_effort and "effort" in params:
-            raise CodexRpcError(-32602, "unsupported effort")
+        if any(key in params for key in self.reject):
+            raise CodexRpcError(-32602, "unsupported")
         return {}
 
 
-def test_codex_turn_start_carries_the_effort_and_survives_a_rejection():
-    engine = CodexEngine(CodexOptions(codex_exe="x", codex_home="h", cwd="."))
+def test_codex_turn_start_carries_model_and_effort_and_survives_rejections():
+    hi = [{"type": "text", "text": "hi"}]
+    engine = CodexEngine(CodexOptions(codex_exe="x", codex_home="h", cwd=".", effort="medium"))
     engine._thread_id = "th"
     engine._rpc = FakeRpc()
-    run(engine._start_turn([{"type": "text", "text": "hi"}], "high"))
-    assert engine._rpc.calls == [("turn/start", {"threadId": "th", "input": [{"type": "text", "text": "hi"}], "effort": "high"})]
-    engine._rpc = FakeRpc(reject_effort=True)
-    run(engine._start_turn([{"type": "text", "text": "hi"}], "xhigh"))
-    assert [("effort" in p) for _, p in engine._rpc.calls] == [True, False]
+    run(engine._start_turn(hi))
+    assert engine._rpc.calls == [("turn/start", {"threadId": "th", "input": hi, "effort": "medium"})]   # never Codex's default
+    run(engine.set_model("main-m"))
     engine._rpc = FakeRpc()
-    run(engine._start_turn([{"type": "text", "text": "hi"}]))
-    assert "effort" not in engine._rpc.calls[0][1]
+    run(engine._start_turn(hi))
+    assert engine._rpc.calls == [("turn/start", {"threadId": "th", "input": hi, "model": "main-m", "effort": "medium"})]
+    assert engine._model == "main-m"
+    engine._rpc = FakeRpc(reject={"effort"})
+    run(engine._start_turn(hi))
+    assert [sorted(k for k in p if k in ("model", "effort")) for _, p in engine._rpc.calls] == [["effort", "model"], ["model"]]
+    engine._rpc = FakeRpc(reject={"model"})
+    run(engine._start_turn(hi))
+    assert [sorted(k for k in p if k in ("model", "effort")) for _, p in engine._rpc.calls] == [
+        ["effort", "model"], ["model"], ["effort"]]                        # an unknown model: the turn runs on the thread's
+
+
+def test_codex_model_list_reads_every_page():
+    class Pages(FakeRpc):
+        async def request(self, method, params, timeout=None):
+            self.calls.append((method, params))
+            if "cursor" not in params:
+                return {"data": [{"model": "a"}], "nextCursor": "c1"}
+            return {"data": [{"model": "b"}], "nextCursor": None}
+
+    engine = CodexEngine(CodexOptions(codex_exe="x", codex_home="h", cwd="."))
+    engine._rpc = Pages()
+    assert [m["model"] for m in run(engine.list_models())] == ["a", "b"]
+    assert all(p["includeHidden"] is False for _, p in engine._rpc.calls)
 
 
 # --- sw --------------------------------------------------------------------------

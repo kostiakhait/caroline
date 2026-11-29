@@ -58,6 +58,8 @@ class CodexOptions:
     extra_env: dict[str, str] = field(default_factory=dict)
     # Where this engine's conversation log is written (see CodexEngine._record).
     transcript_dir: str | None = None
+    # The reasoning effort every turn is started with (app/codex_rungs.EFFORT); None: Codex's own per-model default.
+    effort: str | None = None
 
 
 class CodexEngineError(Exception):
@@ -288,6 +290,36 @@ class CodexEngine:
         self._last_turn_items: list[dict[str, Any]] = []
         self._context_retry_used = False
         self._compaction_turn_done: asyncio.Event | None = None  # set while WE await a compaction turn
+        # The model the next turn/start is given (set_model, the model ladder); Codex keeps it for the later turns.
+        self._next_model: str | None = None
+
+    # ------------------------------------------------------------ the model --
+
+    async def set_model(self, model: str) -> None:
+        """The ladder's model switch, as the Claude SDK client's set_model: Codex takes a model per turn/start, so it is
+        applied from the next turn on (a running turn keeps its model; the ladder interrupts it when it must change)."""
+        self._next_model = model or None
+
+    async def list_models(self) -> list[dict[str, Any]] | None:
+        """Codex's own model list (app-server model/list, every page; hidden models left out by Codex), or None when it
+        could not be read."""
+        if self._rpc is None:
+            return None
+        models: list[dict[str, Any]] = []
+        cursor: str | None = None
+        try:
+            while True:
+                params: dict[str, Any] = {"includeHidden": False}
+                if cursor:
+                    params["cursor"] = cursor
+                page = await self._rpc.request("model/list", params, timeout=INIT_TIMEOUT_S)
+                models.extend(m for m in (page or {}).get("data") or [] if isinstance(m, dict))
+                cursor = (page or {}).get("nextCursor")
+                if not cursor:
+                    return models
+        except Exception as exc:  # noqa: BLE001 -- no list: the ladder keeps what it had
+            log_event("engine", "codex_model_list_failed", error=str(exc)[:200])
+            return None
 
     # ------------------------------------------------------------ lifecycle --
 
@@ -345,8 +377,6 @@ class CodexEngine:
         try:
             async for message in input_stream:
                 await self._turn_idle.wait()
-                # The turn's reasoning effort, when the start-rung advice set one (chat_session_mixins/ladder.py).
-                effort = message.pop("codex_effort", None)
                 items = input_to_turn_items(message)
                 if not items:
                     continue
@@ -355,25 +385,38 @@ class CodexEngine:
                 self._last_turn_items = items
                 self._record("user", (message.get("message") or {}).get("content"))
                 self._context_retry_used = False
-                await self._start_turn(items, effort)
+                await self._start_turn(items)
         except asyncio.CancelledError:
             raise
         except Exception as exc:
             log_event("engine", "codex_input_pump_failed", error=repr(exc))
 
-    async def _start_turn(self, items: list[dict[str, Any]], effort: str | None = None) -> None:
-        """effort: turn/start's reasoning-effort override; Codex keeps it for the thread's later turns. A model
-        that does not take that effort is not a failed turn: the turn runs without it."""
+    async def _start_turn(self, items: list[dict[str, Any]]) -> None:
+        """turn/start with the ladder's model (set_model) and the options' explicit reasoning effort; Codex keeps both
+        for the thread's later turns. A rejected effort, then a rejected model, is not a failed turn: the turn is
+        started again without it."""
         try:
             assert self._rpc
-            params: dict[str, Any] = {"threadId": self._thread_id, "input": items}
+            base: dict[str, Any] = {"threadId": self._thread_id, "input": items}
+            model, effort = self._next_model, self._o.effort
+            attempts: list[dict[str, Any]] = []
+            if model and effort:
+                attempts.append({**base, "model": model, "effort": effort})
+            if model:
+                attempts.append({**base, "model": model})
             if effort:
+                attempts.append({**base, "effort": effort})
+            attempts.append(base)
+            for params in attempts[:-1]:
                 try:
-                    await self._rpc.request("turn/start", {**params, "effort": effort}, timeout=INIT_TIMEOUT_S)
+                    await self._rpc.request("turn/start", params, timeout=INIT_TIMEOUT_S)
+                    if "model" in params:
+                        self._model = params["model"]
                     return
                 except CodexRpcError as exc:
-                    log_event("engine", "codex_turn_effort_rejected", effort=effort, error=str(exc)[:200])
-            await self._rpc.request("turn/start", params, timeout=INIT_TIMEOUT_S)
+                    log_event("engine", "codex_turn_start_option_rejected", model=params.get("model"),
+                              effort=params.get("effort"), error=str(exc)[:200])
+            await self._rpc.request("turn/start", base, timeout=INIT_TIMEOUT_S)
         except Exception as exc:
             self._turn_idle.set()
             self._emit_failed_result(f"turn/start failed: {exc}", "")
