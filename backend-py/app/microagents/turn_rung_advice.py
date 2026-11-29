@@ -4,7 +4,7 @@ user's reaction (2026-10-28, explicit instruction: "on serious questions such
 as legal ones the advisor must take the model up the ladder, in every engine;
 the model decides how far up"). No topic list, no fixed rule: the decision is
 this agent's. See docs/STAKES_AWARE_LADDER_PLAN.md and app/rung_advice.py,
-which calls it for the Claude ladder, the sw cascade and Codex's effort.
+which calls it for the Claude ladder, the sw cascade and the Codex ladder.
 
 The advice is a floor: the engine's ladder still goes up on a failed verdict.
 

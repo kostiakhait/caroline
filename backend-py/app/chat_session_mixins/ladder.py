@@ -4,13 +4,14 @@ import asyncio
 import os
 
 from app.chat_session_shared import *  # noqa: F401,F403 -- see that module's own header
-from app import claude_ladder, rung_advice
+from app import claude_ladder, codex_rungs, rung_advice
 
 
 class LadderMixin:
-    """The model ladder of a Claude tab (app/claude_ladder.py): a turn starts on Haiku, or on the step the start-rung
-    advice picks (app/rung_advice.py), an outside verifier decides whether the attempt finished the task, and if not
-    the same session goes on with the next model. For Codex the same advice picks the turn's reasoning effort.
+    """The model ladder of a Claude or a Codex tab (app/claude_ladder.py): a turn starts on the cheapest model, or on
+    the step the start-rung advice picks (app/rung_advice.py), an outside verifier decides whether the attempt finished
+    the task, and if not the same session goes on with the next model. Claude's rungs are its family aliases; Codex's
+    are its own models, chosen from Codex's model list by app/codex_rungs.py (2026-11-28).
     Hooks: _rung_advice_begin and _ladder_before_yield (_input_stream), _ladder_observe / _ladder_hold (the message
     loop, per wire message), _ladder_on_result (the loop, on a ResultMessage). Every failure falls back to "no ladder
     for this turn"."""
@@ -21,8 +22,7 @@ class LadderMixin:
     _ladder_raised_calls: int = 0         # calls made on raised rungs since the session last stood on the bottom one
     _refusal_pending: str | None = None  # a safety filter stopped this turn (its category): move up at the result
     _refusal_floor: int = 0               # rungs below this were refused on this context: not started on again
-    _codex_effort: str | None = None     # the effort the live Codex thread was last given (None: Codex's own)
-    _codex_turn: dict[str, Any] | None = None     # a real user's Codex turn waiting for its result (rung history)
+    _codex_rungs_task: "asyncio.Future[tuple[str, ...] | None] | None" = None   # this session's Codex rungs (codex_rungs)
     _reaction_task: "asyncio.Future[Any] | None" = None     # turn.reaction.score of the latest real message (submit())
 
     def _ladder_reset(self) -> None:
@@ -32,30 +32,66 @@ class LadderMixin:
         self._ladder_raised_calls = 0
         self._refusal_pending = None
         self._refusal_floor = 0
-        self._codex_effort = None
-        self._codex_turn = None
+        self._codex_rungs_task = None
+
+    def _ladder_provider(self) -> str:
+        return "openai" if getattr(self, "engine_kind", "") == "openai" else "claude"
+
+    async def _ladder_rungs(self) -> tuple[str, ...] | None:
+        """This session's rungs, cheapest first: Claude's family aliases, or the Codex models app/codex_rungs.py chose
+        from Codex's model list (asked once per session; None: no ladder)."""
+        if getattr(self, "engine_kind", "") != "openai":
+            return claude_ladder.RUNGS
+        if self._codex_rungs_task is None:
+            self._codex_rungs_task = asyncio.ensure_future(self._codex_rungs_resolve())
+        try:
+            return await asyncio.shield(self._codex_rungs_task)
+        except Exception:  # noqa: BLE001 -- _codex_rungs_resolve never raises; a cancelled one is no ladder
+            return None
+
+    async def _codex_rungs_resolve(self) -> tuple[str, ...] | None:
+        try:
+            list_models = getattr(getattr(self, "client", None), "list_models", None)
+            models = await list_models() if list_models is not None else None
+            resolution = await codex_rungs.resolve(self.workspace_dir, models)
+            if resolution.note:
+                await self._send_ladder_note(resolution.note)
+            log_event("engine", "codex_rungs_for_session", tab_id=self.tab_id, rungs=list(resolution.rungs or ()))
+            return resolution.rungs
+        except Exception as exc:  # noqa: BLE001 -- no rungs: the tab runs on one model
+            log_event("engine", "codex_rungs_resolve_failed", tab_id=self.tab_id, error=str(exc)[:200])
+            return None
+
+    async def _send_ladder_note(self, text: str) -> None:
+        """A line for the owner in the chat (a change of the Codex rungs), through the same steps as a reply."""
+        wire = await self._translate_wire_visible_text({
+            "type": "assistant", "parent_tool_use_id": None,
+            "message": {"role": "assistant", "content": [{"type": "text", "text": text}]},
+        })
+        if wire is not None:
+            await self.send({"type": "sdk_message", "message": wire, "isVoice": False})
 
     def _rung_advice_begin(self, item: dict[str, Any]) -> None:
         """Starts the start-rung advice for a real user's message as soon as _input_stream takes it, so it runs
         alongside the memory advisor; _ladder_before_yield waits for it. Internal notes and the ladder's own
         continuations are not advised."""
         try:
-            if item.get("ladder_continuation") or not item.get("memory_advice_for"):
-                return
-            kind = getattr(self, "engine_kind", "")
-            if kind == "claude" and self._ladder_active():
-                engine, ladder = "claude", rung_advice.CLAUDE_LADDER
-            elif kind == "openai" and os.environ.get("CAROLINE_NO_LADDER") != "1":
-                engine, ladder = "codex", rung_advice.CODEX_EFFORTS
-            else:
+            if item.get("ladder_continuation") or not item.get("memory_advice_for") or not self._ladder_active():
                 return
             request = claude_ladder.user_text_of(item["message"]) or item["memory_advice_for"]
-            item["rung_advice_task"] = asyncio.ensure_future(rung_advice.advise(
-                engine, ladder, request, self._ladder_recent_dialogue(), self.workspace_dir, self.tab_id,
-                self._reaction_task,
-            ))
+            item["rung_advice_task"] = asyncio.ensure_future(self._rung_advise(request))
         except Exception as exc:  # noqa: BLE001 -- no advice: the turn starts where it always did
             log_event("engine", "turn_rung_advice_start_failed", tab_id=self.tab_id, error=str(exc)[:200])
+
+    async def _rung_advise(self, request: str) -> tuple[int | None, str]:
+        rungs = await self._ladder_rungs()
+        if not rungs:
+            return None, ""
+        engine = "codex" if self._ladder_provider() == "openai" else "claude"
+        ladder = codex_rungs.ladder(rungs) if engine == "codex" else rung_advice.CLAUDE_LADDER
+        return await rung_advice.advise(
+            engine, ladder, request, self._ladder_recent_dialogue(), self.workspace_dir, self.tab_id, self._reaction_task,
+        )
 
     async def _rung_advice_result(self, item: dict[str, Any]) -> tuple[int | None, str]:
         task = item.pop("rung_advice_task", None)
@@ -66,29 +102,13 @@ class LadderMixin:
         except Exception:  # noqa: BLE001 -- advise() never raises; a cancelled task is no advice
             return None, ""
 
-    async def _codex_effort_before_yield(self, item: dict[str, Any]) -> None:
-        """Codex: the advised step of rung_advice.CODEX_EFFORTS goes into this turn's turn/start (CodexEngine reads
-        "codex_effort" off the message). Codex keeps an effort for the thread's later turns, so a turn on step 0
-        after a raised one is given step 0 again."""
-        rung, why = await self._rung_advice_result(item)
-        step = rung or 0
-        effort = rung_advice.CODEX_EFFORTS[step][0]
-        sent = step > 0 or self._codex_effort not in (None, effort)
-        if sent:
-            item["message"]["codex_effort"] = effort
-            self._codex_effort = effort
-        if item.get("memory_advice_for"):
-            self._codex_turn = {"request": claude_ladder.user_text_of(item["message"]) or item["memory_advice_for"], "rung": step}
-        log_event("engine", "codex_turn_effort", tab_id=self.tab_id, effort=effort if sent else None,
-                  advised_rung=rung, why=why[:300])
-
     def _ladder_active(self) -> bool:
         if os.environ.get("CAROLINE_NO_LADDER") == "1":
             return False
-        override = get_model_override(self.workspace_dir, "claude")
+        override = get_model_override(self.workspace_dir, self._ladder_provider())
         return claude_ladder.ladder_enabled(override, getattr(self, "engine_kind", ""))
 
-    async def _ladder_set_model(self, model: str) -> bool:
+    async def _ladder_set_model(self, model: str, bottom: str | None = None) -> bool:
         if self._ladder_model == model:
             return True
         client = getattr(self, "client", None)
@@ -98,9 +118,12 @@ class LadderMixin:
             log_event("engine", "claude_ladder_set_model_failed", tab_id=self.tab_id, model=model, error=str(exc)[:200])
             return False
         self._ladder_model = model
-        if model == claude_ladder.RUNGS[0]:
+        if model == (bottom or claude_ladder.RUNGS[0]):
             self._ladder_raised_calls = 0
         return True
+
+    async def _ladder_set_turn_model(self, turn: claude_ladder.LadderTurn) -> bool:
+        return await self._ladder_set_model(turn.model, turn.rungs[0])
 
     def _refused_rung(self) -> int:
         """The rung of the model that was just refused: the turn's own, else the one the client stands on, else the
@@ -160,29 +183,32 @@ class LadderMixin:
                     task.cancel()
                 return
             self._ladder = None
-            if getattr(self, "engine_kind", "") == "openai":
-                await self._codex_effort_before_yield(item)
-                return
             if not self._ladder_active():
                 # A model pinned in Settings applies from this message on, also to a client the ladder had moved.
-                pinned = get_model_override(self.workspace_dir, "claude")
-                if pinned and getattr(self, "engine_kind", "") == "claude" and self._ladder_model not in (None, pinned):
+                pinned = get_model_override(self.workspace_dir, self._ladder_provider())
+                if pinned and getattr(self, "engine_kind", "") in ("claude", "openai") and self._ladder_model not in (None, pinned):
                     await self._ladder_set_model(pinned)
                 return
+            rungs = await self._ladder_rungs()
+            if not rungs:
+                task = item.pop("rung_advice_task", None)
+                if task is not None:
+                    task.cancel()
+                return              # Codex without rungs (app/codex_rungs.py): one model, no ladder
             text = claude_ladder.user_text_of(item["message"]) or item.get("memory_advice_for") or ""
             rung, why = await self._rung_advice_result(item)
             real_user = bool(item.get("memory_advice_for"))
-            rung = max(rung or 0, self._refusal_floor)
-            current = claude_ladder.rung_index(self._ladder_model)
+            rung = min(max(rung or 0, self._refusal_floor), len(rungs) - 1)
+            current = claude_ladder.rung_index(self._ladder_model, rungs)
             if current is not None and rung < current:
                 last = self._ladder_last_result_at
                 cold = last is None or time.monotonic() - last > claude_ladder.CACHE_TTL_S
                 if not claude_ladder.may_descend(cold, real_user, self._ladder_raised_calls):
-                    log_event("engine", "claude_ladder_kept_rung", tab_id=self.tab_id, kept=claude_ladder.RUNGS[current],
-                              wanted=claude_ladder.RUNGS[rung], real_user=real_user)
+                    log_event("engine", "claude_ladder_kept_rung", tab_id=self.tab_id, kept=rungs[current],
+                              wanted=rungs[rung], real_user=real_user)
                     rung = current
-            turn = claude_ladder.LadderTurn(user_text=text, rung=rung, start_rung=rung, real_user=real_user)
-            if await self._ladder_set_model(turn.model):
+            turn = claude_ladder.LadderTurn(user_text=text, rung=rung, start_rung=rung, real_user=real_user, rungs=rungs)
+            if await self._ladder_set_turn_model(turn):
                 self._ladder = turn
                 log_event("engine", "claude_ladder_turn_started", tab_id=self.tab_id, model=turn.model,
                           advised_rung=rung, why=why[:300])
@@ -209,11 +235,16 @@ class LadderMixin:
                 return
             was = turn.model
             turn.raise_to_top(reason)
-            if await self._ladder_set_model(turn.model):
+            if await self._ladder_set_turn_model(turn):
                 log_event("engine", "claude_ladder_stall_raised", tab_id=self.tab_id, frm=was, to=turn.model, reason=reason,
                           calls=turn.calls, failures=turn.failures)
+                if getattr(self, "engine_kind", "") == "openai":
+                    # Codex takes a model per turn only: the running turn is interrupted, and its result starts the same
+                    # work on the top model in the same thread (_ladder_on_result).
+                    turn.restart_note = claude_ladder.restart_note(reason)
+                    await self.client.interrupt()
             else:
-                turn.rung = claude_ladder.rung_index(was) or 0       # could not switch: the turn stays where it was
+                turn.rung = claude_ladder.rung_index(was, turn.rungs) or 0       # could not switch: the turn stays where it was
         except Exception as exc:  # noqa: BLE001 -- the turn goes on as it was
             log_event("engine", "claude_ladder_stall_check_failed", tab_id=self.tab_id, error=str(exc)[:200])
 
@@ -250,15 +281,18 @@ class LadderMixin:
         started); False: handle it as usual (the held replies have been sent)."""
         fake = (self.hang_interrupt_result_pending or self.ignore_next_result_recovery
                 or self.forced_compaction_result_pending or self.clear_tab_result_pending)
-        if self._codex_turn is not None and not fake:
-            codex_turn, self._codex_turn = self._codex_turn, None
-            rung_advice.record(self.workspace_dir, self.tab_id, "codex", codex_turn["request"], rung_advice.CODEX_EFFORTS,
-                               codex_turn["rung"], codex_turn["rung"])
         turn = self._ladder
         if not fake:
             self._ladder_last_result_at = time.monotonic()
         if turn is None or not turn.active or fake:
             return False
+        if turn.restart_note:
+            # The stall guard stopped this Codex turn: nothing of it is shown, the top model goes on in the same thread.
+            note, turn.restart_note = turn.restart_note, ""
+            turn.held, turn.trace, turn.open_calls = [], [], {}
+            log_event("engine", "claude_ladder_stall_restarted", tab_id=self.tab_id, to=turn.model)
+            self._queue_note_for_next_rung(note)
+            return True
         try:
             usage = getattr(message, "usage", None)
             log_event("engine", "claude_ladder_rung_done", tab_id=self.tab_id, model=turn.model,
@@ -276,7 +310,7 @@ class LadderMixin:
                 )
             if action == "up" and not turn.is_top:
                 turn.next_rung(note)
-                if await self._ladder_set_model(turn.model):
+                if await self._ladder_set_turn_model(turn):
                     log_event("engine", "claude_ladder_escalated", tab_id=self.tab_id, to=turn.model, note=note[:200])
                     self._ladder_queue_continuation(turn, note)
                     return True
@@ -287,7 +321,9 @@ class LadderMixin:
         if turn.rung > 0:
             self._ladder_raised_calls += turn.calls
         if turn.real_user:
-            rung_advice.record(self.workspace_dir, self.tab_id, "claude", turn.user_text, rung_advice.CLAUDE_LADDER,
+            codex = self._ladder_provider() == "openai"
+            rung_advice.record(self.workspace_dir, self.tab_id, "codex" if codex else "claude", turn.user_text,
+                               codex_rungs.ladder(turn.rungs) if codex else rung_advice.CLAUDE_LADDER,
                                turn.start_rung, turn.rung, turn.escalations)
         await self._ladder_flush(turn)
         return False

@@ -80,14 +80,18 @@ class LadderTurn:
     tool_counts: dict[str, int] = field(default_factory=dict)
     # Set once the stall guard has raised this turn to the top rung (it is raised only once).
     stalled: bool = False
+    # The ladder this turn climbs, cheapest first: Claude's family aliases, or the Codex models app/codex_rungs.py chose.
+    rungs: tuple[str, ...] = RUNGS
+    # Codex only: the stall guard interrupted the turn to go on with the top model; its result starts that (ladder.py).
+    restart_note: str = ""
 
     @property
     def model(self) -> str:
-        return RUNGS[self.rung]
+        return self.rungs[self.rung]
 
     @property
     def is_top(self) -> bool:
-        return self.rung >= len(RUNGS) - 1
+        return self.rung >= len(self.rungs) - 1
 
     def observe(self, wire: dict[str, Any]) -> None:
         """Records the real tool calls and their results of this rung, for the verifier."""
@@ -141,7 +145,7 @@ class LadderTurn:
         """The stall guard's step: straight to the top rung, in the middle of the turn. What the lower rung did stays in the
         session; what it held back is kept for the end of the turn (the top rung's turn is not judged)."""
         self.escalations.append(f"{self.model}: stalled ({reason})")
-        self.rung = len(RUNGS) - 1
+        self.rung = len(self.rungs) - 1
         self.stalled = True
 
     def next_rung(self, note: str) -> None:
@@ -152,8 +156,8 @@ class LadderTurn:
         self.open_calls = {}
 
 
-def rung_index(model: str | None) -> int | None:
-    return RUNGS.index(model) if model in RUNGS else None
+def rung_index(model: str | None, rungs: tuple[str, ...] = RUNGS) -> int | None:
+    return rungs.index(model) if model in rungs else None
 
 
 def may_descend(cache_cold: bool, real_user: bool, raised_calls: int) -> bool:
@@ -253,8 +257,20 @@ def continuation_note(turn: LadderTurn, missing: str) -> str:
 
 
 def ladder_enabled(model_override: str | None, engine_kind: str, setting: Any = True) -> bool:
-    """The ladder runs for the Claude engine when no model is pinned (and has not been switched off)."""
-    return engine_kind == "claude" and not model_override and setting is not False
+    """The ladder runs for the Claude and the Codex (openai) engines when no model is pinned for that provider (and it
+    has not been switched off). Codex's rungs are its own models, chosen by app/codex_rungs.py (2026-11-28)."""
+    return engine_kind in ("claude", "openai") and not model_override and setting is not False
+
+
+def restart_note(reason: str) -> str:
+    """What the top rung is told when the stall guard stopped a Codex turn half-way (Codex cannot change the model
+    inside a running turn, so the turn is interrupted and goes on with the top model in the same thread)."""
+    return (
+        f"[Internal: the previous attempt at the user's request was stopped half-way because it was going round in "
+        f"circles: {reason}. The user has NOT seen that attempt's reply. Everything it did and said is above. Do the "
+        f"remaining work yourself now, with your tools, and answer the user directly -- do not mention this note or the "
+        f"previous attempt.]"
+    )
 
 
 def user_text_of(message: dict[str, Any]) -> str:

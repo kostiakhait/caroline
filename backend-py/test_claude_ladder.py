@@ -116,7 +116,9 @@ def test_needs_verdict():
 def test_ladder_enabled():
     assert cl.ladder_enabled(None, "claude")
     assert not cl.ladder_enabled("opus", "claude")
-    assert not cl.ladder_enabled(None, "openai")
+    assert cl.ladder_enabled(None, "openai")              # Codex climbs its own models (app/codex_rungs.py)
+    assert not cl.ladder_enabled("some-model", "openai")
+    assert not cl.ladder_enabled(None, "sw")
     assert not cl.ladder_enabled(None, "claude", False)
 
 

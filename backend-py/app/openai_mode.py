@@ -28,6 +28,7 @@ from typing import Any
 from app.durability import openai_transcripts_dir
 from app.engines.codex_engine import CodexOptions
 from app.logging_setup import log_event
+from app.codex_rungs import EFFORT as CODEX_EFFORT
 from app.subscription_mode import _load_settings, _settings_path, get_model_override
 
 # Test/dev knob: a JSON list of raw `-c key=value` Codex config overrides, e.g. to
@@ -177,4 +178,5 @@ def build_codex_options(
         model=get_model_override(workspace_dir, "openai"),
         resume_thread_id=resume_thread_id, config_overrides=config_overrides,
         transcript_dir=str(openai_transcripts_dir(workspace_dir)), extra_env=extra_env,
+        effort=CODEX_EFFORT,
     )
