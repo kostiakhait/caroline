@@ -658,7 +658,8 @@ async def request_info(args: dict[str, Any], _rp: Any) -> dict[str, Any]:
     return await _run_memory_query(query, args.get("history"))
 
 
-async def _run_memory_query(query: str, history: int | None = None, expand: bool = True) -> dict[str, Any]:
+async def _run_memory_query(query: str, history: int | None = None, expand: bool = True,
+                            soft_timeout_s: float | None = None, on_late: Any = None) -> dict[str, Any]:
     """memory:requestStart + soft-timeout polling + late-background
     continuation -- exactly what request_info(query=...) always did,
     factored out (2026-10-13) so it's shared with the topic(=id) cold
@@ -669,33 +670,46 @@ async def _run_memory_query(query: str, history: int | None = None, expand: bool
     params: dict[str, Any] = {"query": query, "traceId": uuid.uuid4().hex, "language": _language()}
     if history:
         params["history"] = int(history)
+    asked_at = time.monotonic()
     started = await _memory("memory:requestStart", **params)
+    start_ms = round((time.monotonic() - asked_at) * 1000)
+    first_part_ms = None
     if not started.get("jobId"):  # refused before it ran: no funds
         log_event("plugin:memory", "request_refused", trace_id=params["traceId"], status=started.get("status"), error=started.get("error"))
         reaction = await _react_to_status(started)
         failure = _failure_text(started, "The memory request") or f"The memory request did not start: {json.dumps(started)}"
         return {"text": " ".join(filter(None, [failure, reaction])), "is_error": True}
     read = _Read(started["jobId"], query)
-    deadline = time.monotonic() + SOFT_READ_TIMEOUT_S
+    soft = SOFT_READ_TIMEOUT_S if soft_timeout_s is None else soft_timeout_s
+    deadline = time.monotonic() + soft
     try:
         while read.final is None and (left := deadline - time.monotonic()) > 0:
-            await read.poll(min(left, POLL_WAIT_S))
+            if await read.poll(min(left, POLL_WAIT_S)) and first_part_ms is None:
+                first_part_ms = round((time.monotonic() - asked_at) * 1000)
     except Exception as exc:  # noqa: BLE001 -- what was already found is still worth giving
         log_event("plugin:memory", "request_poll_failed", error=str(exc))
         found = _merge_parts(read.parts)
         return {"text": _capped_text(f"The memory request failed while reading: {exc}" + (f"\nFound before that: {json.dumps({'results': found}, ensure_ascii=False)}" if found else "")),
                 "is_error": True}
+    read_ms = round((time.monotonic() - asked_at) * 1000)
     await _refresh_topics_if_stale()
     _cache_topics_from_parts(read.parts)
     results = _merge_parts(read.parts)
+    # Where the time of a look-up goes (2026-11-30: half of the advisor's searches were cut off).
+    log_event("plugin:memory", "request_timing", start_ms=start_ms, first_part_ms=first_part_ms, read_ms=read_ms,
+              topics_ms=round((time.monotonic() - asked_at) * 1000) - read_ms, parts=len(read.parts), done=read.final is not None)
     if read.final is None:
-        _continue_in_background(read)
+        _continue_in_background(read, on_late)
         log_event("plugin:memory", "request_soft_timeout", parts=len(read.parts))
+        if on_late is not None:
+            found = _capped_text(json.dumps({"status": "partial", "results": results}, ensure_ascii=False)) if results else "Nothing found yet."
+            return {"text": f"{found}\nMemory is still being searched; what more it finds will come with a later message. "
+                            "Do not tell the user that something is not in memory on the strength of this look-up.", "pending": True}
         later = (f'Memory is still being searched. Anything more it finds will be given to you as soon as it is found, '
                  f'in a service message starting with "{LATE_FACTS_HEADER}". Do not ask request_info the same again; go on '
                  "with what you have.")
         if not results:
-            return {"text": f'Nothing found yet for "{query}" within {int(SOFT_READ_TIMEOUT_S)} s. {later}'}
+            return {"text": f'Nothing found yet for "{query}" within {int(soft)} s. {later}'}
         return {"text": _capped_text(json.dumps({"status": "partial", "results": results}, ensure_ascii=False)) + "\n" + later}
     final = read.final
     log_event("plugin:memory", "request_finished", trace_id=params["traceId"], status=final.get("status"), error=final.get("error"))
@@ -944,11 +958,11 @@ def _late_text(query: str, parts: list[dict[str, Any]]) -> str:
     )
 
 
-def _continue_in_background(read: _Read) -> None:
+def _continue_in_background(read: _Read, on_late: Any = None) -> None:
     """Goes on polling a request whose soft timeout passed. Every part that
     arrives is handed to the model at once. Registered as an operation of
     the tab, so that Stop cancels it."""
-    inject = get_inject_proactive()
+    inject = on_late or get_inject_proactive()    # on_late: the caller takes the late facts itself, no turn is opened
     op = OPERATIONS.create(LATE_READ_TOOL, tab_id=get_tab_id())
 
     async def run() -> None:

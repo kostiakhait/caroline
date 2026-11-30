@@ -22,6 +22,26 @@ from app.logging_setup import log_event
 # The whole advisor must never hold a message for long.
 TOTAL_TIMEOUT_S = 25.0
 SEARCH_TIMEOUT_S = 20.0
+# A search hands over what it has by then and goes on; it must be well inside SEARCH_TIMEOUT_S, or everything found
+# is thrown away with the cancelled call (2026-11-30: the tool's own 30 s lay beyond the advisor's 20 s).
+SEARCH_SOFT_S = 12.0
+KEPT_MAX_CHARS = 6000
+
+# What was found after a message had gone on: it goes with the next message of that tab, it does not open a turn.
+_kept: dict[str, list[str]] = {}
+_retries: set[asyncio.Task] = set()
+
+
+def keep_for_next(tab_id: str | None, text: str) -> None:
+    _kept.setdefault(tab_id or "1", []).append(text)
+
+
+def take_kept(tab_id: str | None) -> str:
+    texts = _kept.pop(tab_id or "1", [])
+    if not texts:
+        return ""
+    return ("[Found by memory after your earlier reply. Use it if it bears on what the user says now; do not answer it "
+            "by itself.]\n" + "\n".join(texts)[-KEPT_MAX_CHARS:])
 MAX_BLOCK_CHARS = 6000
 
 BLOCK_HEADER = "[Memory look-up done for this message"
@@ -69,15 +89,33 @@ async def _decide(message: str, dialogue: list[str], tab_id: str | None) -> tupl
     return output["needs_memory"], queries, str(output.get("why") or ""), kind if isinstance(kind, str) else "do"
 
 
-async def _search(query: str) -> str | None:
+async def _retry_later(query: str, tab_id: str | None) -> None:
+    """A look-up that failed is made once more, out of the message's way; its result goes with the next message."""
+    from app.plugins.memory_plugin import _run_memory_query
+
+    try:
+        reply = await _run_memory_query(query, expand=False, on_late=lambda text: keep_for_next(tab_id, text))
+    except Exception as exc:  # noqa: BLE001
+        log_event("engine", "memory_advisor_retry_failed", tab_id=tab_id, error=f"{type(exc).__name__}: {exc}"[:200])
+        return
+    if not reply.get("is_error") and reply.get("text"):
+        keep_for_next(tab_id, f'[Memory, query "{query}": {str(reply["text"])[:KEPT_MAX_CHARS]}]')
+
+
+async def _search(query: str, tab_id: str | None = None) -> str | None:
     from app.plugins.memory_plugin import _run_memory_query
 
     started = time.monotonic()
     try:
-        reply = await asyncio.wait_for(_run_memory_query(query), SEARCH_TIMEOUT_S)
+        reply = await asyncio.wait_for(
+            _run_memory_query(query, expand=False, soft_timeout_s=SEARCH_SOFT_S, on_late=lambda text: keep_for_next(tab_id, text)),
+            SEARCH_TIMEOUT_S)
     except Exception as exc:  # noqa: BLE001 -- timeouts included
         log_event("engine", "memory_advisor_search_failed", error=str(exc)[:200], error_type=type(exc).__name__,
                   ms=round((time.monotonic() - started) * 1000), query=query[:80])
+        retry = asyncio.ensure_future(_retry_later(query, tab_id))
+        _retries.add(retry)
+        retry.add_done_callback(_retries.discard)
         return None
     log_event("engine", "memory_advisor_search_timing", ms=round((time.monotonic() - started) * 1000), query=query[:80],
               chars=len(str(reply.get("text") or "")), is_error=bool(reply.get("is_error")))
@@ -200,7 +238,7 @@ async def _block_memory(message: str, dialogue: list[str], tab_id: str | None) -
         log_event("engine", "memory_advisor_not_needed", tab_id=tab_id, why=why, ms=int((time.monotonic() - started) * 1000))
         return kind_text
     search_started = time.monotonic()
-    replies = await asyncio.gather(*(_search(q) for q in queries))
+    replies = await asyncio.gather(*(_search(q, tab_id) for q in queries))
     found = [(q, r) for q, r in zip(queries, replies) if r]
     log_event("engine", "memory_advisor_searched", tab_id=tab_id, why=why, queries=queries,
               answered=len(found), ms=int((time.monotonic() - started) * 1000),

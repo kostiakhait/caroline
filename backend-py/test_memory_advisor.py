@@ -23,7 +23,7 @@ def env(monkeypatch):
             raise state["agent"]
         return state["agent"]
 
-    async def search(query, history=None, expand=True):
+    async def search(query, history=None, expand=True, soft_timeout_s=None, on_late=None):
         state["searches"].append(query)
         if isinstance(state["reply"], Exception):
             raise state["reply"]
@@ -112,3 +112,27 @@ def test_the_kind_is_checked_by_the_microagent():
     ok = {"needs_memory": False, "why": "w", "queries": []}
     assert sw_memory_need.verify_memory_need({}, {**ok, "request_kind": "answer"}) is None
     assert sw_memory_need.verify_memory_need({}, {**ok, "request_kind": "act"}) is not None
+
+
+def test_the_soft_deadline_is_inside_the_hard_one():
+    assert memory_advisor.SEARCH_SOFT_S < memory_advisor.SEARCH_TIMEOUT_S < memory_advisor.TOTAL_TIMEOUT_S
+
+
+def test_a_failed_search_is_made_again_and_its_result_goes_with_the_next_message(env, monkeypatch):
+    calls = []
+
+    async def search(query, history=None, expand=True, soft_timeout_s=None, on_late=None):
+        calls.append(query)
+        if len(calls) == 1:
+            raise TimeoutError()
+        return {"text": "found on the second go"}
+
+    monkeypatch.setattr("app.plugins.memory_plugin._run_memory_query", search)
+
+    async def scenario():
+        await memory_advisor.memory_block("Who am I?", [], "t9")
+        await asyncio.gather(*memory_advisor._retries)
+
+    run(scenario())
+    assert len(calls) == 2
+    assert "found on the second go" in memory_advisor.take_kept("t9") and memory_advisor.take_kept("t9") == ""

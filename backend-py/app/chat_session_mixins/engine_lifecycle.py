@@ -473,6 +473,7 @@ class EngineLifecycleMixin:
             self.turn_is_voice = self.turn_is_voice or item["is_voice"]
             self._rung_advice_begin(item)    # runs alongside the memory advisor; _ladder_before_yield waits for it
             if item.get("memory_advice_for"):
+                self._glue_kept_memory(item)
                 await self._glue_memory_advice(item)
                 await self._glue_library_advice(item)
             self._glue_context_recovery(item)
@@ -503,6 +504,14 @@ class EngineLifecycleMixin:
         if stale:
             log_event("engine", "result_precedes_pending_input", tab_id=self.tab_id, queued=len(self.queue), preparing=self._input_preparing)
         return stale
+    def _glue_kept_memory(self, item: dict[str, Any]) -> None:
+        """What memory found too late for an earlier message goes with this one."""
+        from app.memory_advisor import take_kept
+
+        block = take_kept(self.tab_id)
+        if block:
+            item["message"]["message"]["content"].append({"type": "text", "text": _SYNTHETIC_TURN_MARKER + block})
+
     async def _glue_memory_advice(self, item: dict[str, Any]) -> None:
         """The memory advisor (app/memory_advisor.py) for a real user message of the Claude/Codex engines: the
         block goes in as one more text block of the message. Never raises -- the message goes on unchanged."""
