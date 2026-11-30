@@ -114,10 +114,11 @@ def clamp_priority(value: object) -> int:
         return DEFAULT_PRIORITY
 
 
-def add_instruction(workspace_dir: str, text: str, priority: object = None) -> tuple[Instruction, list[Instruction], bool]:
+def add_instruction(workspace_dir: str, text: str, priority: object = None, same_as: str | None = None) -> tuple[Instruction, list[Instruction], bool]:
     """Returns (the stored instruction, whatever it pushed out, whether it was already there). The
     same instruction stated again (same text up to case/punctuation) is not duplicated: its use_count
-    rises and its priority becomes the higher of the two."""
+    rises and its priority becomes the higher of the two. `same_as`: the id of a stored one that says this in
+    other words (judged by the caller); it counts as the same."""
     text = " ".join((text or "").split())[:MAX_ITEM_CHARS]
     if not text:
         raise ValueError("An instruction needs text.")
@@ -125,7 +126,7 @@ def add_instruction(workspace_dir: str, text: str, priority: object = None) -> t
     items = load_instructions(workspace_dir)
     now = time.time()
     key = _normalized(text)
-    existing = next((i for i in items if _normalized(i.text) == key), None)
+    existing = next((i for i in items if i.id == same_as or _normalized(i.text) == key), None)
     if existing is not None:
         existing.use_count += 1
         existing.last_used_at = now

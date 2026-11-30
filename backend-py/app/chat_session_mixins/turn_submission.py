@@ -308,6 +308,9 @@ class TurnSubmissionMixin:
 
             dialogue_log.append(self.workspace_dir, self.tab_id, dialogue_log.USER,
                                 text + (f"\n[{len(attachments)} attachment(s)]" if attachments else ""), voice=is_voice)
+        # A lasting rule in what the user says is stored by code, not left to the model (app/instruction_capture.py).
+        # Here, and not in submit(): each message passes once, replays and queued turns do not.
+        asyncio.ensure_future(self._capture_instructions(text))
         # Bug fix (2026-10-26), found by closing the window while a message was still held: submit()
         # is what saves the pending turn, and it only runs when the merge window ends -- a session
         # disposed before that took the user's request with it, and nothing was resumed. Saved now,
@@ -321,6 +324,43 @@ class TurnSubmissionMixin:
         self._held_user_flush = asyncio.get_running_loop().call_later(USER_MESSAGE_MERGE_WINDOW_S, self._flush_held_user_messages)
         log_event("engine", "user_message_held", tab_id=self.tab_id, held=len(self._held_user_messages), text_len=len(text))
         self._start_fast_lane_ahead()
+    async def _capture_instructions(self, text: str) -> None:
+        from app import instruction_capture
+
+        kept, pushed_out = await instruction_capture.capture(self.workspace_dir, self.tab_id, text)
+        if kept or pushed_out:
+            await self.tell_user_about_instructions("Saved as a standing rule:", kept, pushed_out)
+
+    async def tell_user_about_instructions(self, heading: str, kept: list[Any], pushed_out: list[Any] | None = None) -> None:
+        """The user always sees what was kept: written by code from the stored text, never by the model."""
+        if getattr(self, "headless", False):
+            return
+        from app.plugins.voice_api import translate_text
+
+        async def line(text: str) -> str:
+            try:
+                return await translate_text(text, current_language_name(self.tab_id), gender=get_persona_gender(self.workspace_dir),
+                                            addressee_gender=get_owner_profile(self.workspace_dir).gender) or text
+            except Exception as exc:  # noqa: BLE001
+                log_event("engine", "instruction_notice_translate_failed", tab_id=self.tab_id, error=str(exc)[:200])
+                return text
+
+        parts: list[str] = []
+        if kept:
+            parts.append(await line(heading) + "\n" + "\n".join(f"- {item.text}" for item in kept))
+        if pushed_out:
+            parts.append(await line("The list of standing rules is full, so these were dropped:") + "\n"
+                         + "\n".join(f"- {item.text}" for item in pushed_out))
+        wire = {
+            "type": "assistant",
+            "message": {"role": "assistant", "content": [{"type": "text", "text": "\n\n".join(parts)}], "model": None, "stop_reason": None},
+            "session_id": None, "parent_tool_use_id": None,
+        }
+        try:
+            await self.send({"type": "sdk_message", "message": wire, "isVoice": False})
+        except Exception as exc:  # noqa: BLE001
+            log_event("engine", "instruction_notice_failed", tab_id=self.tab_id, error=str(exc)[:200])
+
     def _with_interim_notes(self, text: str) -> str:
         """`text` as submit() hands it on: led by the narration remarks of the previous
         request, when there were any."""

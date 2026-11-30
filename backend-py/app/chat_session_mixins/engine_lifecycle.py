@@ -476,11 +476,24 @@ class EngineLifecycleMixin:
                 await self._glue_memory_advice(item)
                 await self._glue_library_advice(item)
             self._glue_context_recovery(item)
+            self._glue_instruction_update(item)
             self._dr_begin(item)
             await self._ladder_before_yield(item)
             self._inflight_begin()
             self._input_preparing = False
             yield item["message"]
+    def _glue_instruction_update(self, item: dict[str, Any]) -> None:
+        """The system prompt is built when the engine connects; a standing rule stored or withdrawn after that (in
+        this tab or another) reaches the running engine as a block of the next message."""
+        current = instruction_memory_system_prompt_clause(self.workspace_dir)
+        if current == getattr(self, "_instructions_in_prompt", current):
+            return
+        self._instructions_in_prompt = current
+        block = current or "Your owner has withdrawn every standing instruction listed before."
+        item["message"]["message"]["content"].append(
+            {"type": "text", "text": _SYNTHETIC_TURN_MARKER + "The standing instructions have changed. " + block}
+        )
+
     def _result_precedes_pending_input(self) -> bool:
         """True: the ResultMessage just received ends an EARLIER CLI turn, while input of the pending turn is still
         queued or being prepared. See _input_preparing's own __init__ comment."""
@@ -550,6 +563,10 @@ class EngineLifecycleMixin:
         except Exception as exc:  # noqa: BLE001
             log_event("engine", "library_advisor_glue_failed", tab_id=self.tab_id, error=str(exc)[:200])
     # edition:end
+    def _remember_instructions_in_prompt(self) -> str:
+        self._instructions_in_prompt = instruction_memory_system_prompt_clause(self.workspace_dir)
+        return self._instructions_in_prompt
+
     async def _run_loop(self) -> None:
         set_send(lambda message: self.send(message))
         set_tab_id(self.tab_id)
@@ -778,7 +795,7 @@ class EngineLifecycleMixin:
                     persona_system_prompt_append(get_persona(self.workspace_dir)),
                     product_role.role_clause(),  # opt-in: CAROLINE_PRODUCT_ROLE_FILE, set only by a host of one product (app/product_role.py)
                     owner_profile_system_prompt_clause(get_owner_profile(self.workspace_dir)),
-                    instruction_memory_system_prompt_clause(self.workspace_dir),
+                    self._remember_instructions_in_prompt(),
                     working_memory_system_prompt_clause(load_working_memory(self.workspace_dir)),
                     action_ledger.system_prompt_clause(self.workspace_dir),
                     memory_topics_system_prompt_clause(self.workspace_dir, self.tab_id),

@@ -1,0 +1,133 @@
+"""Stores the lasting rules the user states, without depending on the model (2026-11-30).
+
+capture() is run for every real user message; migrate() once per installation, over the dialogue logs kept so far.
+The detection is turn.instruction.detect; the store is app/instruction_memory.py."""
+
+from __future__ import annotations
+
+import asyncio
+from pathlib import Path
+from typing import Any
+
+from app import dialogue_log, instruction_memory
+from app.logging_setup import log_event
+
+PRIORITY_OF_STRENGTH = {"normal": 3, "stressed": 4, "broken": 5}
+MIGRATION_MARKER = "instruction_migration_done"
+MIGRATION_BATCH_CHARS = 8000
+MIGRATION_MESSAGE_CHARS = 1500
+MAX_CONTEXT_CHARS = 1500
+
+_lock = asyncio.Lock()    # one detection at a time: each must see what the one before stored
+
+
+async def _detect(message: str, context: str, stored: list[dict[str, str]]) -> list[dict[str, Any]] | None:
+    """None when the microagent could not be run (as opposed to: no rule found)."""
+    from app.microagents.instruction_detect import DETECT, verify_detect
+    from app.plugins.voice_api import _run_local_microagent
+
+    agent_input = {"message": message, "context": context[-MAX_CONTEXT_CHARS:], "stored": stored}
+    try:
+        result = await _run_local_microagent(DETECT, "app.microagents.instruction_detect", agent_input)
+    except Exception as exc:  # noqa: BLE001
+        log_event("engine", "instruction_detect_failed", error=f"{type(exc).__name__}: {exc}"[:300])
+        return None
+    output = (result or {}).get("output")
+    if (result or {}).get("status") != "ok" or not isinstance(output, dict) or verify_detect(agent_input, output):
+        log_event("engine", "instruction_detect_failed", error=str((result or {}).get("error"))[:300])
+        return None
+    return output["rules"]
+
+
+def store(workspace_dir: str, rules: list[dict[str, Any]]) -> tuple[list[instruction_memory.Instruction], list[instruction_memory.Instruction]]:
+    """(rules kept or raised, rules pushed out by them)."""
+    kept: dict[str, instruction_memory.Instruction] = {}
+    pushed_out: dict[str, instruction_memory.Instruction] = {}
+    for rule in rules:
+        priority = PRIORITY_OF_STRENGTH.get(str(rule.get("strength")), 3)
+        item, evicted, _repeated = instruction_memory.add_instruction(
+            workspace_dir, str(rule["text"]), priority, same_as=str(rule.get("same_as") or "") or None,
+        )
+        kept[item.id] = item
+        pushed_out.update({e.id: e for e in evicted})
+    return [i for i in kept.values() if i.id not in pushed_out], list(pushed_out.values())
+
+
+def _stored(workspace_dir: str) -> list[dict[str, str]]:
+    return [{"id": i.id, "text": i.text} for i in instruction_memory.load_instructions(workspace_dir)]
+
+
+def _last_reply(workspace_dir: str, tab_id: str) -> str:
+    for entry in reversed(dialogue_log.read_entries(workspace_dir, tab_id)):
+        if entry.get("role") == dialogue_log.ASSISTANT:
+            return str(entry.get("text"))
+    return ""
+
+
+async def capture(workspace_dir: str, tab_id: str, message: str) -> tuple[list[instruction_memory.Instruction], list[instruction_memory.Instruction]]:
+    """Looks at one real user message and stores what it finds. Never raises."""
+    message = (message or "").strip()
+    if not message:
+        return [], []
+    try:
+        async with _lock:
+            context = await asyncio.to_thread(_last_reply, workspace_dir, tab_id)
+            rules = await _detect(message, context, _stored(workspace_dir))
+            if not rules:
+                return [], []
+            kept, pushed_out = store(workspace_dir, rules)
+        log_event("engine", "instruction_captured", tab_id=tab_id, kept=[i.id for i in kept], pushed_out=len(pushed_out))
+        return kept, pushed_out
+    except Exception as exc:  # noqa: BLE001
+        log_event("engine", "instruction_capture_failed", tab_id=tab_id, error=f"{type(exc).__name__}: {exc}"[:300])
+        return [], []
+
+
+def past_user_messages(workspace_dir: str) -> list[str]:
+    """Every message the user typed, in every tab's log, oldest first."""
+    entries: list[tuple[int, str]] = []
+    for path in Path(workspace_dir).glob("dialogue-log-*.jsonl"):
+        tab_id = path.stem[len("dialogue-log-"):]
+        entries.extend(
+            (int(e.get("ms") or 0), str(e["text"])[:MIGRATION_MESSAGE_CHARS])
+            for e in dialogue_log.read_entries(workspace_dir, tab_id) if e.get("role") == dialogue_log.USER
+        )
+    return [text for _ms, text in sorted(entries)]
+
+
+def _batches(messages: list[str]) -> list[str]:
+    batches: list[str] = []
+    current: list[str] = []
+    size = 0
+    for text in messages:
+        if current and size + len(text) > MIGRATION_BATCH_CHARS:
+            batches.append("\n---\n".join(current))
+            current, size = [], 0
+        current.append(text)
+        size += len(text)
+    if current:
+        batches.append("\n---\n".join(current))
+    return batches
+
+
+def migration_pending(workspace_dir: str) -> bool:
+    return not (Path(workspace_dir) / MIGRATION_MARKER).exists()
+
+
+async def migrate(workspace_dir: str) -> list[instruction_memory.Instruction] | None:
+    """Stores the rules given before they were being kept. Runs until it has succeeded once; None when it could
+    not finish (it is tried again at the next start), else the stored rules that came from the past."""
+    if not migration_pending(workspace_dir):
+        return []
+    found: dict[str, None] = {}
+    messages = await asyncio.to_thread(past_user_messages, workspace_dir)
+    for batch in _batches(messages):
+        async with _lock:
+            rules = await _detect(batch, "", _stored(workspace_dir))
+            if rules is None:
+                return None
+            kept, _pushed_out = store(workspace_dir, rules)
+        found.update(dict.fromkeys(i.id for i in kept))
+    (Path(workspace_dir) / MIGRATION_MARKER).write_text("done\n", encoding="utf-8")
+    log_event("engine", "instruction_migration_done", messages=len(messages), rules=len(found))
+    return [i for i in instruction_memory.load_instructions(workspace_dir) if i.id in found]

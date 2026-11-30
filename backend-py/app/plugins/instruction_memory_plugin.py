@@ -54,14 +54,10 @@ async def instruction_applied(args: dict[str, Any], _rp: Any) -> dict[str, Any]:
 
 
 _USAGE_INSTRUCTIONS = (
-    "Your owner's standing instructions are kept with instruction_add and are shown to you in every system "
-    "prompt. When the owner gives a rule that is meant to last -- \"всегда ...\", \"никогда ...\", \"впредь ...\", "
-    "\"не делай ...\", \"always\", \"never\", \"from now on\", or a correction of how you behave that will "
-    "apply again -- call instruction_add right away, in the owner's own words, short and complete enough to "
-    "stand alone. Do NOT store one-off requests about the current task. Priority: "
-    f"{MAX_PRIORITY} = a hard rule the owner stressed or repeated, 4 = important, {DEFAULT_PRIORITY} = a normal "
-    "rule (default), 2-1 = a mild preference. When the owner repeats an instruction, call instruction_add with "
-    "the same text again: that raises how much it is worth keeping. The list is small on purpose: when it is "
+    "Your owner's standing instructions are shown to you in every system prompt. Rules your owner states in chat "
+    "are stored by the application itself; use instruction_add only for a rule that reached you another way and is "
+    f"not in the list yet. Priority: {MAX_PRIORITY} = a hard rule the owner stressed or repeated, 4 = important, "
+    f"{DEFAULT_PRIORITY} = a normal rule (default), 2-1 = a mild preference. The list is small on purpose: when it is "
     "full the lowest-priority, least-used entries are dropped, and instruction_add tells you if that happened -- "
     "pass that on to the owner. Call instruction_applied(id) when an instruction actually changed what you "
     "did in a turn (it counts toward keeping that instruction). instruction_forget(id) removes one the "
@@ -72,6 +68,7 @@ _USAGE_INSTRUCTIONS = (
 PLUGIN = Plugin(
     name="instruction_memory",
     usage_instructions=_USAGE_INSTRUCTIONS,
+    always_loaded=True,
     tools=[
         PluginTool(
             "instruction_add",

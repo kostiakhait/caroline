@@ -664,6 +664,7 @@ async def _start_ratatosk_background_loops() -> None:
     # due while the app was closed); a reminder is only marked fired once
     # it's actually been injected into a live session (see _on_reminder_due).
     start_due_check_loop(_on_reminder_due)
+    asyncio.create_task(_migrate_past_instructions())
     # Standing agents (app/standing_agents.py): installs the one gate every background activity passes (the reliable
     # stop) and resumes every agent from where it was.
     from app import standing_agents
@@ -707,6 +708,28 @@ async def _start_ratatosk_background_loops() -> None:
     # companion_api.py's own module docstring for the never-gives-up
     # protocol this is completing the restart-survival half of.
     await resume_companion_operations(WORKSPACE_DIR, _inject_companion_restart_notice)
+
+
+async def _migrate_past_instructions() -> None:
+    """Once per installation: the rules the user gave before they were being kept (app/instruction_capture.py).
+    Waits for a signed-in user with a chat window, and tries again until it has succeeded."""
+    from app import instruction_capture
+    from app.login_api import is_logged_in
+
+    while instruction_capture.migration_pending(WORKSPACE_DIR):
+        await asyncio.sleep(60)
+        session = primary_session()
+        if session is None or not is_logged_in():
+            continue
+        try:
+            found = await instruction_capture.migrate(WORKSPACE_DIR)
+        except Exception as exc:  # noqa: BLE001
+            log_event("engine", "instruction_migration_failed", error=f"{type(exc).__name__}: {exc}"[:300])
+            found = None
+        if found is None:
+            await asyncio.sleep(600)
+        elif found:
+            await session.tell_user_about_instructions("These are rules you gave me before; from now on they always apply:", found)
 
 
 def primary_session() -> ChatSession | None:
@@ -2093,6 +2116,15 @@ async def _handle_control_request_inner(
         log_event("engine", "mcp_remove", name=parsed["name"], ok=r["code"] == 0)
         return {"type": "control_response", "op": op, "ok": r["code"] == 0, "stdout": r["stdout"], "stderr": r["stderr"], "requestId": request_id}
     # edition:end
+    if op in ("instructions_list", "instructions_forget"):
+        from app.instruction_memory import forget_instruction, load_instructions
+
+        if op == "instructions_forget":
+            forget_instruction(WORKSPACE_DIR, str(parsed.get("id") or ""))
+            log_event("engine", "instruction_forgotten_by_user", id=str(parsed.get("id") or ""))
+        items = sorted(load_instructions(WORKSPACE_DIR), key=lambda i: (-i.priority, -i.last_used_at))
+        stdout = json.dumps([{"id": i.id, "text": i.text} for i in items], ensure_ascii=False)
+        return {"type": "control_response", "op": op, "ok": True, "stdout": stdout, "requestId": request_id}
     if op == "persona_get":
         log_event("engine", "persona_get")
         p = get_persona(WORKSPACE_DIR)

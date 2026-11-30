@@ -183,6 +183,24 @@
   alwaysOnTop.addEventListener("change", () => {
     if (window.chrome?.webview) window.chrome.webview.postMessage({ type: "set_always_on_top", value: alwaysOnTop.checked });
   });
+  function renderInstructions(items) {
+    const list = document.getElementById("instructionsList");
+    if (!list) return;
+    list.textContent = items.length ? "" : "None yet.";
+    for (const item of items) {
+      const row = document.createElement("div");
+      row.style.cssText = "display:flex;gap:8px;align-items:flex-start;margin:4px 0";
+      const text = document.createElement("span");
+      text.style.flex = "1";
+      text.textContent = item.text;
+      const remove = document.createElement("button");
+      remove.className = "secondary";
+      remove.textContent = "Remove";
+      remove.addEventListener("click", () => sendControl("instructions_forget", { id: item.id }));
+      row.append(text, remove);
+      list.append(row);
+    }
+  }
   const voiceAutoSend = document.getElementById("voiceAutoSend");
   const continuousDialogueEnabled = document.getElementById("continuousDialogueEnabled");
   continuousDialogueEnabled.addEventListener("change", () => {
@@ -2222,6 +2240,8 @@
     } else if (evt.op === "persona_reset") {
       if (!evt.ok) addBanner(`Could not reset profile: ${evt.stderr || "unknown error"}`);
       else sendControl("persona_get");
+    } else if (evt.op === "instructions_list" || evt.op === "instructions_forget") {
+      try { renderInstructions(JSON.parse(evt.stdout || "[]")); } catch { /* leave as-is */ }
     } else if (evt.op === "continuous_dialogue_get" || evt.op === "continuous_dialogue_set") {
       try {
         continuousDialogueEnabled.checked = !!JSON.parse(evt.stdout || "{}").enabled;
@@ -2376,6 +2396,7 @@
     sendControl("mcp_list");
     // edition:end
     sendControl("persona_get");
+    sendControl("instructions_list");
     sendControl("visual_mode_get");
       sendControl("continuous_dialogue_get");
     sendControl("local_stt_get");

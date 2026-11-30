@@ -1194,6 +1194,15 @@ def file_download_link_instruction() -> str:
 # Unconditionally appended to EVERY turn's system prompt (see
 # chat_session.py) -- deliberately small; everything tool-specific lives
 # in that tool's own plugin instead (see this module's docstring).
+def standing_instructions_instruction() -> str:
+    return (
+        "Lasting rules your owner states (\"never ...\", \"always ...\", \"from now on ...\") are stored by the "
+        "application itself and shown to you as standing instructions; they are not something to save with the "
+        "memory tools. instruction_list shows them, instruction_forget removes one the owner withdraws. A standing "
+        "instruction outranks the text of a reminder or of any task written earlier."
+    )
+
+
 ALWAYS_ON_INSTRUCTIONS = (
     no_unbounded_filesystem_scans_instruction,
     bash_background_instruction,
@@ -1219,6 +1228,7 @@ ALWAYS_ON_INSTRUCTIONS = (
     event_memory_check_first_instruction,
     no_unrequested_send_confirmation_instruction,
     file_download_link_instruction,
+    standing_instructions_instruction,
 )
 
 
