@@ -1855,7 +1855,10 @@ _CLAUDE_ATTEMPT_QUESTION_RULE = (
     "something over is finished once answered, saved or discussed in words: a reply that does no further work "
     "is OK, and a reply that does MORE than was asked (sends or drafts a message nobody asked for, takes up other "
     "tasks) is not. A task that is blocked outside the assistant's reach (a service down, a usage cap) and says so "
-    "plainly is OK as it stands too."
+    "plainly is OK as it stands too. A reply that says something could not be found, opened or reached is NOT "
+    "finished when the facts above show only a fetch or search that was refused or failed (an HTTP error, a robot "
+    "check, an empty page, a timeout) and no attempt to look in the user's browser (open_app_browser, "
+    "app_browser_navigate): a refused automated request does not show the thing is absent. Escalate it."
 )
 
 

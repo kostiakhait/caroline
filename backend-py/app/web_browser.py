@@ -121,6 +121,7 @@ class Page:
     title: str
     text: str
     links: list[dict[str, str]] = field(default_factory=list)   # [{"text", "url"}] in page order
+    status: int | None = None   # the HTTP status the page was answered with
 
 
 class _Browser:
@@ -461,7 +462,8 @@ async def read(url: str, timeout_s: float) -> Page:
     finally:
         if page is not None:
             await _browser.close(page)
-    result = Page(url=landed, title=str(data.get("title") or ""), text=str(data.get("text") or ""), links=list(data.get("links") or []))
+    result = Page(url=landed, title=str(data.get("title") or ""), text=str(data.get("text") or ""), links=list(data.get("links") or []),
+                  status=status)
     log_event("plugin:web", "read_done", url=url[:300], landed=landed[:300], status=status, title=result.title[:200],
               chars=len(result.text), links=len(result.links), ms=int((time.monotonic() - started) * 1000))
     return result

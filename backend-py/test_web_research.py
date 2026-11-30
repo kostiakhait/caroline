@@ -147,3 +147,33 @@ def test_web_find_says_which_engine_answered(fake_web):
 def test_web_research_tool_lists_sources_as_page_data(fake_web):
     text = run(web_research_plugin.web_research_tool({"question": "Who reached the South Pole first?"}, None))["text"]
     assert "<<<PAGES" in text and "Sources:" in text and '"Roald Amundsen reached the South Pole on 14 December 1911"' in text
+
+
+def test_a_refused_page_is_told_as_refused_not_as_absent():
+    from app.plugins.web_research_plugin import refusal_of
+
+    assert refusal_of(503, "Service Unavailable") == "HTTP 503"
+    assert refusal_of(200, "  ") == "an empty page"
+    assert refusal_of(200, "Please verify you are human to continue") == "a robot check"
+    assert refusal_of(200, "A long article. " * 400 + "captcha") == ""
+    assert refusal_of(200, "An ordinary short page") == ""
+
+
+def test_web_read_of_a_refused_page_points_to_the_browser(monkeypatch):
+    import asyncio
+
+    from app import web_browser
+    from app.plugins import web_research_plugin as plugin
+
+    async def read(url, timeout):
+        return web_browser.Page(url=url, title="", text="Service Unavailable", status=503)
+
+    monkeypatch.setattr(web_browser, "read", read)
+    result = asyncio.run(plugin.web_read_tool({"url": "https://shop.example/item"}, None))
+    assert result["is_error"] and "HTTP 503" in result["text"] and "app_browser_navigate" in result["text"]
+
+
+def test_the_attempt_verifier_is_told_a_refused_fetch_is_not_a_finding():
+    from app import small_model_engine as sme
+
+    assert "refused or failed" in sme._CLAUDE_ATTEMPT_QUESTION_RULE and "app_browser_navigate" in sme._CLAUDE_ATTEMPT_QUESTION_RULE
