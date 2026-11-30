@@ -246,7 +246,7 @@ class DialogueTranscriptMixin:
             is_silent = _NO_UPDATE_SENTINEL in text or _is_silent_reply_paraphrase(text)
             # A reply to an internal message (a finished background task, a check) that only repeats what the user was told
             # a moment ago is not shown (2026-10-26: one finished job was reported three times in 40 seconds).
-            if not is_silent and not self.pending_is_real_user and self._recent_repeat_of(text):
+            if not is_silent and not self.pending_is_real_user and (self._recent_repeat_of(text) or await self._says_nothing_new(text)):
                 log_event("engine", "repeat_reply_suppressed", tab_id=self.tab_id, text=text[:300])
                 is_silent = True
             # Per explicit instruction (2026-10-13): current_language_name(tab_id)

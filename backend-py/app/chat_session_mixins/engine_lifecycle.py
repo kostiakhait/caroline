@@ -504,6 +504,12 @@ class EngineLifecycleMixin:
         if stale:
             log_event("engine", "result_precedes_pending_input", tab_id=self.tab_id, queued=len(self.queue), preparing=self._input_preparing)
         return stale
+    def _late_note_must_wait(self) -> bool:
+        """True once late information has no answer to go into: a newer message of the user is waiting, or a reply
+        has gone out and no tool is still working."""
+        return bool(getattr(self, "_held_user_messages", None)) or (
+            bool(getattr(self, "real_user_turn_answered", False)) and not getattr(self, "_pending_tool_calls", None))
+
     def _glue_kept_memory(self, item: dict[str, Any]) -> None:
         """What memory found too late for an earlier message goes with this one."""
         from app.memory_advisor import take_kept
@@ -545,8 +551,16 @@ class EngineLifecycleMixin:
         if task.cancelled() or task.exception() is not None:
             return
         block = task.result()
-        if not block or self.ended or not self.turn_pending or self.last_real_user_question != question:
+        if not block or self.ended:
             log_event("engine", "memory_advisor_late_dropped", tab_id=self.tab_id, block_chars=len(block or ""))
+            return
+        if not self.turn_pending or self.last_real_user_question != question or self._late_note_must_wait():
+            # Its reply is out (or a newer message waits): handing it over now would open a second answer to an old
+            # message (2026-11-30). It goes with the next message instead.
+            from app.memory_advisor import keep_for_next
+
+            keep_for_next(self.tab_id, block)
+            log_event("engine", "memory_advisor_late_kept", tab_id=self.tab_id, block_chars=len(block))
             return
         self.inject_proactive(
             "[The memory look-up for the user's latest message finished after you got it. Use it in the reply you are "

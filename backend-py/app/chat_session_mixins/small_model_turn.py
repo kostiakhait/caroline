@@ -359,7 +359,7 @@ class SmallModelTurnMixin:
                 text = translated
         # Same rule as the SDK path (_translate_wire_visible_text): a reply to an internal message (a finished background
         # task, a check) that only repeats what the user was told a moment ago is not shown.
-        if not silent and not self.small_model_turn_is_real_user and self._recent_repeat_of(text):
+        if not silent and not self.small_model_turn_is_real_user and (self._recent_repeat_of(text) or await self._says_nothing_new(text)):
             silent = True
             log_event("engine", "repeat_reply_suppressed", tab_id=self.tab_id, text=text[:300], engine="sw")
         # Per explicit instruction (2026-10-11): re-evaluate the permission

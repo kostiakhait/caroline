@@ -127,6 +127,26 @@ class DeliveryReportMixin:
         except Exception:  # noqa: BLE001
             return False
 
+    REPEAT_JUDGE_WINDOW_S = 60.0
+
+    async def _says_nothing_new(self, text: str) -> bool:
+        """For a message of an internal turn that closely follows a reply (or while a newer message of the user
+        waits): does it only repeat, in other words, what he was just shown (reply.repeat.check)?"""
+        if getattr(self, "headless", False):
+            return False
+        try:
+            from app import dialogue_log
+            from app.microagents.reply_repeat_check import says_nothing_new
+
+            window = 600.0 if getattr(self, "_held_user_messages", None) else self.REPEAT_JUDGE_WINDOW_S
+            cutoff = (time.time() - window) * 1000
+            recent = [e["text"] for e in dialogue_log.read_entries(self.workspace_dir, self.tab_id)
+                      if e.get("role") == dialogue_log.ASSISTANT and e.get("kind") in (dialogue_log.SHOWN, dialogue_log.REPORT)
+                      and e.get("ms", 0) >= cutoff]
+            return bool(recent) and await says_nothing_new("\n\n".join(recent[-4:]), text)
+        except Exception:  # noqa: BLE001
+            return False
+
     def _dr_earlier_messages(self, record: delivery_report.TurnRecord) -> list[str]:
         """What the user has already been shown: this turn's messages and the recent ones from the exact dialogue record
         (reports included) -- a report must not say again what is there."""

@@ -545,6 +545,14 @@ class TurnSubmissionMixin:
         A caller that genuinely wants narration during a proactive turn
         must now opt in explicitly with suppress_narration=False -- none
         currently do, and none are expected to."""
+        from app.plugins.memory_plugin import LATE_FACTS_HEADER
+
+        if text.startswith(LATE_FACTS_HEADER) and not self.headless and self._late_note_must_wait():
+            # Late facts of a memory request whose reply is out do not open a turn; they go with the next message.
+            from app.memory_advisor import keep_for_next
+
+            keep_for_next(self.tab_id, text)
+            return True
         if self.ended:
             return False
         attachments = attachments or []
