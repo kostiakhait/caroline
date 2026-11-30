@@ -300,3 +300,53 @@ PLUGIN = Plugin(
         ),
     ],
 )
+
+
+# Discovery tools (2026-11-30): search, join, leave, read a post with its thread -- app/plugins/messenger_discovery.py.
+from app import slack_discord_finding as _finding
+from app.plugins import messenger_discovery as _md
+
+
+def _discord() -> Any:
+    client = get_live_client()
+    if client is None:
+        raise ValueError("Discord isn't connected yet -- use discord_set_token first.")
+    return client
+
+
+async def _dc_find_my_chats(account: str, query: str, limit: int) -> Any:
+    client = _discord()
+    rows = [{"id": c.id, "name": f"{g.name}#{c.name}", "kind": "channel"} for g in client.guilds for c in g.text_channels]
+    rows += [{"id": dm.id, "name": f"DM: {dm.recipient}", "kind": "dm"} for dm in client.private_channels
+             if isinstance(dm, discord.DMChannel) and dm.recipient is not None]
+    return await find_by_name(query, rows)
+
+
+async def _dc_search_public(account: str, query: str, limit: int) -> Any:
+    return _finding.discord_find_members(_discord(), query, limit)
+
+
+async def _dc_leave(account: str, target: str) -> str:
+    return await _finding.discord_leave(_discord(), target)
+
+
+async def _dc_read_post(account: str, target: str, with_comments: bool, limit: int) -> Any:
+    return await _finding.discord_read_post(_discord(), target, with_comments, limit)
+
+
+_CAPS = _md.Capabilities(
+    label="Discord",
+    accounts=lambda: ["bot"] if get_live_client() is not None else [],
+    find_my_chats=_dc_find_my_chats,
+    search_public=_dc_search_public,
+    leave=_dc_leave,
+    read_post=_dc_read_post,
+    errors=(ValueError, discord.DiscordException),
+    refusals={
+        "messages": "Discord gives a bot no search across channels; discord_search_messages searches one channel (its 200 latest messages)",
+        "join": "a bot cannot join a server by invite or link: the owner must add it with the bot's OAuth2 invite link (Developer Portal)",
+    },
+    valid_account=lambda account: account == "bot",
+    default_account="bot",
+)
+PLUGIN.tools.extend(_md.make_tools("discord", _CAPS))

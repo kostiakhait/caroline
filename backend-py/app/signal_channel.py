@@ -581,6 +581,9 @@ def _dispatch_rpc_line(account: str, msg: dict[str, Any], inject_proactive: Call
         source = envelope.get("sourceNumber") or envelope.get("source") or "unknown"
         name = third_party_label(envelope.get("sourceName") or source)
         target = (group_info or {}).get("groupId") or source
+        from app import signal_history
+
+        signal_history.record(account, target, (group_info or {}).get("groupName") or "", envelope.get("sourceName") or source, text)
         kind = f'group "{third_party_label(group_info.get("groupName") or target)}"' if group_info else "DM"
         _status[account].last_event_at_iso = datetime.now(timezone.utc).isoformat().replace("+00:00", "Z")
         log_event("plugin:signal", "message_received", account=account, source=source, kind=kind, has_media=bool(attachments))

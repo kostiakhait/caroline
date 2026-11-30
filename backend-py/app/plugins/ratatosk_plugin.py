@@ -199,3 +199,56 @@ PLUGIN = Plugin(
         ),
     ],
 )
+
+
+# Discovery tools (2026-11-30): search, read -- see app/plugins/messenger_discovery.py. Ratatosk's API has no join,
+# leave or public directory; those tools say so.
+from app.plugins import messenger_discovery as _md
+
+SEARCH_DAYS = 30
+SEARCH_CONVERSATIONS = 40
+
+
+async def _rt_find_my_chats(account: str, query: str, limit: int) -> Any:
+    session, sender_email = await resolve_ratatosk_session(account)
+    return cap_count(await find_by_name(query, await list_conversations(session, sender_email)))[0]
+
+
+async def _rt_search_messages(account: str, query: str, limit: int) -> Any:
+    """The text in the last SEARCH_DAYS days of the most recent conversations (Ratatosk's API has no text search)."""
+    session, sender_email = await resolve_ratatosk_session(account)
+    needle = query.strip().lower()
+    hits: list[dict[str, Any]] = []
+    for conversation in (await list_conversations(session, sender_email))[:SEARCH_CONVERSATIONS]:
+        group_id = conversation.get("groupId") or conversation.get("id")
+        if not group_id:
+            continue
+        for m in await get_recent_messages(session, group_id, SEARCH_DAYS):
+            if needle in str(m.get("text") or "").lower():
+                hits.append({"groupId": group_id, "conversation": conversation.get("name"), "from": m.get("sender") or m.get("from"),
+                             "ts": m.get("ts"), "text": truncate(str(m.get("text")))[0]})
+    return hits[-limit:]
+
+
+async def _rt_read_post(account: str, target: str, with_comments: bool, limit: int) -> Any:
+    session, _email = await resolve_ratatosk_session(account)
+    return (await get_recent_messages(session, target.strip(), SEARCH_DAYS))[-max(1, min(limit, 200)):]
+
+
+_CAPS = _md.Capabilities(
+    label="Ratatosk",
+    accounts=lambda: [a for a in ("self", "owner") if (a == "owner" and load_credentials()) or (a == "self" and has_own_ratatosk_account(WORKSPACE_DIR))],
+    find_my_chats=_rt_find_my_chats,
+    search_messages=_rt_search_messages,
+    read_post=_rt_read_post,
+    errors=(RuntimeError,),
+    refusals={
+        "public": "Ratatosk has no directory of people or groups; a person is reached by their email (ratatosk_start_chat_with)",
+        "join": "Ratatosk offers no way to join a conversation; a member must add the account",
+        "leave": "Ratatosk offers no way to leave a conversation",
+        "comments": "Ratatosk has no posts or comments; the address of a conversation (groupId) gives its latest messages",
+    },
+    valid_account=lambda account: account in ("self", "owner"),
+    default_account=DEFAULT_ACCOUNT,
+)
+PLUGIN.tools.extend(_md.make_tools("ratatosk", _CAPS))

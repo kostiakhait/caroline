@@ -136,3 +136,30 @@ PLUGIN = Plugin(
                    {"name": str, "accept": bool, "account": str | None}, linkedin_answer_invitation),
     ],
 )
+
+
+# Discovery tools (2026-11-30): search, join/follow, leave, read a post with comments -- app/plugins/messenger_discovery.py.
+from app import web_service_finding as _finding
+from app.plugins import messenger_discovery as _md
+from app.plugins.messenger_search import find_by_name as _find_by_name
+
+
+async def _li_find_my_chats(account: str, query: str, limit: int) -> Any:
+    return cap_count(await _find_by_name(query, await ws.linkedin_conversations(account)))[0]
+
+
+_CAPS = _md.Capabilities(
+    label="LinkedIn",
+    accounts=lambda: [a for a in ws.ACCOUNTS if ws.is_connected(SERVICE, a)],
+    find_my_chats=_li_find_my_chats,
+    search_messages=_finding.make_search_messages(SERVICE),
+    search_public=_finding.make_search_public(SERVICE),
+    join=_finding.make_join(SERVICE),
+    leave=_finding.make_leave(SERVICE),
+    read_post=_finding.make_read_post(SERVICE),
+    errors=(ws.ServiceError,),
+    refusals={"messages": "on LinkedIn this searches posts, not the text of conversations; conversations are found with scope my_chats"},
+    valid_account=ws.is_valid_account,
+    default_account=ws.DEFAULT_ACCOUNT,
+)
+PLUGIN.tools.extend(_md.make_tools(SERVICE, _CAPS))

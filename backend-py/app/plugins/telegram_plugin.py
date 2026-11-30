@@ -955,3 +955,51 @@ PLUGIN = Plugin(
         ),
     ],
 )
+
+
+# Registered for messengers_search (the telegram_search/_join/_leave/_read_post tools above are the same functions).
+from app.plugins import messenger_discovery as _md
+
+
+class _TgError(Exception):
+    pass
+
+
+def _tg_client(account: str) -> Any:
+    not_ready = _not_ready(account)
+    if not_ready:
+        raise _TgError(not_ready["text"])
+    return get_live_client(account)
+
+
+async def _tg_find_my_chats(account: str, query: str, limit: int) -> Any:
+    from app import telegram_discovery as discovery  # noqa: F401 -- keeps the module with its tools
+
+    dialogs = await _tg_client(account).get_dialogs(limit=2000)
+    return cap_count(await find_by_name(query, [_dialog_row(d) for d in dialogs]))[0]
+
+
+async def _tg_search(scope: str, account: str, query: str, limit: int) -> Any:
+    from app import telegram_discovery as discovery
+
+    return await discovery.search(_tg_client(account), query, scope, limit)
+
+
+async def _tg_search_messages(account: str, query: str, limit: int) -> Any:
+    return await _tg_search("messages", account, query, limit)
+
+
+async def _tg_search_public(account: str, query: str, limit: int) -> Any:
+    return await _tg_search("public", account, query, limit)
+
+
+_md.register("telegram", _md.Capabilities(
+    label="Telegram",
+    accounts=lambda: [a for a in ACCOUNTS if app_configured() and get_live_client(a) is not None],
+    find_my_chats=_tg_find_my_chats,
+    search_messages=_tg_search_messages,
+    search_public=_tg_search_public,
+    errors=(_TgError,),
+    valid_account=is_valid_account,
+    default_account=DEFAULT_ACCOUNT,
+))

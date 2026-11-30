@@ -398,3 +398,61 @@ PLUGIN = Plugin(
         ),
     ],
 )
+
+
+# Discovery tools (2026-11-30): search, join, leave, read a post with its thread -- app/plugins/messenger_discovery.py.
+from app import slack_discord_finding as _finding
+from app.plugins import messenger_discovery as _md
+
+
+def _slack(account: str) -> AsyncWebClient:
+    client, error = _client_or_error(account)
+    if error:
+        raise ValueError(error["text"])
+    return client
+
+
+async def _sl_find_my_chats(account: str, query: str, limit: int) -> Any:
+    return await _finding.slack_find_my_chats(_slack(account), query)
+
+
+async def _sl_search_messages(account: str, query: str, limit: int) -> Any:
+    if account == "self":
+        raise ValueError('Slack searches message text only with the owner\'s own token (account="owner"); a bot token has no search API.')
+    result = await _slack(account).search_messages(query=query, count=min(limit, 100))
+    return [{"channel": m.get("channel", {}).get("id"), "channelName": m.get("channel", {}).get("name"), "ts": m.get("ts"),
+             "user": m.get("user"), "text": (m.get("text") or "")[:600], "link": m.get("permalink")}
+            for m in (result.get("messages") or {}).get("matches", [])]
+
+
+async def _sl_search_public(account: str, query: str, limit: int) -> Any:
+    return await _finding.slack_search_public(_slack(account), query, limit)
+
+
+async def _sl_join(account: str, target: str) -> str:
+    return await _finding.slack_join(_slack(account), target)
+
+
+async def _sl_leave(account: str, target: str) -> str:
+    return await _finding.slack_leave(_slack(account), target)
+
+
+async def _sl_read_post(account: str, target: str, with_comments: bool, limit: int) -> Any:
+    return await _finding.slack_read_post(_slack(account), target, with_comments, limit)
+
+
+_CAPS = _md.Capabilities(
+    label="Slack",
+    accounts=lambda: [a for a in ACCOUNTS if get_token_for_account(WORKSPACE_DIR, a)],
+    find_my_chats=_sl_find_my_chats,
+    search_messages=_sl_search_messages,
+    search_public=_sl_search_public,
+    join=_sl_join,
+    leave=_sl_leave,
+    read_post=_sl_read_post,
+    errors=(ValueError, SlackApiError),
+    refusals={"public": "Slack lists the public channels of this workspace only; people and other workspaces are not searchable from here"},
+    valid_account=lambda account: account in ACCOUNTS,
+    default_account=DEFAULT_ACCOUNT,
+)
+PLUGIN.tools.extend(_md.make_tools("slack", _CAPS))
