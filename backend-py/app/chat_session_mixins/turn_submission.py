@@ -330,6 +330,16 @@ class TurnSubmissionMixin:
         kept, pushed_out = await instruction_capture.capture(self.workspace_dir, self.tab_id, text)
         if kept or pushed_out:
             await self.tell_user_about_instructions("Saved as a standing rule:", kept, pushed_out)
+        if kept:
+            await self.check_reminders_against(kept)
+
+    async def check_reminders_against(self, rules: list[Any]) -> None:
+        """A recurring reminder that says otherwise is put to the user (app/reminder_rule_check.py)."""
+        from app import reminder_rule_check
+
+        note = await reminder_rule_check.check([r.text for r in rules])
+        if note and not getattr(self, "headless", False):
+            self.inject_proactive(note)
 
     async def tell_user_about_instructions(self, heading: str, kept: list[Any], pushed_out: list[Any] | None = None) -> None:
         """The user always sees what was kept: written by code from the stored text, never by the model."""

@@ -377,6 +377,16 @@ def _owner_dialogue_for_reminder(real_tab_id: str) -> str:
     )
 
 
+def _rules_first() -> str:
+    """The reminder's text is as old as the reminder; the rules the user gave since are not."""
+    from app.instruction_memory import load_instructions
+
+    if not load_instructions(WORKSPACE_DIR):
+        return ""
+    return ("The user's standing instructions outrank the text of this reminder and what you reported for it before: "
+            "where they differ, follow the instructions.\n\n")
+
+
 def _on_reminder_due(reminder: dict[str, Any]) -> bool:
     """Ported from server.ts's startDueCheckLoop callback. Reminders are
     Caroline's own proactive behavior (memory backup, checking things), not
@@ -478,7 +488,7 @@ def _on_reminder_due(reminder: dict[str, Any]) -> bool:
     )
     owner_dialogue = _owner_dialogue_for_reminder(real_tab_id) if event_type == "user" else ""
     delivered = pseudo.inject_proactive(
-        f"⏰ Reminder due ({when}): {reminder.get('note')}{previous}{owner_dialogue}\n\n{instruction}",
+        f"{_rules_first()}⏰ Reminder due ({when}): {reminder.get('note')}{previous}{owner_dialogue}\n\n{instruction}",
         suppress_narration=True,
     )
     if delivered:
@@ -730,6 +740,7 @@ async def _migrate_past_instructions() -> None:
             await asyncio.sleep(600)
         elif found:
             await session.tell_user_about_instructions("These are rules you gave me before; from now on they always apply:", found)
+            await session.check_reminders_against(found)
 
 
 def primary_session() -> ChatSession | None:
