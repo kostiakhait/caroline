@@ -25,7 +25,8 @@ _RULE = _object({
     "text": _STRING,
     "same_as": _STRING,
     "strength": {"type": "string", "enum": ["normal", "stressed", "broken"]},
-})
+    "notify": {"type": ["object", "null"]},
+}, required=["text", "same_as", "strength"])
 
 _PROMPT = (
     "A user wrote to their assistant. Find every LASTING RULE in the user's messages: something about how the "
@@ -40,10 +41,15 @@ _PROMPT = (
     "- same_as: the id of the stored rule that already says this (judge by meaning), else \"\";\n"
     "- strength: \"broken\" when the user says it was asked before or is angry that it was not followed; "
     "\"stressed\" when they insist; else \"normal\".\n"
+    "- notify: null, unless the rule is about being TOLD of incoming messages (which messages to report, retell, "
+    "collect or keep quiet about). Then {{\"mode\": \"silent\" (do not tell the user at all) | \"digest\" (only "
+    "collected, now and then) | \"report\" (tell as they come), \"service\": the messenger's name in lower case or \"\" "
+    "for all, \"account\": \"owner\" (the user's own accounts) | \"self\" (the assistant's) | \"\" , \"chat\": the "
+    "name of the one chat or sender it is about, as the messenger shows it, or \"\"}}.\n"
     "One rule stated several times is ONE entry. No rule: an empty list.\n\n"
     "STORED RULES:\n{stored}\n\nWHAT THE ASSISTANT SAID BEFORE (context only):\n<<<\n{context}\n>>>\n\n"
     "THE USER'S MESSAGES:\n<<<\n{message}\n>>>\n\n"
-    'Reply with JSON: {{"rules": [{{"text": "...", "same_as": "", "strength": "normal"}}]}}'
+    'Reply with JSON: {{"rules": [{{"text": "...", "same_as": "", "strength": "normal", "notify": null}}]}}'
 )
 
 

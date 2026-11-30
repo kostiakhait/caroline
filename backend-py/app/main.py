@@ -78,6 +78,7 @@ from app.plugins.voice_api import clean_text_for_speech, speech_needs_cleanup, s
 from app import akinakes_channel, akinakes_org_settings
 from app.update_service import UpdateService
 from app.ratatosk_channel import get_ratatosk_channel_status, start_ratatosk_owner_channel, start_ratatosk_presence_heartbeat
+from app import notification_policy
 from app.slack_channel import get_slack_channel_status, start_slack_channel
 from app.telegram_channel import get_telegram_channel_status, start_telegram_channel
 from app.discord_channel import get_discord_channel_status, start_discord_channel
@@ -1375,11 +1376,14 @@ def _inject_from_ratatosk_owner_account(text: str) -> None:
     turns -- if this reused the same callback (even with an empty group-id
     list), it could clear the self account's still-pending tracking for the
     SAME poll cycle before that turn even started."""
-    async def _do() -> None:
-        session = await get_or_create_ratatosk_session()
-        session.inject_proactive(text)
+    def deliver(note: str) -> None:
+        async def _do() -> None:
+            session = await get_or_create_ratatosk_session()
+            session.inject_proactive(note)
 
-    asyncio.create_task(_do())
+        asyncio.create_task(_do())
+
+    notification_policy.route(WORKSPACE_DIR, text, deliver, deliver, service="ratatosk")
 
 
 def _inject_from_slack(text: str) -> None:
@@ -1452,13 +1456,14 @@ async def _answer_own_chat_in_background(primary: "ChatSession", text: str) -> N
 
 
 def _inject_messenger_proactive(text: str) -> None:
+    """Every messenger's notes pass the user's notification policy here (app/notification_policy.py)."""
     primary = primary_session()
     if primary is None:
         return
-    if is_own_account_note(text):
-        asyncio.create_task(_answer_own_chat_in_background(primary, text))
-        return
-    primary.inject_proactive(text)
+    notification_policy.route(
+        WORKSPACE_DIR, text, primary.inject_proactive,
+        lambda note: asyncio.create_task(_answer_own_chat_in_background(primary, note)),
+    )
 
 
 def _ratatosk_stop_session() -> bool:
@@ -2136,6 +2141,14 @@ async def _handle_control_request_inner(
         items = sorted(load_instructions(WORKSPACE_DIR), key=lambda i: (-i.priority, -i.last_used_at))
         stdout = json.dumps([{"id": i.id, "text": i.text} for i in items], ensure_ascii=False)
         return {"type": "control_response", "op": op, "ok": True, "stdout": stdout, "requestId": request_id}
+    if op in ("notification_policy_get", "notification_policy_set"):
+        if op == "notification_policy_set":
+            if parsed.get("digestMinutes"):
+                notification_policy.set_digest_minutes(WORKSPACE_DIR, int(parsed["digestMinutes"]))
+            if parsed.get("service") and parsed.get("mode") in notification_policy.MODES:
+                notification_policy.set_entry(WORKSPACE_DIR, parsed["mode"], service=parsed["service"], account="owner")
+        return {"type": "control_response", "op": op, "ok": True, "requestId": request_id,
+                "stdout": json.dumps({**notification_policy.load(WORKSPACE_DIR), "services": notification_policy.SERVICES}, ensure_ascii=False)}
     if op == "persona_get":
         log_event("engine", "persona_get")
         p = get_persona(WORKSPACE_DIR)

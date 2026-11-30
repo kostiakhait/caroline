@@ -201,6 +201,29 @@
       list.append(row);
     }
   }
+  function renderNotificationModes(policy) {
+    const box = document.getElementById("notificationModes");
+    const minutes = document.getElementById("digestMinutes");
+    if (!box || !minutes) return;
+    minutes.value = policy.digest_minutes;
+    minutes.onchange = () => sendControl("notification_policy_set", { digestMinutes: Number(minutes.value) });
+    box.textContent = "";
+    for (const service of policy.services || []) {
+      const entry = (policy.entries || []).find((e) => e.service === service && !e.chat && e.account !== "self");
+      const row = document.createElement("div");
+      row.className = "settings-field";
+      const label = document.createElement("label");
+      label.textContent = service;
+      const select = document.createElement("select");
+      for (const [value, text] of [["report", "Tell me as they come"], ["digest", "Collect into a digest"], ["silent", "Do not tell me"]]) {
+        select.add(new Option(text, value));
+      }
+      select.value = entry ? entry.mode : "report";
+      select.addEventListener("change", () => sendControl("notification_policy_set", { service, mode: select.value }));
+      row.append(label, select);
+      box.append(row);
+    }
+  }
   const voiceAutoSend = document.getElementById("voiceAutoSend");
   const continuousDialogueEnabled = document.getElementById("continuousDialogueEnabled");
   continuousDialogueEnabled.addEventListener("change", () => {
@@ -2242,6 +2265,8 @@
       else sendControl("persona_get");
     } else if (evt.op === "instructions_list" || evt.op === "instructions_forget") {
       try { renderInstructions(JSON.parse(evt.stdout || "[]")); } catch { /* leave as-is */ }
+    } else if (evt.op === "notification_policy_get" || evt.op === "notification_policy_set") {
+      try { renderNotificationModes(JSON.parse(evt.stdout || "{}")); } catch { /* leave as-is */ }
     } else if (evt.op === "continuous_dialogue_get" || evt.op === "continuous_dialogue_set") {
       try {
         continuousDialogueEnabled.checked = !!JSON.parse(evt.stdout || "{}").enabled;
@@ -2397,6 +2422,7 @@
     // edition:end
     sendControl("persona_get");
     sendControl("instructions_list");
+    sendControl("notification_policy_get");
     sendControl("visual_mode_get");
       sendControl("continuous_dialogue_get");
     sendControl("local_stt_get");

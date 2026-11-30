@@ -162,6 +162,9 @@ def forget_instruction(workspace_dir: str, instruction_id: str) -> bool:
     if len(kept) == len(items):
         return False
     _save(workspace_dir, kept)
+    from app import notification_policy
+
+    notification_policy.forget_rule(workspace_dir, instruction_id)    # what the rule set about notifications
     return True
 
 

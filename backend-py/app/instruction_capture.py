@@ -9,7 +9,7 @@ import asyncio
 from pathlib import Path
 from typing import Any
 
-from app import dialogue_log, instruction_memory
+from app import dialogue_log, instruction_memory, notification_policy
 from app.logging_setup import log_event
 
 PRIORITY_OF_STRENGTH = {"normal": 3, "stressed": 4, "broken": 5}
@@ -49,6 +49,12 @@ def store(workspace_dir: str, rules: list[dict[str, Any]]) -> tuple[list[instruc
             workspace_dir, str(rule["text"]), priority, same_as=str(rule.get("same_as") or "") or None,
         )
         kept[item.id] = item
+        notify = rule.get("notify")
+        if isinstance(notify, dict) and notify.get("mode") in notification_policy.MODES:
+            notification_policy.set_entry(
+                workspace_dir, notify["mode"], service=str(notify.get("service") or ""), account=str(notify.get("account") or ""),
+                chat=str(notify.get("chat") or ""), rule_id=item.id,
+            )
         pushed_out.update({e.id: e for e in evicted})
     return [i for i in kept.values() if i.id not in pushed_out], list(pushed_out.values())
 

@@ -70,3 +70,16 @@ def test_migration_that_could_not_run_is_tried_again(tmp_path, monkeypatch):
     dialogue_log.append(ws, "1", dialogue_log.USER, "never do A")
     _fake(monkeypatch, [None])
     assert asyncio.run(ic.migrate(ws)) is None and ic.migration_pending(ws)
+
+
+def test_a_rule_about_notifications_sets_the_policy_and_goes_with_the_rule(tmp_path):
+    from app import notification_policy as np
+
+    ws = str(tmp_path)
+    rule = {"text": "never retell my chats", "same_as": "", "strength": "normal",
+            "notify": {"mode": "silent", "service": "telegram", "account": "owner", "chat": ""}}
+    assert det.verify_detect({"stored": []}, {"rules": [rule]}) is None
+    kept, _ = ic.store(ws, [rule])
+    assert np.load(ws)["entries"][0]["mode"] == np.SILENT
+    im.forget_instruction(ws, kept[0].id)
+    assert not np.load(ws)["entries"]
