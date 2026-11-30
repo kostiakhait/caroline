@@ -466,6 +466,11 @@ async def review_reply(text: str, task: str, session: str | None = None, timeout
     # A revision that is not a rewrite (2026-11-27, confirmed live): the reviewer answered a 59-character remark with a 298-character comment
     # ABOUT it ("this text is not about the task ... I recommend replacing it with ...") and it was shown to the user as Caroline's own message.
     # A rewrite stays about as long as what it rewrites; a much longer text is commentary, and the original goes out.
+    # Quotes and drafts stay (2026-11-30, confirmed live: an answer to the user came back as just the drafted letter
+    # to somebody else, and "this is the text that went out" was cut from the one quoting it).
+    if revised.strip() != "[[NO_UPDATE]]" and loses_quote(text, revised):
+        log_event("plugin:voice", "review_reply_rejected_lost_quote", original=text[:300], revised=revised[:300])
+        return text
     if is_commentary(text, revised):
         log_event("plugin:voice", "review_reply_rejected_commentary", original=text[:300], revised=revised[:300])
         return text
@@ -511,8 +516,31 @@ async def _review_invented(original: str, revised: str, time_left_s: float) -> b
         log_event("plugin:voice", "review_check_failed", error=(result or {}).get("error"), ms=int((time.monotonic() - started) * 1000))
         return True
     log_event("plugin:voice", "review_check_done", invented=output["invented"], what=str(output.get("what") or "")[:300],
-              ms=int((time.monotonic() - started) * 1000))
-    return bool(output["invented"])
+              other_message=bool(output.get("other_message")), ms=int((time.monotonic() - started) * 1000))
+    return bool(output["invented"] or output.get("other_message"))
+
+
+QUOTE_MIN_KEPT_SHARE = 0.5
+
+
+def loses_quote(original: str, revised: str) -> bool:
+    """True when `original` quotes something (a draft, what was sent) and `revised` does not keep each quoted run as it
+    is together with the line that introduces it, or keeps less than QUOTE_MIN_KEPT_SHARE of the whole."""
+    from app.own_identity_gate import split_quoted
+
+    runs = split_quoted(original)
+    if not any(is_quote for is_quote, _chunk in runs):
+        return False
+    lines = {line.strip() for line in revised.splitlines()}
+    introduction = ""
+    for is_quote, chunk in runs:
+        chunk_lines = [line.strip() for line in chunk.splitlines() if line.strip()]
+        if is_quote:
+            if any(line not in lines for line in chunk_lines) or (introduction and introduction not in lines):
+                return True
+        elif chunk_lines:
+            introduction = chunk_lines[-1]
+    return len(revised.strip()) < QUOTE_MIN_KEPT_SHARE * len(original.strip())
 
 
 def is_commentary(original: str, revised: str) -> bool:

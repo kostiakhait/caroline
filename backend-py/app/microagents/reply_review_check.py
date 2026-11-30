@@ -41,9 +41,12 @@ _PROMPT = (
     "claim not in ORIGINAL; a different answer to the user's question than ORIGINAL gives.\n"
     "Does NOT count: something ORIGINAL says, said in other words or another language; something removed or "
     "shortened; a technical detail of ORIGINAL retold in plain words without changing what it means.\n\n"
+    "Decide a second thing too: is REVISED a DIFFERENT MESSAGE? It is when it no longer speaks to the same reader "
+    "(ORIGINAL tells the user something; REVISED is only a text meant for somebody else, such as a draft cut out of "
+    "it), or when it no longer gives the user the answer ORIGINAL gives (what was found, done, missing or asked).\n\n"
     "ORIGINAL:\n<<<\n{original}\n>>>\n\nREVISED:\n<<<\n{revised}\n>>>\n\n"
-    'Reply with JSON: {{"invented": false, "what": ""}} or {{"invented": true, "what": "<what REVISED adds, in a '
-    'few words>"}}'
+    'Reply with JSON: {{"invented": false, "what": "", "other_message": false}}; "invented" true with "what" '
+    'REVISED adds in a few words; "other_message" true when it is a different message.'
 )
 
 
@@ -54,6 +57,8 @@ def prompt_review_check(input: Any, context: Any) -> str:
 def verify_review_check(input: Any, output: Any) -> Optional[str]:
     if not isinstance(output.get("invented"), bool):
         return '"invented" must be true or false'
+    if not isinstance(output.get("other_message", False), bool):
+        return '"other_message" must be true or false'
     if output["invented"] and not str(output.get("what") or "").strip():
         return 'say "what" REVISED adds when "invented" is true'
     return None
@@ -65,7 +70,7 @@ def llm_agents() -> List["M.Agent"]:
             REVIEW_CHECK, "1",
             "Decides whether an editor's revision of an outgoing message added anything the original did not say.",
             input_schema=_object({"original": _STRING, "revised": _STRING}),
-            output_schema=_object({"invented": {"type": "boolean"}, "what": _STRING}),
+            output_schema=_object({"invented": {"type": "boolean"}, "what": _STRING, "other_message": {"type": "boolean"}}),
             build_prompt=prompt_review_check, verify=verify_review_check,
         ),
     ]
