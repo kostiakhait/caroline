@@ -35,7 +35,8 @@ from app import memory_nudge
 from app.durability import clear_pending_operation, save_pending_operation
 from app.logging_setup import log_event
 from app.file_facts import file_transfers_in
-from app.session_context import check_file_transfer, check_send_action, get_action_closer, get_inject_proactive, get_permission_block, get_reply_watch, get_tab_id
+from app.session_context import (check_file_transfer, check_send_action, get_action_closer, get_inject_proactive, get_permission_block,
+                                 get_reply_watch, get_tab_id, has_permission_block, note_send_identity, send_was_own)
 from app.workspace_dir import WORKSPACE_DIR
 
 # How long dispatch() waits before giving up on returning a "done" result
@@ -304,7 +305,17 @@ async def dispatch(
         return {"operation_id": "", "status": "error", "error": (
             f"Blocked: {tool_name} spends the owner's money and a standing agent takes no financial decision. Hand the "
             "question to the owner with agent_ask_owner, note it in your notebook, and go on with what does not depend on it.")}
-    blocked_reason = get_permission_block(tab_id, tool_name, args) if _guarded_action(tool_name) else None
+    # An unanswered question holds back sends under the user's name and spending, not her own correspondence
+    # (2026-11-30): so a send is first checked for whose it is. The pending block is read before that check, which
+    # may arm a new one for the next attempt.
+    is_send = _SEND_TOOL_NAME_MARKER in tool_name.lower()
+    pending_before = _guarded_action(tool_name) and has_permission_block(tab_id)
+    send_blocked_reason = None
+    if is_send:
+        note_send_identity(tab_id, False)
+        send_blocked_reason = await check_send_action(tab_id, tool_name, args)
+    own_send = is_send and not send_blocked_reason and send_was_own(tab_id)
+    blocked_reason = get_permission_block(tab_id, tool_name, args) if pending_before and not own_send else None
     if blocked_reason:
         log_event(f"plugin:{plugin_name}", "operation_blocked_unapproved", tool=tool_name, reason=blocked_reason)
         return {"operation_id": "", "status": "error", "error": f"Blocked: {blocked_reason} Ask the user explicitly and wait for a real answer before trying this again."}
@@ -316,13 +327,13 @@ async def dispatch(
     # since a risky identity/recipient choice can be made silently inside a
     # single tool call's own arguments with nothing said about it in the visible
     # dialogue beforehand.
-    if _SEND_TOOL_NAME_MARKER in tool_name.lower():
-        send_blocked_reason = await check_send_action(tab_id, tool_name, args)
-        if send_blocked_reason:
-            log_event(f"plugin:{plugin_name}", "operation_blocked_unapproved_send", tool=tool_name, reason=send_blocked_reason)
-            if agent:
-                return {"operation_id": "", "status": "error", "error": f"Blocked: {send_blocked_reason} Do not try it again."}
-            return {"operation_id": "", "status": "error", "error": f"Blocked: {send_blocked_reason} Ask the user explicitly and wait for a real answer before trying this again."}
+    if send_blocked_reason:
+        log_event(f"plugin:{plugin_name}", "operation_blocked_unapproved_send", tool=tool_name, reason=send_blocked_reason)
+        if agent:
+            return {"operation_id": "", "status": "error", "error": f"Blocked: {send_blocked_reason} Do not try it again."}
+        if "your own account" in send_blocked_reason:
+            return {"operation_id": "", "status": "error", "error": f"Blocked: {send_blocked_reason}"}
+        return {"operation_id": "", "status": "error", "error": f"Blocked: {send_blocked_reason} Ask the user explicitly and wait for a real answer before trying this again."}
     # A local file leaving the machine (2026-10-22; saving received files is not checked, 2026-11-10):
     # the session's turn.file.transfer microagent decides, from what is known about
     # the path (app/file_facts.py) and the conversation.

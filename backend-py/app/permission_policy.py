@@ -47,6 +47,13 @@ COMMUNICATION = "communication"
 MONEY = "money"
 NONE = "none"
 
+# One rule for every channel (2026-11-30); also shown to the model (policies.py) and on every send tool (loader.py).
+SENDING_ACCOUNT_RULE = (
+    "Unless the user says the message is to go from THEIR account or in their name, send it from your OWN account, "
+    "and never ask which account to use. Read possessives as the speaker means them: \"from your account\" said to "
+    "you is yours, \"from my account\" is the user's."
+)
+
 
 def is_own_identity_communication(facts: Optional[dict]) -> bool:
     """A communication that goes out under the user's own name (an unclassified identity counts as his)."""
@@ -81,7 +88,12 @@ def send_block_reason(
         summary = (facts.get("action_summary") or "this message").strip().rstrip(".")
         if not final_text_checked:
             return f"{summary}: it goes out under the user's own identity and its final text could not be checked against what the user was shown."
-        return f"{summary}: {final_text_reason}" if final_text_reason else None
+        if not final_text_reason:
+            return None
+        if facts.get("identity_requested_by_user") in ("assistant", "unspecified"):
+            return (f"{summary}: the user did not ask for this to go from their account or in their name. Send it from "
+                    "your own account, and do not ask which account to use.")
+        return f"{summary}: {final_text_reason}"
     if facts.get("explicitly_instructed_by_user") or approved:
         return None
     if action_type == MONEY:

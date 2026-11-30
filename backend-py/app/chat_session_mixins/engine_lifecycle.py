@@ -582,6 +582,7 @@ class EngineLifecycleMixin:
         set_inject_proactive(lambda text: self.inject_proactive(text))
         register_inject_proactive(self.tab_id, lambda text: self.inject_proactive(text))
         register_permission_blocker(self.tab_id, self._on_permission_block_checked)
+        register_permission_peek(self.tab_id, lambda: self.pending_unapproved_action)
         register_send_action_guard(self.tab_id, self._check_action_before_send)
         register_file_transfer_guard(self.tab_id, self._check_file_transfer)
         register_action_closer(self.tab_id, self._on_action_send_completed)

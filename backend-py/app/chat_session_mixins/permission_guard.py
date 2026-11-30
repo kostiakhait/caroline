@@ -435,6 +435,11 @@ class PermissionGuardMixin:
             self._action_id_for_pending_send = action.id
             self._persist_action_state()
 
+        from app.permission_policy import ASSISTANT_OWN, PERSONA
+        from app.session_context import note_send_identity
+        note_send_identity(self.tab_id, bool(facts) and (
+            facts.get("action_type", "none") == "none"
+            or (facts.get("action_type") == "communication" and facts.get("sender_identity") in (ASSISTANT_OWN, PERSONA))))
         if facts is None:
             from app import pseudo_tab, standing_agents
             if pseudo_tab.is_pseudo_tab_id(self.tab_id) and standing_agents.is_agent_activity(pseudo_tab.activity_id_from_pseudo(self.tab_id)):

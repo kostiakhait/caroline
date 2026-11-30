@@ -1194,6 +1194,12 @@ def file_download_link_instruction() -> str:
 # Unconditionally appended to EVERY turn's system prompt (see
 # chat_session.py) -- deliberately small; everything tool-specific lives
 # in that tool's own plugin instead (see this module's docstring).
+def sending_account_instruction() -> str:
+    from app.permission_policy import SENDING_ACCOUNT_RULE
+
+    return SENDING_ACCOUNT_RULE
+
+
 def standing_instructions_instruction() -> str:
     return (
         "Lasting rules your owner states (\"never ...\", \"always ...\", \"from now on ...\") are stored by the "
@@ -1229,6 +1235,7 @@ ALWAYS_ON_INSTRUCTIONS = (
     no_unrequested_send_confirmation_instruction,
     file_download_link_instruction,
     standing_instructions_instruction,
+    sending_account_instruction,
 )
 
 
