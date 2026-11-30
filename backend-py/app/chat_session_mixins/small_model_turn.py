@@ -362,6 +362,10 @@ class SmallModelTurnMixin:
         if not silent and not self.small_model_turn_is_real_user and (self._recent_repeat_of(text) or await self._says_nothing_new(text)):
             silent = True
             log_event("engine", "repeat_reply_suppressed", tab_id=self.tab_id, text=text[:300], engine="sw")
+        if not silent:
+            left = await self._without_repeated_reminders(text, self.small_model_turn_is_real_user)
+            silent = not left
+            text = left or text
         # Per explicit instruction (2026-10-11): re-evaluate the permission
         # guard on every outbound message -- see _check_permission_guard's
         # own docstring for why this runs here too, not just in submit().

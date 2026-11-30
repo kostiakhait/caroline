@@ -25,6 +25,7 @@ MODES = (REPORT, DIGEST, SILENT)
 SERVICES = ("telegram", "whatsapp", "messenger", "facebook", "linkedin", "signal", "slack", "discord", "ratatosk", "sms")
 BATCH_WINDOW_S = 60.0
 DEFAULT_DIGEST_MINUTES = 30
+DEFAULT_QUESTION_REMINDER_MINUTES = 120
 
 
 def _path(workspace_dir: str) -> Path:
@@ -34,9 +35,12 @@ def _path(workspace_dir: str) -> Path:
 def load(workspace_dir: str) -> dict[str, Any]:
     try:
         data = json.loads(_path(workspace_dir).read_text(encoding="utf-8"))
-        return {"digest_minutes": int(data.get("digest_minutes") or DEFAULT_DIGEST_MINUTES), "entries": list(data.get("entries") or [])}
+        return {"digest_minutes": int(data.get("digest_minutes") or DEFAULT_DIGEST_MINUTES),
+                "question_reminder_minutes": int(data.get("question_reminder_minutes") or DEFAULT_QUESTION_REMINDER_MINUTES),
+                "entries": list(data.get("entries") or [])}
     except (FileNotFoundError, ValueError, TypeError, AttributeError):
-        return {"digest_minutes": DEFAULT_DIGEST_MINUTES, "entries": []}
+        return {"digest_minutes": DEFAULT_DIGEST_MINUTES, "question_reminder_minutes": DEFAULT_QUESTION_REMINDER_MINUTES,
+                "entries": []}
 
 
 def _save(workspace_dir: str, data: dict[str, Any]) -> None:
@@ -63,6 +67,12 @@ def set_entry(workspace_dir: str, mode: str, service: str = "", account: str = "
 def set_digest_minutes(workspace_dir: str, minutes: int) -> None:
     data = load(workspace_dir)
     data["digest_minutes"] = max(1, int(minutes))
+    _save(workspace_dir, data)
+
+
+def set_question_reminder_minutes(workspace_dir: str, minutes: int) -> None:
+    data = load(workspace_dir)
+    data["question_reminder_minutes"] = max(1, int(minutes))
     _save(workspace_dir, data)
 
 

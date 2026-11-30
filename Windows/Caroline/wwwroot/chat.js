@@ -207,6 +207,11 @@
     if (!box || !minutes) return;
     minutes.value = policy.digest_minutes;
     minutes.onchange = () => sendControl("notification_policy_set", { digestMinutes: Number(minutes.value) });
+    const remind = document.getElementById("questionReminderMinutes");
+    if (remind) {
+      remind.value = policy.question_reminder_minutes;
+      remind.onchange = () => sendControl("notification_policy_set", { questionReminderMinutes: Number(remind.value) });
+    }
     box.textContent = "";
     for (const service of policy.services || []) {
       const entry = (policy.entries || []).find((e) => e.service === service && !e.chat && e.account !== "self");

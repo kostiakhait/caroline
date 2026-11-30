@@ -147,6 +147,22 @@ class DeliveryReportMixin:
         except Exception:  # noqa: BLE001
             return False
 
+    async def _without_repeated_reminders(self, text: str, real_user_turn: bool) -> str:
+        """`text` without reminders of questions already waiting (app/open_questions.py); "" when nothing is left."""
+        if getattr(self, "headless", False):
+            return text
+        try:
+            from app.open_questions import without_repeated_reminders
+
+            asked = (getattr(self, "last_real_user_question", "") or "") if real_user_turn else ""
+            left = await without_repeated_reminders(self.workspace_dir, self.tab_id, text, asked)
+        except Exception as exc:  # noqa: BLE001
+            log_event("engine", "open_question_check_failed", tab_id=self.tab_id, error=str(exc)[:200])
+            return text
+        if left != text:
+            log_event("engine", "repeated_reminder_removed", tab_id=self.tab_id, text=text[:300], left=left[:300])
+        return left
+
     def _dr_earlier_messages(self, record: delivery_report.TurnRecord) -> list[str]:
         """What the user has already been shown: this turn's messages and the recent ones from the exact dialogue record
         (reports included) -- a report must not say again what is there."""

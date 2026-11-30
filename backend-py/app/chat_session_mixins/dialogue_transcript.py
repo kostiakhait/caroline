@@ -322,6 +322,12 @@ class DialogueTranscriptMixin:
                 elif remainder:
                     text = remainder
                     block["text"] = text
+            if not is_silent:
+                left = await self._without_repeated_reminders(block["text"], self.pending_is_real_user)
+                if not left:
+                    is_silent = True
+                elif left != block["text"]:
+                    text = block["text"] = left
             # Per explicit instruction (2026-10-18), after a real incident:
             # also check that THIS message actually delivers everything it
             # claims to -- see _check_delivery_completeness's own docstring.

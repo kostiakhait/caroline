@@ -2145,6 +2145,8 @@ async def _handle_control_request_inner(
         if op == "notification_policy_set":
             if parsed.get("digestMinutes"):
                 notification_policy.set_digest_minutes(WORKSPACE_DIR, int(parsed["digestMinutes"]))
+            if parsed.get("questionReminderMinutes"):
+                notification_policy.set_question_reminder_minutes(WORKSPACE_DIR, int(parsed["questionReminderMinutes"]))
             if parsed.get("service") and parsed.get("mode") in notification_policy.MODES:
                 notification_policy.set_entry(WORKSPACE_DIR, parsed["mode"], service=parsed["service"], account="owner")
         return {"type": "control_response", "op": op, "ok": True, "requestId": request_id,

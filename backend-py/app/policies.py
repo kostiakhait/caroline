@@ -1200,6 +1200,13 @@ def sending_account_instruction() -> str:
     return SENDING_ACCOUNT_RULE
 
 
+def pending_question_instruction() -> str:
+    return (
+        "A question or approval that is still waiting for your owner is not repeated at them: never append a reminder "
+        "of it to a message about something else."
+    )
+
+
 def standing_instructions_instruction() -> str:
     return (
         "Lasting rules your owner states (\"never ...\", \"always ...\", \"from now on ...\") are stored by the "
@@ -1236,6 +1243,7 @@ ALWAYS_ON_INSTRUCTIONS = (
     file_download_link_instruction,
     standing_instructions_instruction,
     sending_account_instruction,
+    pending_question_instruction,
 )
 
 
