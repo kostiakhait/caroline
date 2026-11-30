@@ -20,8 +20,8 @@ from typing import Any, Callable
 
 from app.logging_setup import log_event
 
-REPORT, DIGEST, SILENT = "report", "digest", "silent"
-MODES = (REPORT, DIGEST, SILENT)
+REPORT, DIGEST, SILENT, IMPORTANT = "report", "digest", "silent", "important"
+MODES = (REPORT, DIGEST, SILENT, IMPORTANT)
 SERVICES = ("telegram", "whatsapp", "messenger", "facebook", "linkedin", "signal", "slack", "discord", "ratatosk", "sms")
 BATCH_WINDOW_S = 60.0
 DEFAULT_DIGEST_MINUTES = 30
@@ -155,6 +155,22 @@ DIGEST_HEAD = (
 SILENT_REPORT = "\n\nThe user does not want to hear about this: after handling it reply with exactly [[NO_UPDATE]]."
 
 
+async def _route_by_importance(workspace_dir: str, note: str, deliver: Callable[[str], None]) -> None:
+    """Mode "important": what the owner's own rules (and the default meaning of important) call important is told as it
+    comes; the rest is collected into the digest. When it cannot be judged it is told."""
+    from app import instruction_memory
+    from app.microagents.mail_importance import important_numbers
+
+    head, _, body = note.partition("\n")
+    rules = [i.text for i in instruction_memory.load_instructions(workspace_dir)]
+    judged = await important_numbers(rules, [{"from": head[:200], "subject": "", "preview": body[:300]}])
+    if judged is None or 1 in judged:
+        _batcher.add(chat_key(note, *describe(note)), note, BATCH_WINDOW_S, lambda notes: deliver("\n\n".join(notes)))
+        return
+    window = load(workspace_dir)["digest_minutes"] * 60
+    _batcher.add("digest", note, window, lambda notes: deliver(DIGEST_HEAD + "\n\n" + "\n\n".join(notes)))
+
+
 def route(workspace_dir: str, note: str, deliver: Callable[[str], None], answer_own: Callable[[str], None], service: str = "") -> None:
     """The one gate of every incoming-message note. Notes that are not about a new message (a lost session, an
     error) always pass."""
@@ -168,6 +184,9 @@ def route(workspace_dir: str, note: str, deliver: Callable[[str], None], answer_
         return
     if mode == SILENT:
         log_event("engine", "notification_silent", service=service, account=account)
+        return
+    if mode == IMPORTANT:
+        asyncio.ensure_future(_route_by_importance(workspace_dir, note, deliver))
         return
     if mode == DIGEST:
         window = load(workspace_dir)["digest_minutes"] * 60

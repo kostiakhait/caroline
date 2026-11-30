@@ -145,6 +145,15 @@ async def email_list_messages(args: dict[str, Any], _rp: Any) -> dict[str, Any]:
         # What Caroline herself wrote to this sender / in this thread, from the action log (2026-11-04).
         if isinstance(message, dict) and (mark := action_ledger.short_mark_for_mail(WORKSPACE_DIR, message.get("from"), message.get("subject"))):
             message["action_log"] = mark
+    if isinstance(messages, list):
+        try:
+            from app import mail_reports
+
+            await mail_reports.annotate(WORKSPACE_DIR, args["address"], args.get("folder") or "INBOX", messages)
+        except Exception as exc:  # noqa: BLE001 -- the list itself must still come back
+            from app.logging_setup import log_event
+
+            log_event("plugin:email", "mail_report_annotate_failed", error=str(exc)[:200])
     return {"text": json.dumps(messages, indent=2, ensure_ascii=False)}
 
 
@@ -309,8 +318,50 @@ async def email_get_thread(args: dict[str, Any], _rp: Any) -> dict[str, Any]:
 _SUBJECT_QUERY = re.compile(r"^\s*((re|fw|fwd|aw|sv|antw|ответ|пересл)(\[\d+\])?\s*:\s*)+", re.IGNORECASE)
 
 
+def _uid_messages(args: dict[str, Any]) -> list[dict[str, Any]]:
+    return [{"uid": u} for u in (args.get("uids") or [])]
+
+
+@_with_saved_credentials
+async def email_reported(args: dict[str, Any], _rp: Any) -> dict[str, Any]:
+    """Call after telling the owner about letters: the ledger notes it, and letters that are not important are marked read."""
+    from app import mail_reports
+
+    folder = args.get("folder") or "INBOX"
+    messages = _uid_messages(args)
+    if not messages:
+        return {"text": 'email_reported needs "uids".', "is_error": True}
+    to_mark = mail_reports.record_reported(WORKSPACE_DIR, args["address"], folder, messages)
+    for m in to_mark:
+        await _sessions.with_session(lambda session, uid=m["uid"]: call_v2(
+            "email:markFlag", session=session, folder=folder, uid=uid, flag="\\Seen", set=True, **_creds_kwargs(args)))
+    kept = len(messages) - len(to_mark)
+    return {"text": f"Noted {len(messages)} letter(s) as reported; {len(to_mark)} marked read" + (f", {kept} important one(s) left unread until the owner reacts." if kept else ".")}
+
+
+@_with_saved_credentials
+async def email_feedback(args: dict[str, Any], _rp: Any) -> dict[str, Any]:
+    """Call when the owner reacted to important letters (answered, decided, said it is dealt with): they are marked read."""
+    from app import mail_reports
+
+    folder = args.get("folder") or "INBOX"
+    messages = _uid_messages(args)
+    if not messages:
+        return {"text": 'email_feedback needs "uids".', "is_error": True}
+    mail_reports.record_feedback(WORKSPACE_DIR, args["address"], folder, messages)
+    for m in messages:
+        await _sessions.with_session(lambda session, uid=m["uid"]: call_v2(
+            "email:markFlag", session=session, folder=folder, uid=uid, flag="\\Seen", set=True, **_creds_kwargs(args)))
+    return {"text": f"Marked {len(messages)} letter(s) read: the owner has reacted to them."}
+
+
 @_with_saved_credentials
 async def email_mark(args: dict[str, Any], _rp: Any) -> dict[str, Any]:
+    if args.get("flag") in ("\\Seen", "\\Seen", "Seen") and args.get("set"):
+        from app import mail_reports
+
+        if reason := mail_reports.blocks_read_mark(WORKSPACE_DIR, args["address"], args["folder"], args["uid"]):
+            return {"text": reason, "is_error": True}
     await _sessions.with_session(lambda session: call_v2(
         "email:markFlag", session=session, folder=args["folder"], uid=args["uid"],
         flag=args["flag"], set=bool(args["set"]), **_creds_kwargs(args),
@@ -598,6 +649,20 @@ def _check_sent_mail_too_instruction() -> str:
     )
 
 
+def _mail_report_rules_instruction() -> str:
+    return (
+        "What to report from the mailbox is decided by each letter's `report` field in email_list_messages, never by the "
+        "read/unread flag (a letter read on the phone or by the owner is still reported if you have not reported it). "
+        "reportCode \"new\": report it. \"repeat\": an important letter the owner has not reacted to: remind them. "
+        "\"done\": do not mention it. List recent mail, not only unseenOnly, when checking for what to report. After "
+        "telling the owner about letters call email_reported(address, folder, uids): letters that are not important are "
+        "marked read by it, important ones stay unread and are reminded of during the day after the first report. Only "
+        "when the owner reacts to an important letter (answers, decides, says it is dealt with) call email_feedback, "
+        "which marks it read; email_mark refuses to mark an important letter read before that. What counts as "
+        "important is judged for you, by the owner's own rules (standing instructions) first."
+    )
+
+
 def _mark_discussed_emails_read_instruction() -> str:
     return (
         "Once you've reported an email's content to the user or discussed it with them in the conversation, "
@@ -632,7 +697,7 @@ def _usage_instructions() -> str:
         read_content_not_headers_instruction(),
         fresh_mail_check_instruction(),
         _check_sent_mail_too_instruction(),
-        _mark_discussed_emails_read_instruction(),
+        _mail_report_rules_instruction(),
         follow_explicit_parameters_instruction(),
     ))
 
@@ -682,6 +747,19 @@ PLUGIN = Plugin(
             "and before you draft or send an answer in it: the latest letter is where things stand, and earlier letters "
             "change what it means. A long correspondence comes in pages: `fromLetter` (1-based) continues it." + _ACCOUNT_PARAM_NOTE,
             {**_CREDENTIAL_PARAMS, "folder": str, "uid": int, "fromLetter": int | None}, email_get_thread,
+        ),
+        PluginTool(
+            "email_reported",
+            "Call right after telling the owner about letters of a mailbox: records them as reported (so they are not "
+            "reported again) and marks the ones that are not important as read. Important ones stay unread until "
+            "email_feedback." + _ACCOUNT_PARAM_NOTE,
+            {**_CREDENTIAL_PARAMS, "folder": str | None, "uids": list}, email_reported,
+        ),
+        PluginTool(
+            "email_feedback",
+            "Call when the owner reacted to important letters (answered, decided, said they are dealt with): marks them "
+            "read and stops the reminders." + _ACCOUNT_PARAM_NOTE,
+            {**_CREDENTIAL_PARAMS, "folder": str | None, "uids": list}, email_feedback,
         ),
         PluginTool(
             "email_mark",

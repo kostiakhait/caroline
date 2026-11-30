@@ -43,7 +43,7 @@ _PROMPT = (
     "\"stressed\" when they insist; else \"normal\".\n"
     "- notify: null, unless the rule is about being TOLD of incoming messages (which messages to report, retell, "
     "collect or keep quiet about). Then {{\"mode\": \"silent\" (do not tell the user at all) | \"digest\" (only "
-    "collected, now and then) | \"report\" (tell as they come), \"service\": the messenger's name in lower case or \"\" "
+    "collected, now and then) | \"important\" (tell only what is important by the user's own words, collect the rest) | \"report\" (tell as they come), \"service\": the messenger's name in lower case or \"\" "
     "for all, \"account\": \"owner\" (the user's own accounts) | \"self\" (the assistant's) | \"\" , \"chat\": the "
     "name of the one chat or sender it is about, as the messenger shows it, or \"\"}}.\n"
     "One rule stated several times is ONE entry. No rule: an empty list.\n\n"

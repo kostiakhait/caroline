@@ -220,7 +220,7 @@
       const label = document.createElement("label");
       label.textContent = service;
       const select = document.createElement("select");
-      for (const [value, text] of [["report", "Tell me as they come"], ["digest", "Collect into a digest"], ["silent", "Do not tell me"]]) {
+      for (const [value, text] of [["report", "Tell me as they come"], ["digest", "Collect into a digest"], ["important", "Tell only what is important"], ["silent", "Do not tell me"]]) {
         select.add(new Option(text, value));
       }
       select.value = entry ? entry.mode : "report";
