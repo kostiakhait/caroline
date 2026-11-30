@@ -246,8 +246,7 @@ def complex_task_execution_instruction_for_sw() -> str:
         "of your own, so do it yourself as one declared, trackable step rather than skipping declare_plan "
         "because the work doesn't look mechanical.\n"
         "- Smaller or sequential steps -- declare_plan with a \"sequential\" stage and call mark_step_done right "
-        "after each one actually finishes; this is what tracks real progress for you, the same role TodoWrite "
-        "plays for the CLI engine.\n"
+        "after each one actually finishes; this is what tracks real progress for you.\n"
         + closing
     )
 
@@ -1107,8 +1106,8 @@ def prefer_command_line_and_scripting_instruction() -> str:
         "written (e.g. print(..., flush=True), not the default buffered-until-exit behavior) -- so a hang or "
         "stall partway through is visible in real time, not only discoverable after the fact once nothing came "
         "back. Writing and launching the script is not the end of the task: you must actually watch it run -- "
-        "check its output/log while it's in progress (same idea as checking on anything you've backgrounded, "
-        "see the note on Bash's run_in_background above) -- rather than firing it off and assuming it worked."
+        "check its output/log while it's in progress (as with anything running in the background) "
+        "-- rather than firing it off and assuming it worked."
     )
 
 
