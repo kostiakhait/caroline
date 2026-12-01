@@ -160,7 +160,10 @@ async def formalize(request: str, recent_dialogue_lines: list[str], tab_id: str 
     from app.microagents import sw_request_spec_parts as parts
 
     started = time.monotonic()
-    given = {"request": request, "dialogue": "\n".join(recent_dialogue_lines[-8:])}
+    from app.memory_advisor import labeled_dialogue
+
+    # Lines with their matters (app/dialogue_log.py): a report on an incoming message is not part of the request.
+    given = {"request": request, "dialogue": "\n".join(labeled_dialogue(tab_id, recent_dialogue_lines[-8:]))}
     names = (parts.REQUEST_WORK, parts.REQUEST_OUTGOING, parts.REQUEST_OUTCOME)
     try:
         answers = await asyncio.gather(*(asyncio.to_thread(_run_part, name, given, tab_id) for name in names))

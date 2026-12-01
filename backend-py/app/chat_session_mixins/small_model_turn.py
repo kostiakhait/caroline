@@ -21,6 +21,8 @@ class SmallModelTurnMixin:
         # out with isVoice=False and was never spoken or animated, voice turn or not.
         self.turn_is_voice = is_voice
         log_event("engine", "small_model_turn_attempting", tab_id=self.tab_id, text_len=len(text), is_real_user=is_real_user)
+        self._begin_turn_matter({"memory_advice_for": text if is_real_user else None,
+                                 "message": {"message": {"content": [{"type": "text", "text": text}]}}})
         model_text = text
         if attachments:
             # Saved to workspace/uploads/ like the SDK path does, so tools can open the file by path.
@@ -169,6 +171,7 @@ class SmallModelTurnMixin:
                 block = await memory_block(text, recent_dialogue_lines[-6:], self.tab_id)
                 if block:
                     text = f"{text}\n\n{block}"
+                self._queue_split_parts()
             fast = None
             start_tier = None
             # Fast lane (2026-10-10 prototype, see small_model_engine.try_fast_answer):

@@ -105,7 +105,7 @@ class PermissionGuardMixin:
                 # stopped turn to have actually ended, and then starts its own turn,
                 # as it does for a Claude turn.
                 stopping_sw_turn = self._small_model_task if self.small_model_active else None
-                self.stop()
+                self.stop(by_owner=False)
                 # stop() unconditionally also queues the generic "the user pressed Stop"
                 # note (self._stop_note_pending) -- wrong here (the user didn't click
                 # anything) and would otherwise show up ALONGSIDE the permission note

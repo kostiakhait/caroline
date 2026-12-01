@@ -27,8 +27,10 @@ def test_tools_are_always_loaded():
 def test_verify():
     given = {"stored": [{"id": "abc", "text": "x"}]}
     assert det.verify_detect(given, {"rules": []}) is None
-    assert det.verify_detect(given, {"rules": [{"text": "r", "same_as": "abc"}]}) is None
-    assert det.verify_detect(given, {"rules": [{"text": "r", "same_as": "zzz"}]})
+    assert det.verify_detect(given, {"rules": [{"text": "r", "same_as": "abc", "notify": None}]}) is None
+    assert det.verify_detect(given, {"rules": [{"text": "r", "same_as": "abc"}]})   # notify must always be decided
+    assert det.verify_detect(given, {"rules": [{"text": "r", "same_as": "abc", "notify": {"mode": "loud"}}]})
+    assert det.verify_detect(given, {"rules": [{"text": "r", "same_as": "zzz", "notify": None}]})
     assert det.verify_detect(given, {"rules": [{"text": " "}]})
     assert "id abc: x" in det.prompt_detect({"message": "m", "context": "", "stored": given["stored"]}, None)
 
@@ -83,3 +85,33 @@ def test_a_rule_about_notifications_sets_the_policy_and_goes_with_the_rule(tmp_p
     assert np.load(ws)["entries"][0]["mode"] == np.SILENT
     im.forget_instruction(ws, kept[0].id)
     assert not np.load(ws)["entries"]
+
+
+def test_rules_stored_without_a_notify_decision_are_decided_once(tmp_path, monkeypatch):
+    """2026-12-01: "never retell my Telegram" was stored by the migration with no notify decision, and the gate kept
+    passing every Telegram message on. Each such rule is asked once, alone; a rule that could not be judged waits."""
+    from app import notification_policy as np
+
+    ws = str(tmp_path)
+    retell, unrelated = im.add_instruction(ws, "Never retell me my Telegram")[0], im.add_instruction(ws, "Write short")[0]
+    answers = {
+        "Never retell me my Telegram": [{"text": "x", "same_as": "", "strength": "normal",
+                                         "notify": {"mode": "silent", "service": "Telegram", "account": "owner", "chat": ""}}],
+        "Write short": None,     # the detector could not run: tried again next time
+    }
+    seen = []
+
+    async def detect(message, context, stored):
+        seen.append(message)
+        return answers[message]
+
+    monkeypatch.setattr(ic, "_detect", detect)
+    assert asyncio.run(ic.reconcile_notify(ws)) == 1
+    entry = np.load(ws)["entries"][0]
+    assert (entry["mode"], entry["service"], entry["account"]) == (np.SILENT, "telegram", "owner")
+    assert np.mode_for(ws, "[New Telegram DM in the owner's Telegram account, from \"A\"", "telegram", "owner") == np.SILENT
+    answers["Write short"] = [{"text": "x", "same_as": "", "strength": "normal", "notify": None}]
+    seen.clear()
+    assert asyncio.run(ic.reconcile_notify(ws)) == 1 and seen == ["Write short"]
+    assert asyncio.run(ic.reconcile_notify(ws)) == 0
+    assert retell.id != unrelated.id

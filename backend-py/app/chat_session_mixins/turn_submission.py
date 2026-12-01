@@ -5,7 +5,7 @@ from app.chat_session_shared import *  # noqa: F401,F403 -- see that module's ow
 
 class TurnSubmissionMixin:
     def submit(self, text: str, attachments: list[Any] | None = None, is_real_user: bool = True, is_voice: bool = False, pending_text: str | None = None, suppress_narration: bool = False,
-               request_text: str | None = None, relay: bool = False) -> None:
+               request_text: str | None = None, relay: bool = False, advice_for: str | None = None) -> None:
         # Per standing instruction ("ВЕЗДЕ логируем и ВСЁ"): this is the
         # single choke point EVERY turn goes through -- real user messages,
         # every proactive/internal nudge (inject_proactive already logs
@@ -40,8 +40,15 @@ class TurnSubmissionMixin:
             self._stop_note_in_next_push = True
         if is_real_user:
             # A real message begins a turn for the memory service's money rules
-            # (memory_turns.py) and supersedes a turn still waiting to be replayed.
+            # (memory_turns.py). A turn still waiting to be replayed is not dropped by it (2026-12-01: "Действуй по
+            # задаче с Давидом" was stopped for the memory service and lost to the "Делай" that followed): the waiting
+            # message goes first, with its attachments, in the same turn.
+            waiting = getattr(self, "_memory_replay", None)
             self._cancel_memory_replay()
+            if waiting and waiting.get("text") and waiting["text"] != text:
+                text = f"{waiting['text']}\n\n{text}"
+                attachments = list(waiting.get("attachments") or []) + list(attachments or [])
+                log_event("engine", "memory_replay_joined_new_message", tab_id=self.tab_id)
             memory_turns.start_turn(self.tab_id, text, attachments, is_voice)
         if self.pending_interim_notes:
             text = self._with_interim_notes(text)
@@ -279,7 +286,7 @@ class TurnSubmissionMixin:
         # a real one structurally, without guessing from its wording -- see
         # _SYNTHETIC_TURN_MARKER's own docstring.
         wire_text = text if is_real_user else f"{_SYNTHETIC_TURN_MARKER}{text}"
-        self._push_message(wire_text, attachments, is_voice, memory_advice_for=text if is_real_user else None)
+        self._push_message(wire_text, attachments, is_voice, memory_advice_for=text if is_real_user else advice_for)
     def submit_or_try_small_model(self, text: str, attachments: list[Any] | None = None, is_voice: bool = False, is_real_user: bool = True) -> None:
         """The entry point for what the USER sends (the chat window, the
         REST /api/message, the phone). In "sw" mode submit() itself routes
@@ -307,7 +314,7 @@ class TurnSubmissionMixin:
             from app import dialogue_log
 
             dialogue_log.append(self.workspace_dir, self.tab_id, dialogue_log.USER,
-                                text + (f"\n[{len(attachments)} attachment(s)]" if attachments else ""), voice=is_voice)
+                                text + attachments_line(attachments), voice=is_voice)
         # A lasting rule in what the user says is stored by code, not left to the model (app/instruction_capture.py).
         # Here, and not in submit(): each message passes once, replays and queued turns do not.
         asyncio.ensure_future(self._capture_instructions(text))
@@ -510,7 +517,7 @@ class TurnSubmissionMixin:
             return
         self._start_small_model_turn(text, attachments, is_real_user, is_voice, suppress_narration, request_text, relay)
     def inject_proactive(self, text: str, attachments: list[Any] | None = None, is_voice: bool = False, pending_text: str | None = None, suppress_narration: bool = True,
-                         request_text: str | None = None, relay: bool = False) -> bool:
+                         request_text: str | None = None, relay: bool = False, advice_for: str | None = None) -> bool:
         """Bug fix (2026-09-11), per explicit instruction: no more
         silent/silent_turn parameter -- whether a proactive reply is worth
         showing is now decided ENTIRELY by the model's own reply content
@@ -578,5 +585,5 @@ class TurnSubmissionMixin:
         # formalizer and the checks read it, the model gets `text` (small_model_engine.run_small_model_turn).
         # relay: the turn reports finished work and is not a request (akinakes): no formalizer, no start-rung advice.
         self.submit(text, attachments, False, is_voice, pending_text=pending_text, suppress_narration=suppress_narration,
-                    request_text=request_text, relay=relay)
+                    request_text=request_text, relay=relay, advice_for=advice_for)
         return True

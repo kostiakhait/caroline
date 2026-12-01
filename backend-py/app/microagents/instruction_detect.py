@@ -26,7 +26,7 @@ _RULE = _object({
     "same_as": _STRING,
     "strength": {"type": "string", "enum": ["normal", "stressed", "broken"]},
     "notify": {"type": ["object", "null"]},
-}, required=["text", "same_as", "strength"])
+}, required=["text", "same_as", "strength", "notify"])
 
 _PROMPT = (
     "A user wrote to their assistant. Find every LASTING RULE in the user's messages: something about how the "
@@ -41,7 +41,8 @@ _PROMPT = (
     "- same_as: the id of the stored rule that already says this (judge by meaning), else \"\";\n"
     "- strength: \"broken\" when the user says it was asked before or is angry that it was not followed; "
     "\"stressed\" when they insist; else \"normal\".\n"
-    "- notify: null, unless the rule is about being TOLD of incoming messages (which messages to report, retell, "
+    "- notify (always give it): null, unless the rule is about being TOLD of incoming messages -- which messages to "
+    "report, retell, comment on, "
     "collect or keep quiet about). Then {{\"mode\": \"silent\" (do not tell the user at all) | \"digest\" (only "
     "collected, now and then) | \"important\" (tell only what is important by the user's own words, collect the rest) | \"report\" (tell as they come), \"service\": the messenger's name in lower case or \"\" "
     "for all, \"account\": \"owner\" (the user's own accounts) | \"self\" (the assistant's) | \"\" , \"chat\": the "
@@ -68,6 +69,11 @@ def verify_detect(input: Any, output: Any) -> Optional[str]:
             return "every rule needs a text"
         if rule.get("same_as") and rule["same_as"] not in known:
             return '"same_as" must be a stored id or ""'
+        if "notify" not in rule:
+            return 'every rule needs "notify" (null when it is not about being told of incoming messages)'
+        notify = rule["notify"]
+        if notify is not None and (not isinstance(notify, dict) or notify.get("mode") not in ("silent", "digest", "important", "report")):
+            return '"notify" must be null or an object whose "mode" is silent, digest, important or report'
     return None
 
 

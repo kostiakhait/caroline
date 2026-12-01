@@ -41,6 +41,7 @@ from app.secret_store import messenger_secrets_dir
 from app.task_supervisor import supervise
 from app.untrusted_text import third_party_label, third_party_text
 from app.workspace_dir import WORKSPACE_DIR
+from app.notification_policy import OWNER_CORRESPONDENCE_RULE
 
 ACCOUNTS = ("self", "owner")
 DEFAULT_ACCOUNT = "self"
@@ -639,9 +640,8 @@ def _note_for(account: str, msg: dict[str, Any], chat_title: str) -> str:
         )
     else:
         note += (
-            "\nThis is the OWNER'S OWN correspondence, not yours -- read it and tell the owner about it "
-            "if it matters, but do not reply as them unless they have explicitly asked you to send this "
-            f'specific reply (whatsapp_send_message(to="{frm}", text=..., account="owner")).]'
+            "\n" + OWNER_CORRESPONDENCE_RULE
+            + f' (whatsapp_send_message(to="{frm}", text=..., account="owner")).]'
         )
     return note
 

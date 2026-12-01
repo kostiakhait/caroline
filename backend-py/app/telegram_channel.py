@@ -55,6 +55,7 @@ from app.untrusted_text import third_party_label, third_party_text
 from app.secret_store import decrypt_text_from_file, encrypt_text_to_file, messenger_secrets_dir
 from app.task_supervisor import supervise
 from app.workspace_dir import WORKSPACE_DIR
+from app.notification_policy import OWNER_CORRESPONDENCE_RULE
 
 TELEGRAM_API_ID = 33974656
 TELEGRAM_API_HASH = "4b0c8b70111e8830ca4be9a698870ad5"
@@ -461,9 +462,8 @@ async def _start_background(
             )
         else:
             note += (
-                "\nThis is the OWNER'S OWN correspondence, not yours -- read it and tell the owner about it if it "
-                "matters, but do not reply as them unless they have explicitly asked you to send this specific "
-                f'reply (telegram_send_message(chat="{event.chat_id}", text=..., account="owner")).]'
+                "\n" + OWNER_CORRESPONDENCE_RULE
+                + f' (telegram_send_message(chat="{event.chat_id}", text=..., account="owner")).]'
             )
         inject_proactive(note)
 

@@ -71,6 +71,7 @@ from app.logging_setup import log_event
 from app.reforce_v2 import ReforceError, call as reforce_call
 from app.secret_store import decrypt_text_from_file, encrypt_text_to_file, messenger_secrets_dir
 from app.task_supervisor import supervise
+from app.notification_policy import OWNER_CORRESPONDENCE_RULE
 
 ACCOUNTS = ("self", "owner")
 DEFAULT_ACCOUNT = "self"
@@ -352,9 +353,8 @@ async def _run_client(workspace_dir: str, inject_proactive: Callable[[str], None
             )
         else:
             note += (
-                "\nThis is the OWNER'S OWN correspondence, not yours -- read it and tell the owner about it if "
-                "it matters, but do not reply as them unless they have explicitly asked you to send this "
-                f'specific reply (slack_send_message(channel="{channel}", text=..., account="owner")).]'
+                "\n" + OWNER_CORRESPONDENCE_RULE
+                + f' (slack_send_message(channel="{channel}", text=..., account="owner")).]'
             )
         inject_proactive(note)
 

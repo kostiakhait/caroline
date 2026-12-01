@@ -6,6 +6,7 @@ The detection is turn.instruction.detect; the store is app/instruction_memory.py
 from __future__ import annotations
 
 import asyncio
+import json
 from pathlib import Path
 from typing import Any
 
@@ -14,6 +15,7 @@ from app.logging_setup import log_event
 
 PRIORITY_OF_STRENGTH = {"normal": 3, "stressed": 4, "broken": 5}
 MIGRATION_MARKER = "instruction_migration_done"
+NOTIFY_CHECKED_FILE = "instruction_notify_checked.json"   # ids of stored rules whose notify decision has been made
 MIGRATION_BATCH_CHARS = 8000
 MIGRATION_MESSAGE_CHARS = 1500
 MAX_CONTEXT_CHARS = 1500
@@ -49,14 +51,58 @@ def store(workspace_dir: str, rules: list[dict[str, Any]]) -> tuple[list[instruc
             workspace_dir, str(rule["text"]), priority, same_as=str(rule.get("same_as") or "") or None,
         )
         kept[item.id] = item
-        notify = rule.get("notify")
-        if isinstance(notify, dict) and notify.get("mode") in notification_policy.MODES:
-            notification_policy.set_entry(
-                workspace_dir, notify["mode"], service=str(notify.get("service") or ""), account=str(notify.get("account") or ""),
-                chat=str(notify.get("chat") or ""), rule_id=item.id,
-            )
+        if "notify" in rule:
+            _apply_notify(workspace_dir, item.id, rule.get("notify"))
         pushed_out.update({e.id: e for e in evicted})
     return [i for i in kept.values() if i.id not in pushed_out], list(pushed_out.values())
+
+
+def _notify_checked(workspace_dir: str) -> set[str]:
+    try:
+        data = json.loads((Path(workspace_dir) / NOTIFY_CHECKED_FILE).read_text(encoding="utf-8"))
+        return {str(x) for x in data} if isinstance(data, list) else set()
+    except (OSError, ValueError):
+        return set()
+
+
+def _mark_notify_checked(workspace_dir: str, rule_id: str) -> None:
+    checked = _notify_checked(workspace_dir) | {rule_id}
+    try:
+        (Path(workspace_dir) / NOTIFY_CHECKED_FILE).write_text(json.dumps(sorted(checked)), encoding="utf-8")
+    except OSError as exc:
+        log_event("engine", "instruction_notify_mark_failed", error=str(exc)[:200])
+
+
+def _apply_notify(workspace_dir: str, rule_id: str, notify: Any) -> None:
+    """The notification gate follows the rule (app/notification_policy.py), and the rule counts as decided."""
+    if isinstance(notify, dict) and notify.get("mode") in notification_policy.MODES:
+        notification_policy.set_entry(
+            workspace_dir, notify["mode"], service=str(notify.get("service") or "").lower(),
+            account=str(notify.get("account") or ""), chat=str(notify.get("chat") or ""), rule_id=rule_id,
+        )
+        log_event("engine", "instruction_notify_applied", rule_id=rule_id, mode=notify["mode"],
+                  service=str(notify.get("service") or ""), account=str(notify.get("account") or ""))
+    _mark_notify_checked(workspace_dir, rule_id)
+
+
+async def reconcile_notify(workspace_dir: str) -> int:
+    """Each stored rule that was never asked whether it is about being told of incoming messages is asked now, alone
+    (2026-12-01: "Пожалуйста, никогда больше не пересказывай мне мой телеграм" was stored by the migration with no
+    notify decision, so the gate kept passing every Telegram message on). Returns how many were decided; a rule the
+    detector could not judge is tried again next time."""
+    checked = _notify_checked(workspace_dir)
+    decided = 0
+    for item in instruction_memory.load_instructions(workspace_dir):
+        if item.id in checked:
+            continue
+        async with _lock:
+            rules = await _detect(item.text, "", [])
+        if rules is None:
+            continue
+        notify = next((r.get("notify") for r in rules if isinstance(r.get("notify"), dict)), None)
+        _apply_notify(workspace_dir, item.id, notify)
+        decided += 1
+    return decided
 
 
 def _stored(workspace_dir: str) -> list[dict[str, str]]:

@@ -471,6 +471,7 @@ class EngineLifecycleMixin:
             item = self.queue.pop(0)
             self._input_preparing = True
             self.turn_is_voice = self.turn_is_voice or item["is_voice"]
+            self._begin_turn_matter(item)
             self._rung_advice_begin(item)    # runs alongside the memory advisor; _ladder_before_yield waits for it
             if item.get("memory_advice_for"):
                 self._glue_kept_memory(item)
@@ -483,6 +484,41 @@ class EngineLifecycleMixin:
             self._inflight_begin()
             self._input_preparing = False
             yield item["message"]
+    def _begin_turn_matter(self, item: dict[str, Any]) -> None:
+        """Which matter what Caroline says in this turn is filed under (app/dialogue_log.py): a message of the owner waits
+        for the router (app/memory_advisor.py); a report, a digest or a reminder is its own matter (app/turn_matter.py);
+        a continuation of the turn in progress keeps the one it has."""
+        try:
+            from app import dialogue_log, turn_matter
+
+            if item.get("ladder_continuation"):
+                return
+            if item.get("memory_advice_for"):
+                dialogue_log.set_current_matter(self.tab_id)
+                return
+            text = "\n".join(str(b.get("text") or "") for b in item["message"]["message"]["content"]
+                             if isinstance(b, dict) and b.get("type") == "text" and not str(b.get("text") or "").startswith("[Sent: "))
+            dialogue_log.set_current_matter(self.tab_id, *turn_matter.of_internal(text))
+        except Exception as exc:  # noqa: BLE001 -- the record goes on without a matter
+            log_event("engine", "turn_matter_failed", tab_id=self.tab_id, error=str(exc)[:200])
+
+    def _queue_split_parts(self) -> None:
+        """A message of several tasks (app/memory_advisor.py route_block): the turn under way does the first; each other
+        part is submitted as the owner's own message, a turn of its own, already routed to its matter."""
+        try:
+            from app.memory_advisor import hint_route, take_split_parts
+
+            for part in take_split_parts(self.tab_id):
+                text = str(part.get("text") or "").strip()
+                if not text or self.ended:
+                    continue
+                hint_route(self.tab_id, text, part)
+                log_event("engine", "split_part_queued", tab_id=self.tab_id, matter=str(part.get("matter") or "")[:80],
+                          text_len=len(text))
+                self.submit(text, [], is_real_user=True, is_voice=self.turn_is_voice)
+        except Exception as exc:  # noqa: BLE001 -- the parts are lost to this turn only; logged
+            log_event("engine", "split_parts_failed", tab_id=self.tab_id, error=str(exc)[:200])
+
     def _glue_instruction_update(self, item: dict[str, Any]) -> None:
         """The system prompt is built when the engine connects; a standing rule stored or withdrawn after that (in
         this tab or another) reaches the running engine as a block of the next message."""
@@ -538,6 +574,7 @@ class EngineLifecycleMixin:
                 lookup.add_done_callback(lambda task: self._deliver_late_memory(task, question))
                 return
             block = lookup.result()
+            self._queue_split_parts()
             log_event("engine", "memory_advisor_glue_timing", tab_id=self.tab_id, dialogue_read_ms=dialogue_ms,
                       total_ms=round((time.monotonic() - started) * 1000), block_chars=len(block))
             if block:
@@ -550,6 +587,7 @@ class EngineLifecycleMixin:
         has ended is not reopened for it (each reopening re-reads the whole context and tends to repeat the reply)."""
         if task.cancelled() or task.exception() is not None:
             return
+        self._queue_split_parts()
         block = task.result()
         if not block or self.ended:
             log_event("engine", "memory_advisor_late_dropped", tab_id=self.tab_id, block_chars=len(block or ""))

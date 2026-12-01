@@ -30,6 +30,7 @@ from app.plugins import _chromium_app_browser as browser
 from app.secret_store import messenger_secrets_dir
 from app.task_supervisor import supervise
 from app.untrusted_text import third_party_label, third_party_text
+from app.notification_policy import OWNER_CORRESPONDENCE_RULE
 from app.workspace_dir import WORKSPACE_DIR
 
 ACCOUNTS = ("self", "owner")
@@ -213,9 +214,8 @@ def _note(spec: ServiceSpec, account: str, item: dict[str, Any]) -> str:
         note += f"\nThis is Caroline's own separate {spec.title} account, not the user's.]"
     else:
         note += (
-            f"\nThis is the OWNER'S OWN {spec.title} account, not yours -- read it and tell the owner about it if it "
-            "matters, but do not post, reply or accept anything as them unless they have explicitly asked for that "
-            "specific action.]"
+            f"\n({spec.title}.) " + OWNER_CORRESPONDENCE_RULE
+            + "; do not post or accept anything as them either without their explicit word for that specific action.]"
         )
     return note
 

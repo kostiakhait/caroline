@@ -70,6 +70,7 @@ from app.secret_store import messenger_secrets_dir
 from app.session_context import get_send_for_tab, get_tab_id
 from app.task_supervisor import supervise
 from app.workspace_dir import WORKSPACE_DIR
+from app.notification_policy import OWNER_CORRESPONDENCE_RULE
 
 ACCOUNTS = ("self", "owner")
 DEFAULT_ACCOUNT = "self"
@@ -606,9 +607,8 @@ def _dispatch_rpc_line(account: str, msg: dict[str, Any], inject_proactive: Call
             )
         else:
             note += (
-                "\nThis is the OWNER'S OWN correspondence, not yours -- read it and tell the owner about it if "
-                "it matters, but do not reply as them unless they have explicitly asked you to send this "
-                f'specific reply (signal_send_message(to="{target}", text=..., account="owner")).]'
+                "\n" + OWNER_CORRESPONDENCE_RULE
+                + f' (signal_send_message(to="{target}", text=..., account="owner")).]'
             )
         inject_proactive(note)
 

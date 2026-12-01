@@ -727,6 +727,16 @@ async def _migrate_past_instructions() -> None:
     from app import instruction_capture
     from app.login_api import is_logged_in
 
+    while True:
+        await asyncio.sleep(30)
+        if is_logged_in():
+            try:
+                decided = await instruction_capture.reconcile_notify(WORKSPACE_DIR)
+                log_event("engine", "instruction_notify_reconciled", decided=decided)
+                break
+            except Exception as exc:  # noqa: BLE001
+                log_event("engine", "instruction_notify_reconcile_failed", error=f"{type(exc).__name__}: {exc}"[:300])
+                await asyncio.sleep(600)
     while instruction_capture.migration_pending(WORKSPACE_DIR):
         await asyncio.sleep(60)
         session = primary_session()
@@ -2624,7 +2634,9 @@ async def ws_endpoint(websocket: WebSocket) -> None:
                 "back, and do not assume it finished, partially finished, or is still running -- treat it as if "
                 "it never happened, and if it still needs doing, start it again from scratch (checking first, "
                 f"per above, whether it actually needs redoing). Reply in {resume_lang}, if you reply at all.]",
+                attachments=unfinished_turn.attachments,
                 pending_text=original_text,
+                advice_for=original_text if unfinished_turn.is_real_user else None,
                 # The user's own request keeps its narrator (2026-11-01, confirmed live: inject_proactive's default
                 # suppressed it, and a resumed real task ran 8 minutes in silence); a resumed nudge stays without one.
                 suppress_narration=not unfinished_turn.is_real_user,

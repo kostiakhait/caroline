@@ -1128,11 +1128,34 @@ def _uploads_dir() -> Path:
 
 
 def _save_attachment_to_uploads(attachment: dict[str, Any]) -> str:
+    """Saved once: an attachment that already has its file (savedPath, set when the user's message was recorded) keeps
+    it, so the dialogue record, the model and a resumed turn all name the same file."""
+    known = attachment.get("savedPath")
+    if isinstance(known, str) and known and Path(known).is_file():
+        return known
     directory = _uploads_dir()
     directory.mkdir(parents=True, exist_ok=True)
     saved_path = directory / f"{uuid_mod.uuid4()}-{attachment.get('name', 'attachment')}"
     saved_path.write_bytes(base64.b64decode(attachment["dataBase64"]))
+    attachment["savedPath"] = str(saved_path)
     return str(saved_path)
+
+
+def attachments_line(attachments: list[Any] | None) -> str:
+    """The attachments of a user's message as the dialogue record keeps them: each saved to uploads/ and named by its
+    path, so the matter it belongs to still has its files after a restart (2026-12-01: a screenshot of a letter was the
+    whole task, and the resumed turn had only the words "Сделай ему приглашение")."""
+    if not attachments:
+        return ""
+    names = []
+    for a in attachments:
+        try:
+            names.append(_save_attachment_to_uploads(a) if isinstance(a, dict) and a.get("dataBase64") else
+                         str(a.get("name") if isinstance(a, dict) else a))
+        except Exception as exc:  # noqa: BLE001 -- the record names it without a file
+            log_event("engine", "attachment_save_failed", error=str(exc)[:200])
+            names.append(str(a.get("name") if isinstance(a, dict) else a))
+    return "\n[attached files: " + "; ".join(names) + "]"
 
 
 def _attachment_to_blocks(attachment: dict[str, Any]) -> list[dict[str, Any]]:
@@ -2070,6 +2093,7 @@ __all__ = [
     '_ATTACHMENT_PDF_INLINE_CHAR_BUDGET',
     '_uploads_dir',
     '_save_attachment_to_uploads',
+    'attachments_line',
     '_attachment_to_blocks',
     '_usable_dialogue_lines',
     '_recent_usable_lines',

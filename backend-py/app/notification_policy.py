@@ -152,6 +152,17 @@ DIGEST_HEAD = (
     "messenger, and whether anything waits for the user's answer; do not retell the messages one by one.]"
 )
 
+# What every note about a new message in the OWNER's own account says (2026-12-01, owner: "не комментировать без спросу
+# мессенджеры владельца"): who wrote and what about, at most -- no comment, no analysis, no offer. One text for every
+# channel.
+OWNER_CORRESPONDENCE_RULE = (
+    "This is the OWNER'S OWN correspondence, not yours. If it is worth telling at all, say in one or two lines who "
+    "wrote and what about -- no comments, no interpretation, no reading of its files or logs, and no offer or question "
+    "about what to do with it; act on it only when the owner asks. It is a matter of its own: nothing of it belongs to "
+    "any task the owner gave you. Do not reply as the owner unless they have explicitly asked you to send this specific "
+    "reply"
+)
+
 SILENT_REPORT = "\n\nThe user does not want to hear about this: after handling it reply with exactly [[NO_UPDATE]]."
 
 
