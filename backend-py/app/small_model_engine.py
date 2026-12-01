@@ -1858,7 +1858,11 @@ _CLAUDE_ATTEMPT_QUESTION_RULE = (
     "plainly is OK as it stands too. A reply that says something could not be found, opened or reached is NOT "
     "finished when the facts above show only a fetch or search that was refused or failed (an HTTP error, a robot "
     "check, an empty page, a timeout) and no attempt to look in the user's browser (open_app_browser, "
-    "app_browser_navigate): a refused automated request does not show the thing is absent. Escalate it."
+    "app_browser_navigate): a refused automated request does not show the thing is absent. Escalate it. "
+    "Likewise a reply that says something cannot be done because the assistant's own tools have no function for it "
+    "(\"my tools for X have no way to ...\") is NOT finished when the facts above show no attempt to do it through the "
+    "service itself -- its web interface in the user's browser (open_app_browser, app_browser_navigate), its help or "
+    "API, other tools: a missing tool does not show the service cannot do it. Escalate it."
 )
 
 

@@ -31,7 +31,14 @@ from app.context_cap import cap_batch, cap_count, skipped_note, truncate
 from app.plugins.loader import Plugin, PluginTool
 from app.plugins.messenger_search import find_by_name
 from app.plugins.notes_api import load_credentials
-from app.plugins.ratatosk_api import find_or_create_dm, get_recent_messages, list_conversations, send_message
+from app.plugins.ratatosk_api import (
+    conference_link,
+    create_conference,
+    find_or_create_dm,
+    get_recent_messages,
+    list_conversations,
+    send_message,
+)
 from app.plugins.ratatosk_own_account import (
     ensure_own_ratatosk_account,
     get_own_v2_session,
@@ -135,6 +142,22 @@ async def ratatosk_start_chat_with(args: dict[str, Any], _rp: Any) -> dict[str, 
     return {"text": group_id}
 
 
+async def ratatosk_create_conference(args: dict[str, Any], _rp: Any) -> dict[str, Any]:
+    group_id = str(args.get("groupId") or "").strip()
+    session, sender_email = await resolve_ratatosk_session(args.get("account") or DEFAULT_ACCOUNT)
+    if group_id:
+        conversations = await list_conversations(session, sender_email)
+        if not any(c.get("groupId") == group_id for c in conversations):
+            return {"text": f"{sender_email} is not in a Ratatosk conversation {group_id}; its conference cannot be opened "
+                            "from this account.", "is_error": True}
+        room = f"g:{group_id}"
+        how = "the conference of this conversation: its members join by the link, its admins host"
+    else:
+        room = await create_conference(session)
+        how = f"a new meeting hosted by {sender_email}: anyone with a SquirrelWisdom account joins by the link"
+    return {"text": json.dumps({"room": room, "link": conference_link(room), "what": how}, ensure_ascii=False)}
+
+
 _ACCOUNT_DESC = (
     '"owner" acts as the user\'s own account (their messages, their contacts). "self" (the default) acts as '
     "your own separate Ratatosk account, if you have one (see ensure_ratatosk_own_account)."
@@ -196,6 +219,15 @@ PLUGIN = Plugin(
             "identity, and returns its groupId (use that with ratatosk_get_messages/ratatosk_send_message). "
             + _ACCOUNT_DESC,
             {"account": str | None, "email": str}, ratatosk_start_chat_with,
+        ),
+        PluginTool(
+            "ratatosk_create_conference",
+            "Creates a Ratatosk video conference (call/meeting) and returns its link to send to the participants. "
+            "Without groupId: a new meeting hosted by the given identity, joined by anyone with a SquirrelWisdom "
+            "account who has the link. With groupId (from ratatosk_find_conversation): the conference of that "
+            "conversation, joined by its members. Creating it sends nothing to anyone; send the link yourself "
+            "(ratatosk_send_message, email) when that is what was asked. " + _ACCOUNT_DESC,
+            {"account": str | None, "groupId": str | None}, ratatosk_create_conference,
         ),
     ],
 )

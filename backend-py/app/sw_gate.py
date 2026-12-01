@@ -34,7 +34,8 @@ SW_GATED_FEATURES: list[SwGatedFeature] = [
     SwGatedFeature("consult", ["consult_large_model"], "Consulting a GPT-5-class model for wording advice"),
     SwGatedFeature(
         "ratatosk-owner",
-        ["ratatosk_list_conversations", "ratatosk_get_messages", "ratatosk_send_message", "ratatosk_start_chat_with"],
+        ["ratatosk_list_conversations", "ratatosk_get_messages", "ratatosk_send_message", "ratatosk_start_chat_with",
+         "ratatosk_create_conference"],
         "Ratatosk messaging as the user's own account",
     ),
     SwGatedFeature("office-editor", ["open_in_viewer"], "Editing Office documents (docx/xlsx/pptx) via OnlyOffice"),

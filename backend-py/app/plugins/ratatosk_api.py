@@ -223,6 +223,33 @@ async def send_presence_heartbeat(session: str, email: str) -> None:
     })
 
 
+# Ratatosk's video conferences (portal/conf.html): the page asks the conference token service for a room with the
+# same v2 session, and the room's address is the page with ?room=. "r:<id>" is a free meeting anyone with an SW
+# account can join by the link (its creator hosts); "g:<groupId>" is the conference of a Ratatosk conversation, joined
+# by its members, hosted by its admins -- it needs no creation call, the token service resolves it on join.
+CONFERENCE_API_URL = "https://vconf.partners.solutions/livekit"
+CONFERENCE_PAGE_URL = "https://www.squirrelwisdom.com/portal/conf.html"
+
+
+def conference_link(room: str) -> str:
+    from urllib.parse import quote
+
+    return f"{CONFERENCE_PAGE_URL}?room={quote(room, safe='')}"
+
+
+async def create_conference(session: str) -> str:
+    """Creates a free meeting room and returns its key ("r:<id>"), exactly as conf.html's own "New meeting" does."""
+    async with httpx.AsyncClient(verify=ssl_context(), timeout=30.0) as client:
+        res = await client.post(f"{CONFERENCE_API_URL}/conf/rooms", json={"session": session})
+    try:
+        data = res.json()
+    except ValueError:
+        data = {}
+    if res.status_code != 200 or not isinstance(data.get("room"), str) or not data["room"]:
+        raise RatatoskError(f"conference room was not created: HTTP {res.status_code} {data.get('detail') or res.text[:200]}")
+    return data["room"]
+
+
 def _looks_like_auto_group_name(name: str) -> bool:
     """Matches chat.js's own `_looksLikeAutoGroupName()` pattern -- see
     find_or_create_dm's own doc comment for why this is the exact

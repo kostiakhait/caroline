@@ -488,7 +488,14 @@ def reuse_known_methods_instruction() -> str:
         "is not a tool, so never conclude it is unreachable because no tool carries its name: it is reached "
         "through the embedded browser (open_app_browser / app_browser_*), often already open and signed in as "
         "the user -- reuse that window. Saying you cannot do what you did earlier in the same session is a "
-        "serious error."
+        "serious error.\n"
+        "YOUR TOOLS ARE NOT THE SERVICE. When your tools for a service (a messenger, mail, a portal, an app) have no "
+        "function for what is asked, that shows only what your tools lack, not what the service can do. Before you "
+        "say it cannot be done, find out how the service itself does it and do it that way: open the service's web "
+        "interface in the embedded browser (open_app_browser / app_browser_*, signed in as the user or as you), find "
+        "the feature there and use it; look at the service's help or API; try your other tools (scripts, web "
+        "requests). Say it is impossible only after that, naming what you tried and where you looked; when you find "
+        "a way, save it with save_info as described above."
     )
 
 
