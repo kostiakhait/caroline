@@ -243,6 +243,12 @@ class LadderMixin:
                     # work on the top model in the same thread (_ladder_on_result).
                     turn.restart_note = claude_ladder.restart_note(reason)
                     await self.client.interrupt()
+                else:
+                    # The same session goes on with the top model, whose messages are not held: what the lower rung
+                    # said is sent now, in its place. It used to wait for the turn's end and go out AFTER the top
+                    # model's answer -- a background turn then relayed that early line as its result and the answer
+                    # was lost (2026-12-02, the 14:00 mail report: "Сейчас проверю почту..." instead of the report).
+                    await self._ladder_flush(turn)
             else:
                 turn.rung = claude_ladder.rung_index(was, turn.rungs) or 0       # could not switch: the turn stays where it was
         except Exception as exc:  # noqa: BLE001 -- the turn goes on as it was
