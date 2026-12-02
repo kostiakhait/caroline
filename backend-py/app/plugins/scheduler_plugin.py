@@ -347,6 +347,14 @@ async def cancel_reminder(args: dict[str, Any], _rp: Any) -> dict[str, Any]:
 _resumed_this_process: set[str] = set()
 
 
+def mark_reminder_running(reminder_id: str) -> None:
+    """A reminder's turn has just started: it is marked like one waiting for a retry, so that a restart before its
+    reply gets through runs it once more in the next process (pseudo_tab clears the mark when the reply is through).
+    This process itself never resumes it -- the turn is running here."""
+    _resumed_this_process.add(reminder_id)
+    set_reminder_awaiting_retry(reminder_id, True)
+
+
 def set_reminder_awaiting_retry(reminder_id: str, waiting: bool) -> None:
     """Marks a reminder whose turn is waiting out a usage cap in its own
     session (app/pseudo_tab.py keeps that session alive and lets its 90s

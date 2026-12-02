@@ -489,7 +489,7 @@ def _on_reminder_due(reminder: dict[str, Any]) -> bool:
     # its dueAtIso has already moved on to the next time, so it is named by
     # when the usage cap interrupted it instead.
     when = (
-        f"a firing interrupted by the usage cap at {reminder['awaitingRetry']}, resumed now"
+        f"a firing interrupted at {reminder['awaitingRetry']} (a usage cap, or Caroline restarting in the middle of it), resumed now"
         if reminder.get("awaitingRetry") else f"you scheduled this for {reminder.get('dueAtIso')}"
     )
     last_report = reminder.get("lastReport") or {}
@@ -515,6 +515,12 @@ def _on_reminder_due(reminder: dict[str, Any]) -> bool:
     )
     if delivered:
         log_event("engine", "reminder_delivered", reminder_id=reminder.get("id"))
+        # Marked as running until its reply gets through (pseudo_tab clears the mark then): a restart, an update or a
+        # crash in the middle of the turn no longer loses the firing -- the next start runs it once more (2026-12-02,
+        # the 16:00 mail report was cut off by an install and never came; only a usage-cap wait was resumed before).
+        if event_type == "user" and reminder.get("id"):
+            from app.plugins.scheduler_plugin import mark_reminder_running
+            mark_reminder_running(str(reminder["id"]))
     return delivered
 
 
