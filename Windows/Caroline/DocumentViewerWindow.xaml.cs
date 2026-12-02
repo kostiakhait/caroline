@@ -190,12 +190,12 @@ public partial class DocumentViewerWindow : Window
         _kind = "login";
         _onLoginDone = onLoginDone;
         TitleText.Text = "Log in to SquirrelWisdom";
-        // A compact modal sized by its content, white like the chat window it sits on top of -- not the 900x700 viewer.
+        // A compact modal sized by its content, dark like the chat window it sits on top of -- not the 900x700 viewer.
         Width = 380;
         SizeToContent = SizeToContent.Height;
         ResizeMode = ResizeMode.NoResize;
         WindowStartupLocation = WindowStartupLocation.CenterOwner;
-        ContentHost.Background = System.Windows.Media.Brushes.White;
+        ContentHost.Background = new System.Windows.Media.SolidColorBrush(System.Windows.Media.Color.FromRgb(0x0D, 0x17, 0x20));
         ShowLogin(loginError, noAiAtAll);
     }
 

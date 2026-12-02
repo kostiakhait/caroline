@@ -444,7 +444,10 @@ public partial class MainWindow : Window
             Padding = new Thickness(10, 6, 10, 6),
             Margin = new Thickness(0),
             Background = System.Windows.Media.Brushes.Transparent,
-            Foreground = System.Windows.Media.Brushes.White,
+            Foreground = TabText,
+            FontFamily = TabFont,
+            FontSize = 14,
+            FontWeight = FontWeights.SemiBold,
             BorderThickness = new Thickness(0),
         };
         // Single "sandwich" menu button (per explicit instruction, 2026-09-21,
@@ -457,7 +460,7 @@ public partial class MainWindow : Window
             Padding = new Thickness(6, 0, 6, 0),
             Margin = new Thickness(0, 0, 2, 0),
             Background = System.Windows.Media.Brushes.Transparent,
-            Foreground = System.Windows.Media.Brushes.LightGray,
+            Foreground = TabMuted,
             BorderThickness = new Thickness(0),
             ToolTip = "Tab menu",
         };
@@ -700,6 +703,20 @@ public partial class MainWindow : Window
         await InitWebViewForTabAsync(tab);
     }
 
+    // The palette of chat.css (--brand, --on-brand, --text, --muted).
+    private static readonly System.Windows.Media.Brush TabActive = FrozenBrush(0xDC, 0x95, 0x18);
+    private static readonly System.Windows.Media.Brush TabOnActive = FrozenBrush(0x07, 0x0B, 0x0F);
+    private static readonly System.Windows.Media.Brush TabText = FrozenBrush(0xE6, 0xE1, 0xDA);
+    private static readonly System.Windows.Media.Brush TabMuted = FrozenBrush(0x9E, 0x94, 0x8B);
+    private static readonly System.Windows.Media.FontFamily TabFont = new("IBM Plex Sans Condensed, Arial Narrow, Segoe UI");
+
+    private static System.Windows.Media.Brush FrozenBrush(byte r, byte g, byte b)
+    {
+        var brush = new System.Windows.Media.SolidColorBrush(System.Windows.Media.Color.FromRgb(r, g, b));
+        brush.Freeze();
+        return brush;
+    }
+
     /// <summary>
     /// Rebuilds the tab strip's header row from _tabs -- called on every
     /// add/close/select rather than trying to patch it incrementally, since
@@ -722,7 +739,9 @@ public partial class MainWindow : Window
             // share the same background, and HeaderWrapper itself gets a
             // thin separating margin, so each tab reads as one contiguous
             // unit regardless of which is active.
-            var background = isActive ? System.Windows.Media.Brushes.RoyalBlue : System.Windows.Media.Brushes.Transparent;
+            var background = isActive ? TabActive : System.Windows.Media.Brushes.Transparent;
+            tab.HeaderButton.Foreground = isActive ? TabOnActive : TabText;
+            tab.MenuButton.Foreground = isActive ? TabOnActive : TabMuted;
             tab.HeaderButton.Background = background;
             tab.MenuButton.Background = background;
             tab.HeaderWrapper.Margin = new Thickness(0, 0, 1, 0);
@@ -741,7 +760,7 @@ public partial class MainWindow : Window
             Content = "+",
             Padding = new Thickness(10, 6, 10, 6),
             Background = System.Windows.Media.Brushes.Transparent,
-            Foreground = System.Windows.Media.Brushes.White,
+            Foreground = TabText,
             BorderThickness = new Thickness(0),
             IsEnabled = _tabs.Count < MaxTabs,
             ToolTip = _tabs.Count < MaxTabs ? "New tab" : $"Maximum {MaxTabs} tabs",

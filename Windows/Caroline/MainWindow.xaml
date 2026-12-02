@@ -7,7 +7,7 @@
         MinWidth="320" MinHeight="400"
         Loaded="OnLoaded"
         Closing="OnClosing">
-    <Grid Background="#5066C9">
+    <Grid Background="#0D1720">
         <Grid.RowDefinitions>
             <RowDefinition Height="Auto" />
             <RowDefinition Height="*" />
@@ -18,17 +18,17 @@
              would just add a second, visually inconsistent header on top of that).
              Populated in code-behind by RebuildTabStrip(). -->
         <StackPanel x:Name="TabStrip" Grid.Row="0" Orientation="Horizontal"
-                    Background="#3A3F8F" Visibility="Collapsed" />
+                    Background="#070B0F" Visibility="Collapsed" />
 
         <Grid Grid.Row="1" x:Name="TabContentHost" />
 
         <!-- Startup progress is shown by the floating SplashWindow instead;
              this only appears if something actually goes wrong (no Node.js,
              WebView2 Runtime missing, etc.). -->
-        <Border x:Name="Splash" Grid.Row="0" Grid.RowSpan="2" Background="#5066C9" Visibility="Collapsed">
-            <TextBlock x:Name="SplashText" Foreground="White" FontSize="14"
+        <Border x:Name="Splash" Grid.Row="0" Grid.RowSpan="2" Background="#0D1720" Visibility="Collapsed">
+            <TextBlock x:Name="SplashText" Foreground="#E6E1DA" FontSize="16"
                        TextWrapping="Wrap" TextAlignment="Center" Margin="24"
-                       HorizontalAlignment="Center" VerticalAlignment="Center" FontFamily="Segoe UI" />
+                       HorizontalAlignment="Center" VerticalAlignment="Center" FontFamily="IBM Plex Sans Condensed, Arial Narrow, Segoe UI" />
         </Border>
     </Grid>
 </Window>

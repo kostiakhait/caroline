@@ -5,39 +5,40 @@
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Caroline</title>
 <style>
-  :root { --brand:#5066C9; --brand-hover:#6578D6; --ink:#1F2440; --muted:#6B7194; --line:#C9CDE8; --soft:#EEF0FB; --bad:#C0392B; --ok:#2E9D5B; }
+  :root { --brand:#DC9518; --brand-hover:#DF9717; --on-brand:#070B0F; --bg:#0D1720; --panel:#070B0F; --ink:#E6E1DA; --muted:#9E948B; --line:#625C59; --soft:#14222E; --bad:#EF6B4D; --ok:#CEA65A; color-scheme:dark; accent-color:#DC9518; }
   * { box-sizing: border-box; }
-  html, body { margin:0; background:#FFFFFF; color:var(--ink); font:14px/1.45 "Segoe UI", "DejaVu Sans", system-ui, sans-serif; }
+  html, body { margin:0; background:var(--bg); color:var(--ink); font:16px/1.45 "IBM Plex Sans Condensed", "Arial Narrow", "Liberation Sans Narrow", Arial, sans-serif; }
   main { max-width:520px; margin:0 auto; padding:20px 24px 28px; }
-  h1 { font-size:20px; margin:4px 0 2px; }
-  h2 { font-size:15px; margin:0 0 4px; }
+  h1, h2 { font-family:"Oswald", "Arial Narrow", "Liberation Sans Narrow", Arial, sans-serif; text-transform:uppercase; }
+  h1 { font-size:24px; margin:4px 0 2px; }
+  h2 { font-size:17px; margin:0 0 4px; }
   p.sub { color:var(--muted); margin:0 0 14px; }
   .dots { display:flex; gap:8px; margin:6px 0 14px; }
   .dots span { flex:1; height:4px; border-radius:2px; background:var(--line); }
   .dots span.on { background:var(--brand); }
-  label { display:block; font-size:12px; color:#3B4160; margin:10px 0 3px; }
-  input, select { width:100%; padding:7px 9px; border:1px solid var(--line); border-radius:6px; background:#fff; color:var(--ink); font:inherit; }
+  label { display:block; font-size:14px; color:var(--muted); margin:10px 0 3px; }
+  input, select { width:100%; padding:7px 9px; border:1px solid var(--line); border-radius:4px; background:var(--panel); color:var(--ink); font:inherit; }
   input:focus, select:focus { outline:none; border-color:var(--brand); }
   .row { display:flex; gap:8px; } .row > * { flex:1; }
-  button { padding:8px 14px; border:none; border-radius:6px; background:var(--brand); color:#fff; font:inherit; cursor:pointer; }
+  button { padding:8px 14px; border:none; border-radius:4px; background:var(--brand); color:var(--on-brand); font:inherit; font-weight:700; text-transform:uppercase; cursor:pointer; }
   button:hover { background:var(--brand-hover); }
   button:disabled { opacity:.55; cursor:default; }
-  button.secondary { background:#fff; color:var(--brand); border:1px solid var(--brand); }
-  button.secondary:hover { background:var(--soft); }
-  button.link { background:none; color:var(--brand); padding:4px 0; text-decoration:underline; }
+  button.secondary { background:transparent; color:var(--ink); border:1px solid var(--muted); }
+  button.secondary:hover { background:transparent; border-color:var(--brand); color:var(--brand); }
+  button.link { background:none; text-transform:none; color:var(--brand); padding:4px 0; text-decoration:underline; }
   .actions { display:flex; gap:8px; align-items:center; margin-top:14px; flex-wrap:wrap; }
-  .err { color:var(--bad); font-size:12px; margin-top:8px; white-space:pre-wrap; }
-  .note { color:var(--muted); font-size:12px; margin-top:8px; }
-  .card { border:1px solid var(--line); border-radius:8px; padding:12px 14px; margin:10px 0; }
+  .err { color:var(--bad); font-size:14px; margin-top:8px; white-space:pre-wrap; }
+  .note { color:var(--muted); font-size:14px; margin-top:8px; }
+  .card { background:var(--panel); border:1px solid #333232; border-top:3px solid var(--brand); border-radius:0; padding:12px 14px; margin:10px 0; }
   .card.done { background:var(--soft); }
-  .badge { float:right; font-size:12px; color:var(--muted); }
+  .badge { float:right; font-size:14px; color:var(--muted); }
   .badge.ok { color:var(--ok); }
   .hidden { display:none; }
   .progress { height:4px; background:var(--soft); border-radius:2px; overflow:hidden; margin-top:14px; }
   .progress > i { display:block; height:100%; width:35%; background:var(--brand); border-radius:2px; animation:slide 1.1s infinite ease-in-out; }
   @keyframes slide { 0% { margin-left:-35%; } 100% { margin-left:100%; } }
   .tabs { display:flex; gap:4px; border-bottom:1px solid var(--line); margin:4px 0 12px; }
-  .tab { background:none; color:var(--muted); border-radius:6px 6px 0 0; padding:8px 14px; border-bottom:2px solid transparent; }
+  .tab { background:none; color:var(--muted); border-radius:0; padding:8px 14px; border-bottom:2px solid transparent; }
   .tab:hover { background:var(--soft); }
   .tab.on { color:var(--brand); border-bottom-color:var(--brand); font-weight:600; background:none; }
   a { color:var(--brand); word-break:break-all; }

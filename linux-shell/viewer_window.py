@@ -36,28 +36,27 @@ gi.require_version("WebKit2", "4.1")
 from gi.repository import Gdk, Gtk, WebKit2  # noqa: E402
 
 HEADER_CSS = b"""
-#viewer-header { background-color: #3A3F8F; }
-#viewer-header label { color: white; }
-#viewer-header button { background: #4169E1; color: white; border: none; border-radius: 0; box-shadow: none; }
-#viewer-header button:hover { background: #5A7FEA; }
-#viewer-content { background-color: #222222; }
+#viewer-header { background-color: #070B0F; border-bottom: 3px solid #DC9518; }
+#viewer-header label { color: #E6E1DA; font-weight: bold; }
+#viewer-header button { background: #DC9518; color: #070B0F; border: none; border-radius: 4px; box-shadow: none; }
+#viewer-header button:hover { background: #DF9717; }
+#viewer-content { background-color: #0D1720; }
 """
 
-# The sign-in modal looks like the chat window around it: white page, brand-blue buttons (chat.css --brand), not
-# the dark viewer chrome the media and code viewers use. Scoped by name so those viewers keep their look.
+# The sign-in modal looks like the chat window around it (the palette of chat.css). Scoped by name so those viewers keep their look.
 LOGIN_CSS = b"""
-#login-window, #login-root { background-color: #FFFFFF; }
-#login-title { color: #1F2440; font-size: 16px; font-weight: bold; }
-#login-label, #login-check label { color: #3B4160; font-size: 12px; }
-#login-subtitle, #login-or { color: #6B7194; font-size: 12px; }
-#login-error { color: #C0392B; font-size: 12px; }
-#login-root entry { background: #FFFFFF; color: #1F2440; border: 1px solid #C9CDE8; border-radius: 6px; padding: 4px 8px; min-height: 0; box-shadow: none; }
-#login-root entry:focus { border-color: #5066C9; }
-#login-root button { background: #5066C9; background-image: none; color: #FFFFFF; border: none; border-radius: 6px; padding: 5px 12px; min-height: 0; box-shadow: none; text-shadow: none; }
-#login-root button:hover { background: #6578D6; background-image: none; }
-#login-root button.secondary { background: #FFFFFF; background-image: none; color: #5066C9; border: 1px solid #5066C9; }
-#login-root button.secondary:hover { background: #EEF0FB; background-image: none; }
-#login-root separator { background: #E1E4F2; }
+#login-window, #login-root { background-color: #0D1720; }
+#login-title { color: #E6E1DA; font-size: 16px; font-weight: bold; }
+#login-label, #login-check label { color: #9E948B; font-size: 12px; }
+#login-subtitle, #login-or { color: #9E948B; font-size: 12px; }
+#login-error { color: #EF6B4D; font-size: 12px; }
+#login-root entry { background: #070B0F; color: #E6E1DA; border: 1px solid #625C59; border-radius: 4px; padding: 4px 8px; min-height: 0; box-shadow: none; }
+#login-root entry:focus { border-color: #DC9518; }
+#login-root button { background: #DC9518; background-image: none; color: #070B0F; border: none; border-radius: 4px; font-weight: bold; padding: 5px 12px; min-height: 0; box-shadow: none; text-shadow: none; }
+#login-root button:hover { background: #DF9717; background-image: none; }
+#login-root button.secondary { background: transparent; background-image: none; color: #E6E1DA; border: 1px solid #9E948B; }
+#login-root button.secondary:hover { background: transparent; background-image: none; color: #DC9518; }
+#login-root separator { background: #333232; }
 """
 
 
