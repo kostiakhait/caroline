@@ -116,3 +116,12 @@ def test_an_owner_send_is_gated_even_when_the_model_misreads_or_fails(ws, monkey
         session = _Session(ws)
         reason = asyncio.run(session._check_action_before_send("telegram_send_message", {"chat": "1", "text": "hi", "account": "owner"}))
         assert reason and session.pending_unapproved_action == reason
+
+
+def test_a_send_in_the_owners_name_with_no_session_is_stopped(monkeypatch, tmp_path):
+    from app import session_context, workspace_dir
+
+    monkeypatch.setattr(workspace_dir, "WORKSPACE_DIR", str(tmp_path))
+    blocked = asyncio.run(session_context.check_send_action(None, "telegram_send_message", {"chat": "1", "text": "x", "account": "owner"}))
+    assert blocked and "owner's name" in blocked
+    assert asyncio.run(session_context.check_send_action(None, "telegram_send_message", {"chat": "1", "text": "x"})) is None

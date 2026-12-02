@@ -186,7 +186,16 @@ async def check_send_action(tab_id: str | None, tool_name: str, args: "dict[str,
     means no guard to ask -- never blocks on that account alone, same
     non-fatal shape as get_permission_block."""
     fn = _send_action_guard_by_tab.get(tab_id) if tab_id else None
-    return await fn(tool_name, args) if fn else None
+    if fn:
+        return await fn(tool_name, args)
+    # No session to ask (2026-12-02): a send in the OWNER's name never goes unchecked -- nobody could have shown him
+    # its text. Anything else goes on as before.
+    from app import send_identity
+    from app.workspace_dir import WORKSPACE_DIR
+    if send_identity.resolve(tool_name, args, WORKSPACE_DIR) == send_identity.USER_OWN:
+        return (f"{tool_name}: it goes out in the owner's name, and no conversation with him is attached to this call, "
+                "so its final text cannot be shown to him. It is not sent.")
+    return None
 
 
 _file_transfer_guard_by_tab: dict[str, SendActionGuardFn] = {}
