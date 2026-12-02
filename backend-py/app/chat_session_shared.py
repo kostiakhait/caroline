@@ -301,7 +301,7 @@ SILENT_USER_WAIT_NUDGE_MS = 90_000
 # own doc comment for why this can't be done by injecting into her own live
 # session mid-turn, and generate_progress_comment (voice_api.py) for the
 # actual cosmetic-comment mechanism this drives.
-PROGRESS_NARRATION_INTERVAL_MS = 60_000
+# The interval itself is the owner's setting narration.progress_every_seconds (app/owner_settings.py).
 
 # How long a user's message waits for the memory advisor before it goes to the model without its block, which then follows
 # (2026-11-27, live: a turn stood still for the advisor's whole 25 seconds).
@@ -532,7 +532,7 @@ PERMISSION_GUARD_DIALOGUE_WINDOW = 60
 # (push connection, or Ratatosk's tight global poll) -- see
 # _on_outbound_message_sent's own docstring for why there is nothing to
 # schedule there.
-REPLY_WATCH_SCHEDULE = ((300.0, 12), (900.0, 24))
+# The schedule itself is the owner's setting mail.reply_watch (app/owner_settings.py).
 
 # Hard break for the post-turn completion check (2026-10-03): it re-arms itself
 # after any reply with visible text, so a check whose own replies keep producing
@@ -2014,7 +2014,6 @@ __all__ = [
     'ONE_SHOT_FOLLOWUP_CHECK_DELAY_MS',
     'MCP_RECONNECT_INTERVAL_MS',
     'SILENT_USER_WAIT_NUDGE_MS',
-    'PROGRESS_NARRATION_INTERVAL_MS',
     '_INTERIM_NOTES_HEADER',
     'SAFETY_FILTER_EXPLANATION',
     'context_tokens_of',
@@ -2048,7 +2047,6 @@ __all__ = [
     'SW_HISTORY_WAIT_S',
     'sw_history',
     'PERMISSION_GUARD_DIALOGUE_WINDOW',
-    'REPLY_WATCH_SCHEDULE',
     'POST_TURN_CHECK_MAX_ROUNDS',
     'LANGUAGE_DETECTION_USER_LINE_COUNT',
     'RECENT_HISTORY_FILE_WINDOW_HOURS',

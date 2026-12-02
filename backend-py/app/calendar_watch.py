@@ -9,6 +9,9 @@ minutes, and the owner is told:
   * every morning, the day's events, at the time the owner set (default 08:00; calendar_set_digest_time);
   * when an event appears, moves, changes or is cancelled in the coming weeks (an invitation someone sent, a change).
 
+Every timing (how often, how far ahead, how long before, the digest's time) is an owner's setting
+(app/owner_settings.py); the constants below are only the defaults of a pure function.
+
 A reminder whose moment passed while Caroline was off still comes, late, if the event has not started yet. The first
 reading of an account only records what is there. State: calendar_watch.json in the workspace."""
 
@@ -23,10 +26,7 @@ from typing import Any, Callable
 
 from app.logging_setup import log_event
 
-POLL_S = 300.0
 DEFAULT_LEADS = (timedelta(hours=1), timedelta(minutes=15))
-DEFAULT_DIGEST_TIME = "08:00"
-CHANGES_AHEAD = timedelta(days=30)
 LOOK_BACK = timedelta(days=1)
 FIRED_KEEP = timedelta(days=3)
 
@@ -51,19 +51,26 @@ def save(workspace_dir: str, data: dict[str, Any]) -> None:
     tmp.replace(path)
 
 
+# The owner's settings (app/owner_settings.py): every timing here is his to change in the dialogue.
 def digest_time(workspace_dir: str) -> str:
-    return str(load(workspace_dir).get("digestTime") or DEFAULT_DIGEST_TIME)
+    from app import owner_settings
+    return owner_settings.get(workspace_dir, "calendar.digest_time")
 
 
 def set_digest_time(workspace_dir: str, value: str) -> str:
     """Stores "HH:MM" (24-hour, local time); returns it normalized."""
-    hours, minutes = (int(part) for part in value.strip().split(":"))
-    if not (0 <= hours < 24 and 0 <= minutes < 60):
-        raise ValueError("the time must be HH:MM, 00:00 to 23:59")
-    data = load(workspace_dir)
-    data["digestTime"] = f"{hours:02d}:{minutes:02d}"
-    save(workspace_dir, data)
-    return data["digestTime"]
+    from app import owner_settings
+    return owner_settings.set_value(workspace_dir, "calendar.digest_time", value)
+
+
+def _leads(workspace_dir: str) -> tuple[timedelta, ...]:
+    from app import owner_settings
+    return tuple(timedelta(minutes=m) for m in owner_settings.get(workspace_dir, "calendar.reminder_minutes_before"))
+
+
+def _setting(workspace_dir: str, key: str) -> Any:
+    from app import owner_settings
+    return owner_settings.get(workspace_dir, key)
 
 
 # --- reading events ---------------------------------------------------------------------------------------------------
@@ -136,14 +143,15 @@ def _brief(event: dict[str, Any]) -> dict[str, str]:
 
 # --- what to tell -----------------------------------------------------------------------------------------------------
 
-def due_reminders(events: list[dict[str, Any]], fired: dict[str, float], now: datetime) -> list[tuple[str, dict[str, Any], datetime]]:
+def due_reminders(events: list[dict[str, Any]], fired: dict[str, float], now: datetime,
+                  leads: tuple[timedelta, ...] = DEFAULT_LEADS) -> list[tuple[str, dict[str, Any], datetime]]:
     """(fired-key, event, moment) for every reminder whose moment has come and whose event has not started yet."""
     due = []
     for event in events:
         start = event["start"]
         if event["allDay"] or not isinstance(start, datetime) or start <= now:
             continue
-        moments = event["alarms"] or [start - lead for lead in DEFAULT_LEADS]
+        moments = event["alarms"] or [start - lead for lead in leads]
         for moment in moments:
             key = f"{_key(event)}|{start.isoformat()}|{moment.isoformat()}"
             if moment <= now and key not in fired:
@@ -211,7 +219,9 @@ async def tick(workspace_dir: str, deliver: Callable[[str], None], read: Callabl
     state = load(workspace_dir)
     fired: dict[str, float] = state.setdefault("fired", {})
     snapshots: dict[str, Any] = state.setdefault("snapshots", {})
-    window_end_before = datetime.fromtimestamp(state.get("readAt") or now.timestamp()).astimezone() + CHANGES_AHEAD
+    ahead = timedelta(days=float(_setting(workspace_dir, "calendar.changes_ahead_days")))
+    leads = _leads(workspace_dir)
+    window_end_before = datetime.fromtimestamp(state.get("readAt") or now.timestamp()).astimezone() + ahead
     all_events: list[dict[str, Any]] = []
     notes: list[str] = []
     for account in calendar_plugin.ACCOUNTS:
@@ -219,14 +229,14 @@ async def tick(workspace_dir: str, deliver: Callable[[str], None], read: Callabl
         if not creds or not all(creds.get(k) for k in ("url", "username", "password")):
             continue
         try:
-            events = await asyncio.to_thread(read, creds, now - LOOK_BACK, now + CHANGES_AHEAD)
+            events = await asyncio.to_thread(read, creds, now - LOOK_BACK, now + ahead)
         except Exception as exc:  # noqa: BLE001 -- one account's trouble never stops the other
             log_event("engine", "calendar_watch_read_failed", account=account, error=f"{type(exc).__name__}: {exc}"[:200])
             continue
         for event in events:
             event["account"] = account
         all_events += events
-        for key, event, moment in due_reminders(events, fired, now):
+        for key, event, moment in due_reminders(events, fired, now, leads):
             fired[key] = now.timestamp()
             minutes = max(0, round((event["start"] - now).total_seconds() / 60))
             late = (now - moment) > timedelta(minutes=10)
@@ -242,7 +252,7 @@ async def tick(workspace_dir: str, deliver: Callable[[str], None], read: Callabl
                 notes.append(f"[Calendar changes in {ACCOUNT_LABEL[account]} since the last reading:\n- " + "\n- ".join(lines)
                              + "\nTell the owner in one short message.]")
         snapshots[account] = {_key(e): _brief(e) for e in events}
-    hh, mm = (int(p) for p in str(state.get("digestTime") or DEFAULT_DIGEST_TIME).split(":"))
+    hh, mm = (int(p) for p in digest_time(workspace_dir).split(":"))
     today = now.date()
     if state.get("digestDate") != today.isoformat() and (now.hour, now.minute) >= (hh, mm) \
             and any(a in snapshots for a in calendar_plugin.ACCOUNTS):
@@ -274,6 +284,6 @@ def start_calendar_watch(workspace_dir: str, deliver: Callable[[str], None],
                 await tick(workspace_dir, deliver)
             except Exception as exc:  # noqa: BLE001 -- a bad reading never kills the watch
                 log_event("engine", "calendar_watch_tick_failed", error=f"{type(exc).__name__}: {exc}"[:200])
-            await asyncio.sleep(POLL_S)
+            await asyncio.sleep(float(_setting(workspace_dir, "calendar.check_every_minutes")) * 60)
 
     return supervise("calendar_watch", _loop)

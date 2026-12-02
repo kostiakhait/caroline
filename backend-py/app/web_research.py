@@ -37,7 +37,14 @@ from app.logging_setup import log_event
 from app import web_browser
 from app.web_browser import ENGINES, SearchResult, WebBrowserError
 
-RESEARCH_TIME_LIMIT_S = 90.0   # the user's limit (2026-10-23): one web_research call
+RESEARCH_TIME_LIMIT_S = 90.0   # the user's limit (2026-10-23): one web_research call -- the default of the owner's setting
+
+
+def time_limit_s() -> float:
+    """The owner's setting web_research.time_limit_seconds (app/owner_settings.py), RESEARCH_TIME_LIMIT_S by default."""
+    from app import owner_settings
+    from app.workspace_dir import WORKSPACE_DIR
+    return float(owner_settings.get(WORKSPACE_DIR, "web_research.time_limit_seconds"))
 
 
 def _normalized(text: str) -> str:
@@ -159,11 +166,12 @@ async def find(query: str, engines: list[str], timeout_s: float) -> tuple[list[S
 async def research(question: str, language: str | None = None,
                    progress: Callable[[dict[str, Any]], Any] | None = None) -> ResearchResult:
     started = time.monotonic()
-    deadline = started + RESEARCH_TIME_LIMIT_S
+    limit_s = time_limit_s()
+    deadline = started + limit_s
     left = lambda: deadline - time.monotonic()   # noqa: E731
     agents = _Agents()
     state = _State(question=question, today=time.strftime("%A, %Y-%m-%d"))
-    log_event("plugin:web", "research_started", question=question[:300], limit_s=RESEARCH_TIME_LIMIT_S)
+    log_event("plugin:web", "research_started", question=question[:300], limit_s=limit_s)
 
     def report(**data: Any) -> None:
         if progress is not None:
@@ -342,7 +350,7 @@ async def research(question: str, language: str | None = None,
         answer = await agents.run("web.answer", {
             "question": question, "today": state.today, "language": language or "", "incomplete": incomplete,
             "facts": [{"label": f.label, "statement": f.statement, "url": f.url} for f in state.facts],
-        }, RESEARCH_TIME_LIMIT_S)
+        }, time_limit_s())
         if answer:
             answer_text = str(answer["answer"]).strip()
             by_label = {f.label: f for f in state.facts}

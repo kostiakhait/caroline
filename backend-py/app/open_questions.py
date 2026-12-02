@@ -11,7 +11,6 @@ import time
 from app import dialogue_log, notification_policy
 from app.microagents.reply_repeat_check import reminder_paragraphs
 
-LOOK_BACK_S = 7 * 24 * 3600
 LOOK_BACK_ENTRIES = 30
 
 
@@ -33,7 +32,9 @@ async def without_repeated_reminders(workspace_dir: str, tab_id: str, text: str,
         return text
     entries = dialogue_log.read_entries(workspace_dir, tab_id)
     now = time.time()
-    earlier = _earlier(entries, (now - LOOK_BACK_S) * 1000)
+    from app import owner_settings
+    look_back_s = float(owner_settings.get(workspace_dir, "questions.remind_for_days")) * 24 * 3600
+    earlier = _earlier(entries, (now - look_back_s) * 1000)
     if not earlier:
         return text
     found = await reminder_paragraphs(earlier, asked, paragraphs)

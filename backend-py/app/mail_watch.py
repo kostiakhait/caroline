@@ -18,8 +18,7 @@ from typing import Any, Callable
 
 from app.logging_setup import log_event
 
-POLL_S = 300.0
-LIST_LIMIT = 30
+FIRST_LIST = 30   # the very first reading only records where the mailbox stands
 FOLDER = "INBOX"
 
 
@@ -90,8 +89,10 @@ async def tick(workspace_dir: str, deliver: Callable[[str], None], list_messages
             continue
         if last is not None and newest is not None and int(newest) <= int(last):
             continue
+        # Uids only grow: everything since the last reading is in the newest (newest - last) letters, so none is left out.
+        limit = FIRST_LIST if last is None or newest is None else max(FIRST_LIST, int(newest) - int(last))
         try:
-            reply = await list_messages({**creds, "folder": FOLDER, "limit": LIST_LIMIT}, None)
+            reply = await list_messages({**creds, "folder": FOLDER, "limit": limit}, None)
             letters = [m for m in json.loads(reply["text"]) if isinstance(m, dict) and not m.get("awaitingReaction")]
         except Exception as exc:  # noqa: BLE001 -- one mailbox's trouble never stops the others
             log_event("engine", "mail_watch_read_failed", address=address, error=f"{type(exc).__name__}: {exc}"[:200])
@@ -127,6 +128,7 @@ def start_mail_watch(workspace_dir: str, deliver: Callable[[str], None],
                 await tick(workspace_dir, deliver)
             except Exception as exc:  # noqa: BLE001 -- a bad reading never kills the watch
                 log_event("engine", "mail_watch_tick_failed", error=f"{type(exc).__name__}: {exc}"[:200])
-            await asyncio.sleep(POLL_S)
+            from app import owner_settings
+            await asyncio.sleep(float(owner_settings.get(workspace_dir, "mail.check_every_minutes")) * 60)
 
     return supervise("mail_watch", _loop)

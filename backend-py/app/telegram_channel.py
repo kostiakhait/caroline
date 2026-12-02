@@ -409,9 +409,6 @@ class _SeenStore:
 
 
 _seen = _SeenStore()
-# How far back a reconnect looks into each chat, and how many chats.
-CATCH_UP_DIALOGS = 200
-CATCH_UP_PER_CHAT = 50
 
 
 async def _catch_up_missed(client: TelegramClient, account: str, handle: Callable[..., Awaitable[None]]) -> int:
@@ -419,7 +416,7 @@ async def _catch_up_missed(client: TelegramClient, account: str, handle: Callabl
     returns how many. The first run ever only records where each chat stands."""
     since = _seen.alive_at(account)
     if since is None:
-        async for dialog in client.iter_dialogs(limit=CATCH_UP_DIALOGS):
+        async for dialog in client.iter_dialogs(limit=None):
             if dialog.message is not None:
                 _seen.note(account, dialog.id, dialog.message.id)
         _seen.alive(account, force=True)
@@ -427,12 +424,12 @@ async def _catch_up_missed(client: TelegramClient, account: str, handle: Callabl
         return 0
     cutoff = datetime.fromtimestamp(since - 60, tz=timezone.utc)
     handled = 0
-    async for dialog in client.iter_dialogs(limit=CATCH_UP_DIALOGS):
+    async for dialog in client.iter_dialogs(limit=None):
         last = dialog.message
         if last is None or last.date < cutoff or last.id <= _seen.last(account, dialog.id):
             continue
         missed = []
-        async for message in client.iter_messages(dialog, limit=CATCH_UP_PER_CHAT, min_id=_seen.last(account, dialog.id)):
+        async for message in client.iter_messages(dialog, limit=None, min_id=_seen.last(account, dialog.id)):
             if message.date < cutoff:
                 break
             if not message.out:

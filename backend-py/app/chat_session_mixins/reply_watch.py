@@ -11,7 +11,7 @@ class ReplyWatchMixin:
         """Judges, via the server-side turn.reply.expected microagent,
         whether the message just sent on `channel` actually calls for a
         reply -- then, for email only, arms a tapering watch of that
-        mailbox (see REPLY_WATCH_SCHEDULE). Every messenger channel
+        mailbox (see the owner's setting mail.reply_watch). Every messenger channel
         already notifies the instant a reply arrives on its own (a live
         push connection for Telegram/Slack/Discord/Signal/WhatsApp, or
         Ratatosk's own 15-second global poll -- already far tighter than
@@ -45,7 +45,7 @@ class ReplyWatchMixin:
         return f"Subject: {subject}\n\n{body}" if subject else body
     async def _arm_reply_watch(self, args: dict[str, Any]) -> None:
         """One watch per (mailbox, person written to): the newest UID of that person's mail is the baseline, then the
-        tapering tick schedule (REPLY_WATCH_SCHEDULE). A send names only the mailbox's address -- the saved credentials
+        tapering tick schedule (the owner's setting mail.reply_watch). A send names only the mailbox's address -- the saved credentials
         are filled in here (until 2026-11-27 such a send, that is nearly every one, was silently left unwatched, and the
         answer to a letter went unreported). A mailbox with nothing saved (the shared no_reply@ relay) has no inbox to
         watch."""
@@ -70,7 +70,7 @@ class ReplyWatchMixin:
             self._reply_watches()[f"{address}|{person}"] = watch
             self._save_reply_watches()
             log_event("engine", "reply_watch_armed", tab_id=self.tab_id, address=address, person=person, baseline_uid=baseline)
-            self._schedule_reply_watch_tick(f"{address}|{person}", REPLY_WATCH_SCHEDULE[0][0])
+            self._schedule_reply_watch_tick(f"{address}|{person}", self._reply_watch_schedule()[0][0])
     async def _reply_watch_credentials(self, address: str, args: dict[str, Any] | None = None) -> dict[str, Any]:
         from app.plugins import email_credentials
 
@@ -80,6 +80,10 @@ class ReplyWatchMixin:
         from app.plugins.email_plugin import email_latest_uid
 
         return await email_latest_uid(creds["address"], creds["password"], creds["imapHost"], query=person)
+    def _reply_watch_schedule(self) -> list[tuple[float, int]]:
+        """(interval in seconds, how many checks), phase after phase: the owner's setting mail.reply_watch."""
+        from app import owner_settings
+        return [(every * 60.0, times) for every, times in owner_settings.get(self.workspace_dir, "mail.reply_watch")]
     def _reply_watches(self) -> dict[str, dict[str, Any]]:
         return self.__dict__.setdefault("_reply_watch_map", {})
     def _reply_watch_timers(self) -> dict[str, Any]:
@@ -102,7 +106,8 @@ class ReplyWatchMixin:
             return
         for key, watch in (kept if isinstance(kept, dict) else {}).items():
             self._reply_watches()[key] = watch
-            self._schedule_reply_watch_tick(key, REPLY_WATCH_SCHEDULE[watch["phase"]][0])
+            schedule = self._reply_watch_schedule()
+            self._schedule_reply_watch_tick(key, schedule[min(int(watch["phase"]), len(schedule) - 1)][0])
     def _schedule_reply_watch_tick(self, key: str, delay_s: float) -> None:
         """Flat interval per phase, forever until the schedule is spent --
         same re-arm-on-each-tick shape as _arm_memory_replay_timer."""
@@ -119,7 +124,7 @@ class ReplyWatchMixin:
     async def _reply_watch_tick(self, key: str) -> None:
         """One tick: the newest UID of the person's mail against the baseline (UIDs only grow within a folder). A higher
         one means they wrote: the watch ends and the model reads the letter and tells the user. Otherwise on through
-        REPLY_WATCH_SCHEDULE; once it is spent, the watch ends silently."""
+        the owner's setting mail.reply_watch; once it is spent, the watch ends silently."""
         watch = self._reply_watches().get(key)
         if not watch or self.ended:
             return
@@ -143,19 +148,21 @@ class ReplyWatchMixin:
                 f"{current_language_name(self.tab_id)}, who wrote and what it says, read in the light of the letters before it "
                 "(every letter the user has not seen yet). Send nothing to anyone.]"
             )
-            self._schedule_reply_watch_tick(key, REPLY_WATCH_SCHEDULE[0][0])
+            self._schedule_reply_watch_tick(key, self._reply_watch_schedule()[0][0])
             return
         watch["tick"] += 1
-        interval_s, max_ticks = REPLY_WATCH_SCHEDULE[watch["phase"]]
+        schedule = self._reply_watch_schedule()
+        watch["phase"] = min(int(watch["phase"]), len(schedule) - 1)   # the owner may have made it shorter meanwhile
+        interval_s, max_ticks = schedule[watch["phase"]]
         if watch["tick"] >= max_ticks:
             watch["phase"] += 1
             watch["tick"] = 0
-            if watch["phase"] >= len(REPLY_WATCH_SCHEDULE):
+            if watch["phase"] >= len(schedule):
                 self._reply_watches().pop(key, None)
                 self._save_reply_watches()
                 log_event("engine", "reply_watch_window_expired", tab_id=self.tab_id, address=watch["address"])
                 return
-            interval_s = REPLY_WATCH_SCHEDULE[watch["phase"]][0]
+            interval_s = schedule[watch["phase"]][0]
         self._save_reply_watches()
         self._schedule_reply_watch_tick(key, interval_s)
     # edition:cut claude-session code no longer reached

@@ -401,8 +401,19 @@ async def _run_client(workspace_dir: str, inject_proactive: Callable[[str], None
         _status.connected = False
 
 
-CATCH_UP_CHANNELS = 200
-CATCH_UP_PER_CHANNEL = 50
+PAGE = 200
+
+
+async def _all_pages(call: Callable[..., Any], field: str, **kwargs: Any) -> list[dict[str, Any]]:
+    """Every item of a paged Slack list, following its cursor to the end."""
+    items: list[dict[str, Any]] = []
+    cursor = ""
+    while True:
+        reply = await call(limit=PAGE, **({"cursor": cursor} if cursor else {}), **kwargs)
+        items += reply.get(field) or []
+        cursor = (reply.get("response_metadata") or {}).get("next_cursor") or ""
+        if not cursor:
+            return items
 
 
 async def catch_up_missed(web: Any, account: str, own_id: str, deliver: Callable[..., None]) -> int:
@@ -415,19 +426,19 @@ async def catch_up_missed(web: Any, account: str, own_id: str, deliver: Callable
         channel_seen.seen.alive(key, force=True)
         return 0
     oldest = f"{since - 60:.6f}"
-    conversations = await web.conversations_list(types="im,mpim,public_channel,private_channel", exclude_archived=True,
-                                                 limit=CATCH_UP_CHANNELS)
+    conversations = await _all_pages(web.conversations_list, "channels",
+                                     types="im,mpim,public_channel,private_channel", exclude_archived=True)
     handled = 0
-    for conv in conversations.get("channels") or []:
+    for conv in conversations:
         is_direct = bool(conv.get("is_im") or conv.get("is_mpim"))
         if not is_direct and not conv.get("is_member"):
             continue
         try:
-            history = await web.conversations_history(channel=conv["id"], oldest=oldest, limit=CATCH_UP_PER_CHANNEL)
+            history = await _all_pages(web.conversations_history, "messages", channel=conv["id"], oldest=oldest)
         except Exception as exc:  # noqa: BLE001 -- a conversation it may not read
             log_event("plugin:slack", "catch_up_channel_skipped", account=account, channel=conv.get("id"), error=str(exc)[:120])
             continue
-        for message in reversed(history.get("messages") or []):
+        for message in reversed(history):
             if message.get("subtype") is not None or message.get("user") == own_id:
                 continue
             if not is_direct and f"<@{own_id}>" not in (message.get("text") or ""):

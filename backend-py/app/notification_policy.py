@@ -196,7 +196,9 @@ async def _tell(workspace_dir: str, note: str, service: str, account: str, mode:
         window = load(workspace_dir)["digest_minutes"] * 60
         _batcher.add("digest", note, window, lambda notes: deliver(DIGEST_HEAD + "\n\n" + "\n\n".join(notes)))
         return
-    _batcher.add(chat_key(note, service, account), note, BATCH_WINDOW_S, lambda notes: deliver("\n\n".join(notes)))
+    from app import owner_settings   # the owner's setting; BATCH_WINDOW_S is its default
+    window = float(owner_settings.get(workspace_dir, "notifications.group_seconds"))
+    _batcher.add(chat_key(note, service, account), note, window, lambda notes: deliver("\n\n".join(notes)))
 
 
 def route(workspace_dir: str, note: str, deliver: Callable[[str], None], answer_own: Callable[[str], None], service: str = "") -> None:

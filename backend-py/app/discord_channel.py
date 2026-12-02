@@ -133,8 +133,6 @@ async def _run_client(workspace_dir: str, inject_proactive: Callable[[str], None
 
 
 SEEN_KEY = "discord:self"
-CATCH_UP_CHANNELS = 100
-CATCH_UP_PER_CHANNEL = 50
 
 
 async def catch_up_missed(client: Any, handle: Callable[..., Awaitable[None]]) -> int:
@@ -160,9 +158,9 @@ async def catch_up_missed(client: Any, handle: Callable[..., Awaitable[None]]) -
         for channel in guild.text_channels:
             channels.setdefault(channel.id, channel)
     handled = 0
-    for channel in list(channels.values())[:CATCH_UP_CHANNELS]:
+    for channel in list(channels.values()):
         try:
-            async for message in channel.history(after=after, limit=CATCH_UP_PER_CHANNEL, oldest_first=True):
+            async for message in channel.history(after=after, limit=None, oldest_first=True):
                 if message.id > channel_seen.seen.last(SEEN_KEY, channel.id):
                     before = channel_seen.seen.last(SEEN_KEY, channel.id)
                     await handle(message, missed=True)

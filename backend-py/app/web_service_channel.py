@@ -51,7 +51,6 @@ class ServiceSpec:
     title: str                    # "Facebook", "LinkedIn"
     url: str                      # where the signed-in view lives
     state_js: str                 # (page) -> 'ready' | 'login' | 'loading'
-    poll_s: float                 # how often the watch looks for news
     collect: Callable[[Any], Awaitable[list[dict[str, Any]]]]   # page -> [{key, kind, text, who, url}]
     pages: dict[str, str] = field(default_factory=dict)
 
@@ -254,7 +253,8 @@ async def _watch(spec: ServiceSpec, account: str, inject: Callable[[str], None],
                 first = True
                 await asyncio.sleep(3.0)
                 continue
-            if time.monotonic() - last_collect >= spec.poll_s:
+            from app import owner_settings
+            if time.monotonic() - last_collect >= float(owner_settings.get(WORKSPACE_DIR, f"{service}.check_every_seconds")):
                 async with lock_of(service, account):
                     items = await spec.collect(page)
                 last_collect = time.monotonic()
@@ -587,5 +587,5 @@ async def _linkedin_collect(page: Any) -> list[dict[str, Any]]:
     return items
 
 
-register(ServiceSpec("facebook", "Facebook", "https://www.facebook.com/", FACEBOOK_STATE_JS, 90.0, _facebook_collect))
-register(ServiceSpec("linkedin", "LinkedIn", "https://www.linkedin.com/feed/", LINKEDIN_STATE_JS, 120.0, _linkedin_collect))
+register(ServiceSpec("facebook", "Facebook", "https://www.facebook.com/", FACEBOOK_STATE_JS, _facebook_collect))
+register(ServiceSpec("linkedin", "LinkedIn", "https://www.linkedin.com/feed/", LINKEDIN_STATE_JS, _linkedin_collect))

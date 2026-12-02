@@ -291,7 +291,6 @@ _has_greeted = False
 # It is said only after the owner has been away this long, and never when anything is waiting to be resumed after the
 # restart -- those notes (the interrupted turn, background operations, an API retry) are the model's way back into
 # the work and a greeting next to them is a second, competing thing to answer.
-STARTUP_GREETING_MIN_ABSENCE_S = 3600
 
 
 def _startup_greeting_wanted(tab_id: str) -> bool:
@@ -302,7 +301,9 @@ def _startup_greeting_wanted(tab_id: str) -> bool:
         from app import dialogue_log
 
         entries = dialogue_log.read_entries(WORKSPACE_DIR, tab_id)
-        if entries and time.time() - entries[-1].get("ms", 0) / 1000 < STARTUP_GREETING_MIN_ABSENCE_S:
+        from app import owner_settings
+        absence_s = float(owner_settings.get(WORKSPACE_DIR, "greeting.after_absence_minutes")) * 60
+        if entries and time.time() - entries[-1].get("ms", 0) / 1000 < absence_s:
             log_event("engine", "startup_greeting_skipped", tab_id=tab_id, why="recent conversation")
             return False
     except Exception as exc:  # noqa: BLE001 -- on any doubt, greet as before

@@ -64,6 +64,8 @@ STATIC_ITEMS: tuple[Item, ...] = (
     Item("subscription", "subscription.json", secret_keys=("ownAnthropicApiKey", "ownOpenaiApiKey")),
     # edition:end
     Item("wizard", "wizard.json"),
+    Item("owner-settings", "owner_settings.json"),
+    Item("notification-policy", "notification_policy.json"),
     Item("ratatosk-own-account", "ratatosk-own-account.json", all_secret=True),
 )
 

@@ -133,7 +133,7 @@ def _phase2_backoff_delays():
 # machinery request_response() has (nothing is lost by abandoning one
 # attempt; the next one re-asks for everything since the last SUCCESSFUL
 # sync, not since this attempt started).
-SMS_SYNC_INTERVAL_S = 180.0  # how often a sync is attempted
+# How often a sync is attempted is the owner's setting sms.check_every_minutes (app/owner_settings.py).
 SMS_SYNC_RESPONSE_WAIT_S = 45.0  # how long one attempt waits for the phone to answer before giving up
 SMS_SYNC_POLL_INTERVAL_S = 5.0  # matches the Android service's own poll tick -- no point checking faster
 
@@ -1072,7 +1072,7 @@ async def _sms_sync_tick(workspace_dir: str) -> None:
     merge whatever comes back. Devices are synced one at a time
     (sequentially, not concurrently) -- simplest correct thing, and with a
     handful of phones the worst case (every phone timing out its own
-    SMS_SYNC_RESPONSE_WAIT_S) is still comfortably under SMS_SYNC_INTERVAL_S.
+    SMS_SYNC_RESPONSE_WAIT_S) is still comfortably under the default interval.
     Silent no-op (not an error) for any device that never answers -- see
     this module's own "SMS local-copy sync" header comment for why that's
     the correct, deliberate behavior here, not a failure to surface."""
@@ -1162,7 +1162,7 @@ def sms_note(device_id: str, phone_number: str | None, msg: dict[str, Any]) -> s
     )
 
 
-def start_sms_sync_loop(workspace_dir: str, interval_s: float = SMS_SYNC_INTERVAL_S,
+def start_sms_sync_loop(workspace_dir: str,
                         on_new_sms: Callable[[str], None] | None = None) -> "asyncio.Task[None]":
     """`on_new_sms` receives the note about every text the owner's phone received since the last sync (2026-12-02).
     Started once from main.py's startup hook, independent of
@@ -1171,11 +1171,12 @@ def start_sms_sync_loop(workspace_dir: str, interval_s: float = SMS_SYNC_INTERVA
     delay that loop's own 3s history/status/inbox cadence."""
     global _on_new_sms
     _on_new_sms = on_new_sms
-    log_event("plugin:companion", "sms_sync_loop_starting", interval_s=interval_s)
+    log_event("plugin:companion", "sms_sync_loop_starting")
 
     async def _loop() -> None:
+        from app import owner_settings
         while True:
-            await asyncio.sleep(interval_s)
+            await asyncio.sleep(float(owner_settings.get(workspace_dir, "sms.check_every_minutes")) * 60)
             try:
                 await _sms_sync_tick(workspace_dir)
             except Exception as exc:  # noqa: BLE001 -- a bad tick must never kill the loop

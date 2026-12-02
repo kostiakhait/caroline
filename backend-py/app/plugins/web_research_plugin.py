@@ -26,7 +26,7 @@ from app.logging_setup import log_event
 from app.plugins.loader import Plugin, PluginTool
 from app.untrusted_text import web_pages_text
 from app.web_browser import ENGINES, WebBrowserError
-from app.web_research import RESEARCH_TIME_LIMIT_S, find, research
+from app.web_research import find, research, time_limit_s
 
 
 REFUSED_HINT = (
@@ -82,7 +82,7 @@ async def web_find_tool(args: dict[str, Any], _rp: Any) -> dict[str, Any]:
         return {"text": 'web_find needs "query".', "is_error": True}
     if engine not in ENGINES:
         return {"text": f'"engine" must be one of {", ".join(ENGINES)}.', "is_error": True}
-    results, used = await find(query, [engine], RESEARCH_TIME_LIMIT_S)
+    results, used = await find(query, [engine], time_limit_s())
     if not results:
         return {"text": f"No search engine gave results for {query!r} (they may have refused an automated request). "
                         "Search on the site or engine yourself in the user's browser (open_app_browser / app_browser_navigate) "
@@ -98,7 +98,7 @@ async def web_read_tool(args: dict[str, Any], _rp: Any) -> dict[str, Any]:
     if not url.startswith(("http://", "https://")):
         return {"text": 'web_read needs "url" (http or https).', "is_error": True}
     try:
-        page = await web_browser.read(url, RESEARCH_TIME_LIMIT_S)
+        page = await web_browser.read(url, time_limit_s())
     except WebBrowserError as exc:
         return {"text": f"{exc} {REFUSED_HINT}", "is_error": True}
     if reason := refusal_of(page.status, page.text):

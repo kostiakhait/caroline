@@ -68,9 +68,11 @@ def describe(tool: str, args: dict[str, Any]) -> dict[str, Any]:
     return entry
 
 
-def owner_conversation_with(workspace_dir: str, header: str, days: float = 14.0) -> bool:
+def owner_conversation_with(workspace_dir: str, header: str) -> bool:
     """Whether a messenger note's header names someone she wrote to in the OWNER's name (not by e-mail) in the last
-    `days`: his answer belongs to a conversation the owner asked for."""
+    days (the owner's setting conversations.follow_days): his answer belongs to a conversation the owner asked for."""
+    from app import owner_settings
+    days = float(owner_settings.get(workspace_dir, "conversations.follow_days"))
     head = header.casefold()
     head_digits = "".join(ch for ch in head if ch.isdigit())
     for entry in recent(workspace_dir, hours=days * 24):
