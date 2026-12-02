@@ -477,7 +477,12 @@ class PermissionGuardMixin:
         from app.permission_policy import is_own_identity_communication
         from app import pseudo_tab, standing_agents
         standing_agent = pseudo_tab.is_pseudo_tab_id(self.tab_id) and standing_agents.is_agent_activity(pseudo_tab.activity_id_from_pseudo(self.tab_id))
-        if is_own_identity_communication(facts) and not standing_agent:
+        if is_own_identity_communication(facts) and standing_agent and await self._covered_by_permissions(tool_name, args):
+            # A standing agent never sends in the owner's name -- except what a permission he gave in advance covers
+            # (owner, 2026-12-02: "заранее данные разрешения - исключение из запрета").
+            standing_agent, gate_reason, gate_checked = False, None, True
+            log_event("engine", "standing_agent_send_permitted", tab_id=self.tab_id, tool=tool_name)
+        elif is_own_identity_communication(facts) and not standing_agent:
             gate_reason, gate_checked = await self._final_text_gate(tool_name, args, action.summary if action else summary)
         reason = send_block_reason(
             facts, approved=bool(action and action.approved), final_text_reason=gate_reason, final_text_checked=gate_checked,
@@ -498,6 +503,24 @@ class PermissionGuardMixin:
         if reason:
             self.pending_unapproved_action = reason
         return reason
+
+    async def _covered_by_permissions(self, tool_name: str, args: dict[str, Any]) -> bool:
+        """Whether every message of the call that goes out in the owner's name is covered by a soft permission he gave
+        in advance (app/send_permissions.py) and has no blanks in it. Any error: not covered."""
+        from app import own_identity_gate as gate, send_identity, send_permissions
+
+        try:
+            messages = send_identity.owner_messages(tool_name, args, self.workspace_dir)
+            for message in messages:
+                body = gate.body_of(message)
+                if not body or gate.placeholders_in(body):
+                    return False
+                if not await send_permissions.covering(self.workspace_dir, tool_name, message, body):
+                    return False
+            return bool(messages)
+        except Exception as exc:  # noqa: BLE001
+            log_event("engine", "send_permission_check_failed", tab_id=self.tab_id, error=str(exc)[:200])
+            return False
 
     async def _final_text_gate(self, tool_name: str, args: dict[str, Any], summary: str | None) -> tuple[str | None, bool]:
         """The owner's rule (2026-11-20): a send under his own identity needs the FINAL text shown to him and his yes

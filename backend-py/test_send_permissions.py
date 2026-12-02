@@ -70,3 +70,49 @@ def test_the_final_text_gate_lets_a_covered_send_go_but_never_one_with_blanks(tm
     blank = {**args, "text": "Ольга, созвон в [время]"}
     reason, _ = asyncio.run(Session()._final_text_gate("telegram_send_message", blank, "a send"))
     assert reason and "blanks" in reason
+
+
+def test_a_permission_is_the_one_exception_to_a_standing_agents_ban(tmp_path, monkeypatch):
+    from app import pseudo_tab, standing_agents
+    from app.action_registry import ActionRegistry
+    from app.chat_session_mixins.permission_guard import PermissionGuardMixin
+    from app.plugins import voice_api
+
+    ws = str(tmp_path)
+
+    class Agent(PermissionGuardMixin):
+        def __init__(self):
+            self.tab_id, self.workspace_dir, self.approval_bridge_tab_id = "1-bg-sa-x", ws, "1"
+            self.pending_unapproved_action, self.action_registry = None, ActionRegistry()
+
+        def _narration_task(self):
+            return "round"
+
+        def _dialogue_with_note(self, extra):
+            return extra or ""
+
+        def _persist_action_state(self):
+            pass
+
+    async def summarize(*a, **k):
+        return "a send"
+
+    async def identify(*a, **k):
+        return None
+
+    async def covering_id(permissions, send):
+        return next(iter(permissions)) if permissions else None
+
+    monkeypatch.setattr(voice_api, "summarize_action", summarize)
+    monkeypatch.setattr(voice_api, "_identify_pending_action_locally", identify)
+    monkeypatch.setattr(judge, "covering_id", covering_id)
+    monkeypatch.setattr(pseudo_tab, "is_pseudo_tab_id", lambda tab: True)
+    monkeypatch.setattr(standing_agents, "is_agent_activity", lambda activity: True)
+    args = {"chat": "177", "text": "Ольга, ссылка на созвон", "account": "owner"}
+    reason = asyncio.run(Agent()._check_action_before_send("telegram_send_message", args))
+    assert reason and "standing agent never sends" in reason                    # no permission: the ban holds
+    _said(ws)
+    sp.grant(ws, ["1"], WORDS, recipient="Olga")
+    assert asyncio.run(Agent()._check_action_before_send("telegram_send_message", args)) is None
+    blank = {**args, "text": "Ольга, созвон в [время]"}
+    assert asyncio.run(Agent()._check_action_before_send("telegram_send_message", blank))

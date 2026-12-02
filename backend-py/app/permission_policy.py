@@ -32,7 +32,8 @@ the user's own -- the side where a wrong guess costs nothing but a question.
 A standing agent's session (app/standing_agents.py; PLAN-CAROLINE-QA part C, 2026-11-29) has two more lines, and
 they win over everything above, the brief included (a brief is not the user's order for a send or a spend):
 
-    communication under the user's own identity             blocked always
+    communication under the user's own identity             blocked, except what a soft permission the owner gave in
+                                                            advance covers (app/send_permissions.py; owner, 2026-12-02)
     money                                                   blocked always; the reason tells the agent to hand
                                                             the question to the owner (agent_ask_owner)
 """
