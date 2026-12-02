@@ -731,12 +731,15 @@ async def _start_ratatosk_background_loops() -> None:
     # The connected calendars: reminders, the morning digest, added/moved/cancelled events (2026-12-02).
     from app import calendar_watch
 
-    def _tell_calendar(note: str) -> None:
+    def _tell_owner(note: str) -> None:
         primary = primary_session()
         if primary is not None:
             primary.inject_proactive(note)
 
-    calendar_watch.start_calendar_watch(WORKSPACE_DIR, _tell_calendar, ready=lambda: primary_session() is not None)
+    calendar_watch.start_calendar_watch(WORKSPACE_DIR, _tell_owner, ready=lambda: primary_session() is not None)
+    # Every mailbox with a role: important letters told as they arrive (2026-12-02).
+    from app import mail_watch
+    mail_watch.start_mail_watch(WORKSPACE_DIR, _tell_owner, ready=lambda: primary_session() is not None)
     # Same reasoning, same cadence, for the phone's contacts -- per explicit
     # instruction (2026-10-07): a per-tool-call save into working_memory
     # only fires if/when the model happens to call that tool, which,
