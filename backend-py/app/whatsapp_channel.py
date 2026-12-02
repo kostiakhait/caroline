@@ -259,6 +259,27 @@ def _save_seen(account: str, seen: list[str]) -> None:
         pass
 
 
+def _baseline_file(account: str) -> Path:
+    return _state_dir() / f"unread_{account}.json"
+
+
+def _load_baseline(account: str) -> dict[str, int] | None:
+    """The unread counts per chat as of the last check of an earlier run; None when there was none (2026-12-02: a start
+    used to take the CURRENT counts as its baseline, so whatever arrived while Caroline was away was never told)."""
+    try:
+        data = json.loads(_baseline_file(account).read_text(encoding="utf-8"))
+        return {str(k): int(v) for k, v in data.items()} if isinstance(data, dict) else None
+    except (OSError, ValueError, TypeError):
+        return None
+
+
+def _save_baseline(account: str, baseline: dict[str, int]) -> None:
+    try:
+        _baseline_file(account).write_text(json.dumps(baseline), encoding="utf-8")
+    except OSError:
+        pass
+
+
 def get_whatsapp_channel_status() -> dict[str, dict[str, Any]]:
     return {account: asdict(status) for account, status in _status.items()}
 
@@ -711,10 +732,15 @@ async def _watch(workspace_dir: str, account: str, inject: Callable[[str], None]
                 await asyncio.sleep(3.0)
                 continue
             async with _lock(account):
+                first_run = False
                 if baseline is None:
-                    baseline = {r["title"]: int(r["unread"]) for r in await page.evaluate(_JS_CHAT_LIST, _SEL)}
-                else:
+                    baseline = _load_baseline(account)
+                    if baseline is None:   # the very first run: what is unread now is history
+                        baseline = {r["title"]: int(r["unread"]) for r in await page.evaluate(_JS_CHAT_LIST, _SEL)}
+                        first_run = True
+                if not first_run:
                     await _collect_new(account, page, baseline, inject)
+                _save_baseline(account, baseline)
         elif state == "qr":
             loading_since = time.monotonic()
             status.connected = False

@@ -219,6 +219,28 @@ def _seen_file(account: str) -> Path:
     return _state_dir() / f"seen_{account}.json"
 
 
+def _baseline_file(account: str) -> Path:
+    return _state_dir() / f"previews_{account}.json"
+
+
+def _load_baseline(account: str) -> dict[str, str] | None:
+    """Each chat's last-message preview as of the last check of an earlier run; None when there was none (2026-12-02:
+    a start used to take the CURRENT previews as its baseline, so whatever arrived while Caroline was away was never
+    told)."""
+    try:
+        data = json.loads(_baseline_file(account).read_text(encoding="utf-8"))
+        return {str(k): str(v) for k, v in data.items()} if isinstance(data, dict) else None
+    except (OSError, ValueError, TypeError):
+        return None
+
+
+def _save_baseline(account: str, baseline: dict[str, str]) -> None:
+    try:
+        _baseline_file(account).write_text(json.dumps(baseline, ensure_ascii=False), encoding="utf-8")
+    except OSError:
+        pass
+
+
 def _load_seen(account: str) -> list[str]:
     try:
         return list(json.loads(_seen_file(account).read_text(encoding="utf-8")))
@@ -697,10 +719,15 @@ async def _watch(workspace_dir: str, account: str, inject: Callable[[str], None]
                 await asyncio.sleep(3.0)
                 continue
             async with _lock(account):
+                first_run = False
                 if baseline is None:
-                    baseline = {r["id"]: r["last"] for r in await page.evaluate(_JS_CHAT_LIST, _SEL)}
-                else:
+                    baseline = _load_baseline(account)
+                    if baseline is None:   # the very first run: what is there now is history
+                        baseline = {r["id"]: r["last"] for r in await page.evaluate(_JS_CHAT_LIST, _SEL)}
+                        first_run = True
+                if not first_run:
                     await _collect_new(account, page, baseline, inject)
+                _save_baseline(account, baseline)
         elif state == "login":
             loading_since = time.monotonic()
             status.connected = False
