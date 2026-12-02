@@ -385,6 +385,21 @@ class PermissionGuardMixin:
         never a new way to get stuck."""
         from app.permission_policy import send_block_reason
         from app.plugins.voice_api import _identify_pending_action_locally, summarize_action, tool_call_for_model
+        from app import send_identity
+        from app.session_context import note_send_identity
+
+        # Whose name the call goes out under is read from its own arguments first (2026-12-02, app/send_identity.py):
+        # her own sends and a persona's are never judged by a model again, so no retelling or misreading can hold
+        # them back, and no pending question of the dialogue guard either (operations.dispatch reads send_was_own).
+        resolved = send_identity.resolve(tool_name, args, self.workspace_dir)
+        if resolved in (send_identity.ASSISTANT_OWN, send_identity.PERSONA):
+            self._action_id_for_pending_send = None
+            note_send_identity(self.tab_id, True)
+            log_event(
+                "engine", "send_policy_decided", tab_id=self.tab_id, tool=tool_name, action_type="communication",
+                sender_identity=resolved, resolved_by="arguments", allowed=True, reason=None,
+            )
+            return None
 
         try:
             summary = await summarize_action(tool_name, args)
@@ -404,6 +419,15 @@ class PermissionGuardMixin:
         except Exception as exc:
             log_event("engine", "action_identify_failed", tab_id=self.tab_id, error=str(exc))
             facts = None
+        if resolved == send_identity.USER_OWN:
+            # The arguments say it goes out under the owner's name: that settles it, whatever the model read (and a
+            # failed identify no longer lets such a send through unchecked).
+            facts = {
+                "has_pending_action": True, "action_summary": summary or tool_name, "recipient": "",
+                "wording_shown_and_accepted": False, "explicitly_instructed_by_user": False,
+                "matched_action_id": None, "identity_requested_by_user": "unspecified",
+                **(facts or {}), "action_type": "communication", "sender_identity": send_identity.USER_OWN,
+            }
 
         self._action_id_for_pending_send = None
         if facts is not None and facts.get("action_type", "none") != "none":
@@ -436,7 +460,6 @@ class PermissionGuardMixin:
             self._persist_action_state()
 
         from app.permission_policy import ASSISTANT_OWN, PERSONA
-        from app.session_context import note_send_identity
         note_send_identity(self.tab_id, bool(facts) and (
             facts.get("action_type", "none") == "none"
             or (facts.get("action_type") == "communication" and facts.get("sender_identity") in (ASSISTANT_OWN, PERSONA))))
@@ -463,6 +486,7 @@ class PermissionGuardMixin:
         log_event(
             "engine", "send_policy_decided", tab_id=self.tab_id, tool=tool_name,
             action_type=facts.get("action_type"), sender_identity=facts.get("sender_identity"),
+            resolved_by="arguments" if resolved else "model",
             explicitly_instructed=bool(facts.get("explicitly_instructed_by_user")),
             approved=bool(action and action.approved), allowed=reason is None, reason=reason,
         )
@@ -483,21 +507,26 @@ class PermissionGuardMixin:
         from app import action_ledger, dialogue_log, own_identity_gate as gate
         from app.plugins.voice_api import check_action_sanction
 
+        from app import send_identity
+
         try:
-            body = gate.body_of(args)
             # A background session (a sub-agent, a reminder) sends on the strength of what was shown in the owner's tab.
             entries = dialogue_log.read_entries(self.workspace_dir, self.approval_bridge_tab_id or self.tab_id)
-            shown, answers = gate.approval_window(entries, body, action_ledger.last_sent_ms(self.workspace_dir, body, gate.normalize))
-            approved = False
-            if shown and answers:
-                decisions = await check_action_sanction(
-                    "\n".join(answers[-3:]), [{"id": "draft", "summary": f"Send exactly the text that was just shown: {summary or tool_name}"}],
-                )
-                approved = any(d.get("action_id") == "draft" and d.get("decision") == "approved" for d in (decisions or []))
-            reason = gate.missing_reason(body, shown, answers, approved)
-            log_event("engine", "final_text_gate", tab_id=self.tab_id, tool=tool_name, shown=bool(shown),
-                      answers_after=len(answers), approved=approved, allowed=reason is None)
-            return reason, True
+            for message in send_identity.owner_messages(tool_name, args, self.workspace_dir):
+                body = gate.body_of(message)
+                shown, answers = gate.approval_window(entries, body, action_ledger.last_sent_ms(self.workspace_dir, body, gate.normalize))
+                approved = False
+                if shown and answers:
+                    decisions = await check_action_sanction(
+                        "\n".join(answers[-3:]), [{"id": "draft", "summary": f"Send exactly the text that was just shown: {summary or tool_name}"}],
+                    )
+                    approved = any(d.get("action_id") == "draft" and d.get("decision") == "approved" for d in (decisions or []))
+                reason = gate.missing_reason(body, shown, answers, approved)
+                log_event("engine", "final_text_gate", tab_id=self.tab_id, tool=tool_name, shown=bool(shown),
+                          answers_after=len(answers), approved=approved, allowed=reason is None)
+                if reason:
+                    return reason, True
+            return None, True
         except Exception as exc:  # noqa: BLE001 -- fail-closed: unchecked means blocked
             log_event("engine", "final_text_gate_failed", tab_id=self.tab_id, tool=tool_name, error=str(exc)[:200])
             return None, False
