@@ -67,6 +67,7 @@ from slack_sdk.socket_mode.request import SocketModeRequest
 from slack_sdk.socket_mode.response import SocketModeResponse
 from slack_sdk.web.async_client import AsyncWebClient
 
+from app import channel_seen
 from app.logging_setup import log_event
 from app.reforce_v2 import ReforceError, call as reforce_call
 from app.secret_store import decrypt_text_from_file, encrypt_text_to_file, messenger_secrets_dir
@@ -336,14 +337,24 @@ async def _run_client(workspace_dir: str, inject_proactive: Callable[[str], None
         own_id = own_bot_user_id if account == "self" else own_user_id
         if own_id and event.get("user") == own_id:
             return  # our own message, echoed back -- not something to react to
+        _deliver(account, event)
+
+    def _deliver(account: str, event: dict[str, Any], missed: bool = False) -> None:
+        """One message of an identity, live (an event) or read after a time offline (a history entry)."""
         text = (event.get("text") or "").strip()
         if not text:
             return
         channel = event.get("channel") or "unknown"
-        kind = "DM" if event.get("channel_type") == "im" else "mention"
+        if event.get("ts"):
+            channel_seen.seen.note(f"slack:{account}", channel, event["ts"])
+        kind = "DM" if event.get("channel_type") in ("im", "mpim") else "mention"
         _status.last_event_at_iso = datetime.now(timezone.utc).isoformat().replace("+00:00", "Z")
-        log_event("plugin:slack", "message_received", account=account, channel=channel, kind=kind)
-        note = f'[New Slack {kind} in {_ACCOUNT_LABEL[account]} Slack identity, channel "{channel}" (account="{account}"):\n{text}'
+        log_event("plugin:slack", "message_received", account=account, channel=channel, kind=kind, missed=missed)
+        when = ""
+        if missed and event.get("ts"):
+            when = (f", it arrived at {datetime.fromtimestamp(float(event['ts'])).strftime('%Y-%m-%d %H:%M')} while "
+                    "Caroline was not connected")
+        note = f'[New Slack {kind} in {_ACCOUNT_LABEL[account]} Slack identity, channel "{channel}" (account="{account}"{when}):\n{text}'
         if account == "self":
             note += (
                 "\nThis is Caroline's own separate Slack bot identity, not the user's -- replying here is "
@@ -358,11 +369,26 @@ async def _run_client(workspace_dir: str, inject_proactive: Callable[[str], None
             )
         inject_proactive(note)
 
+    identities = {account: (token, own) for account, token, own in
+                  (("self", bot_token, own_bot_user_id), ("owner", user_token, own_user_id)) if token and own}
+
+    async def _keep_alive() -> None:
+        while True:
+            for account in identities:
+                channel_seen.seen.alive(f"slack:{account}")
+            await asyncio.sleep(10.0)
+
     client = SocketModeClient(app_token=app_token, web_client=AsyncWebClient(token=bot_token or user_token))
     client.socket_mode_request_listeners.append(_on_request)
     await client.connect()
     _status.connected = True
     log_event("plugin:slack", "connected")
+    for account, (token, own) in identities.items():
+        try:
+            await catch_up_missed(AsyncWebClient(token=token), account, own, _deliver)
+        except Exception as exc:  # noqa: BLE001 -- the live channel goes on
+            log_event("plugin:slack", "catch_up_failed", account=account, error=f"{type(exc).__name__}: {exc}"[:200])
+    keep_alive = asyncio.ensure_future(_keep_alive())
     try:
         # Runs forever -- SocketModeClient manages its own reconnection
         # internally (auto_reconnect_enabled, default True). This only
@@ -371,7 +397,49 @@ async def _run_client(workspace_dir: str, inject_proactive: Callable[[str], None
         # a pause, same as every other loop in this codebase.
         await asyncio.Event().wait()
     finally:
+        keep_alive.cancel()
         _status.connected = False
+
+
+CATCH_UP_CHANNELS = 200
+CATCH_UP_PER_CHANNEL = 50
+
+
+async def catch_up_missed(web: Any, account: str, own_id: str, deliver: Callable[..., None]) -> int:
+    """Reads, for one identity, the messages that came while Caroline was not connected (2026-12-02: Socket Mode hands
+    over only live events, retried for a short while): direct and group-direct chats, and mentions of the identity in
+    the channels it is a member of, since it was last known connected. The first run only records the time."""
+    key = f"slack:{account}"
+    since = channel_seen.seen.alive_at(key)
+    if since is None:
+        channel_seen.seen.alive(key, force=True)
+        return 0
+    oldest = f"{since - 60:.6f}"
+    conversations = await web.conversations_list(types="im,mpim,public_channel,private_channel", exclude_archived=True,
+                                                 limit=CATCH_UP_CHANNELS)
+    handled = 0
+    for conv in conversations.get("channels") or []:
+        is_direct = bool(conv.get("is_im") or conv.get("is_mpim"))
+        if not is_direct and not conv.get("is_member"):
+            continue
+        try:
+            history = await web.conversations_history(channel=conv["id"], oldest=oldest, limit=CATCH_UP_PER_CHANNEL)
+        except Exception as exc:  # noqa: BLE001 -- a conversation it may not read
+            log_event("plugin:slack", "catch_up_channel_skipped", account=account, channel=conv.get("id"), error=str(exc)[:120])
+            continue
+        for message in reversed(history.get("messages") or []):
+            if message.get("subtype") is not None or message.get("user") == own_id:
+                continue
+            if not is_direct and f"<@{own_id}>" not in (message.get("text") or ""):
+                continue
+            if channel_seen.seen.last(key, conv["id"]) >= channel_seen._num(message.get("ts")):
+                continue
+            deliver(account, {**message, "channel": conv["id"], "channel_type": "im" if conv.get("is_im") else
+                              "mpim" if conv.get("is_mpim") else "channel"}, missed=True)
+            handled += 1
+    channel_seen.seen.alive(key, force=True)
+    log_event("plugin:slack", "catch_up_done", account=account, handled=handled)
+    return handled
 
 
 def start_slack_channel(workspace_dir: str, inject_proactive: Callable[[str], None]) -> asyncio.Task[None]:
