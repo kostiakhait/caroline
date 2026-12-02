@@ -59,7 +59,24 @@ def describe(tool: str, args: dict[str, Any]) -> dict[str, Any]:
         entry["subject"] = _as_text(subject)
     if text is not None:
         entry["text"] = _as_text(text)[:MAX_TEXT_CHARS]
+    # Whose name it went out under (2026-12-02): a reply in a conversation the owner had her hold in HIS name is told
+    # to him (app/notification_policy.py), while the rest of his own accounts' traffic is not.
+    if not tool.startswith("email"):
+        from app import send_identity
+        if identity := send_identity.resolve(tool, args, ""):
+            entry["identity"] = identity
     return entry
+
+
+def owner_conversation_with(workspace_dir: str, header: str, days: float = 14.0) -> bool:
+    """Whether a messenger note's header names someone she wrote to in the OWNER's name (not by e-mail) in the last
+    `days`: his answer belongs to a conversation the owner asked for."""
+    head = header.casefold()
+    for entry in recent(workspace_dir, hours=days * 24):
+        to = str(entry.get("to") or "").strip().casefold()
+        if entry.get("identity") == "user_own" and len(to) >= 3 and to in head:
+            return True
+    return False
 
 
 def fact_text(entry: dict[str, Any]) -> str:

@@ -1,13 +1,17 @@
 """What of the incoming messages the user hears about, decided by code (2026-11-30).
 
 Every new message of every messenger used to become a turn of its own, and what to leave out was left to the model.
-Now the user's rules are kept here and applied before a note reaches the model:
+Now the user's rules are kept here and applied before a note reaches the model (route):
 
-    report  as before, but the notes of one chat that arrive close together make one turn
-    digest  collected, and told in one message per window
-    silent  never reaches the model (the messages stay in the messenger)
+    report     the notes of one chat that arrive close together make one turn
+    digest     collected, and told in one message per window
+    important  the important ones told as they come, the rest in the digest
+    silent     never reaches the model (the messages stay in the messenger)
 
-Her own accounts are answered as before; for them the policy decides only whether the user is told."""
+Owner's order 2026-12-02: messages in HER OWN accounts are always told to the owner at once (and answered); messages
+in the OWNER's own accounts are told only when he asked for it -- by a mode he set, or as the answer in a conversation
+she held in his name at his request. An important message he has not reacted to comes back in every report
+(app/message_reports.py)."""
 
 from __future__ import annotations
 
@@ -100,7 +104,13 @@ def describe(note: str, service: str = "") -> tuple[str, str]:
 
 
 def mode_for(workspace_dir: str, note: str, service: str, account: str) -> str:
-    """The most specific entry that matches; between equals, the newest."""
+    """The most specific entry that matches; between equals, the newest. REPORT when none does."""
+    return asked_mode(workspace_dir, note, service, account) or REPORT
+
+
+def asked_mode(workspace_dir: str, note: str, service: str, account: str) -> str | None:
+    """The mode of the most specific entry the owner set that matches (between equals, the newest); None when he set
+    none for this."""
     head = header_of(note).casefold()
     best: tuple[tuple[bool, bool, bool, float], str] | None = None
     for e in load(workspace_dir)["entries"]:
@@ -113,7 +123,7 @@ def mode_for(workspace_dir: str, note: str, service: str, account: str) -> str:
         rank = (bool(e["chat"]), bool(e["service"]), bool(e["account"]), float(e.get("at") or 0))
         if best is None or rank > best[0]:
             best = (rank, e["mode"])
-    return best[1] if best else REPORT
+    return best[1] if best else None
 
 
 def chat_key(note: str, service: str, account: str) -> str:
@@ -163,44 +173,56 @@ OWNER_CORRESPONDENCE_RULE = (
     "reply"
 )
 
-SILENT_REPORT = "\n\nThe user does not want to hear about this: after handling it reply with exactly [[NO_UPDATE]]."
 
+async def _tell(workspace_dir: str, note: str, service: str, account: str, mode: str,
+                deliver: Callable[[str], None], answer_own: Callable[[str], None]) -> None:
+    """A message the owner is told about: its importance is judged (the owner's own rules first), it is noted in the
+    ledger of app/message_reports.py -- an important one comes back in every report until he reacts -- and the note
+    carries its id and, when important, the words to say. Then it goes its way: her own account's to the session that
+    answers it (and tells the owner at once), the owner's by his mode -- "important" tells the important ones as they
+    come and gathers the rest into the digest."""
+    from app import message_reports
 
-async def _route_by_importance(workspace_dir: str, note: str, deliver: Callable[[str], None]) -> None:
-    """Mode "important": what the owner's own rules (and the default meaning of important) call important is told as it
-    comes; the rest is collected into the digest. When it cannot be judged it is told."""
-    from app import instruction_memory
-    from app.microagents.mail_importance import important_numbers
-
-    head, _, body = note.partition("\n")
-    rules = [i.text for i in instruction_memory.load_instructions(workspace_dir)]
-    judged = await important_numbers(rules, [{"from": head[:200], "subject": "", "preview": body[:300]}])
-    if judged is None or 1 in judged:
-        _batcher.add(chat_key(note, *describe(note)), note, BATCH_WINDOW_S, lambda notes: deliver("\n\n".join(notes)))
-        return
-    window = load(workspace_dir)["digest_minutes"] * 60
-    _batcher.add("digest", note, window, lambda notes: deliver(DIGEST_HEAD + "\n\n" + "\n\n".join(notes)))
-
-
-def route(workspace_dir: str, note: str, deliver: Callable[[str], None], answer_own: Callable[[str], None], service: str = "") -> None:
-    """The one gate of every incoming-message note. Notes that are not about a new message (a lost session, an
-    error) always pass."""
-    if not note.startswith("[New "):
-        deliver(note)
-        return
-    service, account = describe(note, service)
-    mode = mode_for(workspace_dir, note, service, account)
+    try:
+        important = await message_reports.judge(workspace_dir, note)
+        note += message_reports.stamp(message_reports.record(workspace_dir, note, service, account, important), important)
+    except Exception as exc:  # noqa: BLE001 -- the message is told all the same
+        important = True
+        log_event("engine", "message_report_failed", service=service, error=str(exc)[:200])
     if account == "self":
-        answer_own(note if mode == REPORT else note + SILENT_REPORT)
+        answer_own(note)
         return
-    if mode == SILENT:
-        log_event("engine", "notification_silent", service=service, account=account)
-        return
-    if mode == IMPORTANT:
-        asyncio.ensure_future(_route_by_importance(workspace_dir, note, deliver))
-        return
-    if mode == DIGEST:
+    if mode == DIGEST or (mode == IMPORTANT and not important):
         window = load(workspace_dir)["digest_minutes"] * 60
         _batcher.add("digest", note, window, lambda notes: deliver(DIGEST_HEAD + "\n\n" + "\n\n".join(notes)))
         return
     _batcher.add(chat_key(note, service, account), note, BATCH_WINDOW_S, lambda notes: deliver("\n\n".join(notes)))
+
+
+def route(workspace_dir: str, note: str, deliver: Callable[[str], None], answer_own: Callable[[str], None], service: str = "") -> None:
+    """The one gate of every incoming-message note (owner's order, 2026-12-02). Notes that are not about a new message
+    (a lost session, an error) always pass.
+
+      * her own accounts: every message is told to the owner at once, whatever mode is set;
+      * the owner's own accounts: told only when he asked for it -- a mode he set that matches (report, digest,
+        important; silent keeps it away), or the answer in a conversation she held in his name at his request
+        (app/action_ledger.owner_conversation_with); anything else never reaches the model."""
+    if not note.startswith("[New "):
+        deliver(note)
+        return
+    service, account = describe(note, service)
+    if account == "self":
+        asyncio.ensure_future(_tell(workspace_dir, note, service, account, REPORT, deliver, answer_own))
+        return
+    mode = asked_mode(workspace_dir, note, service, account)
+    if mode is None:
+        from app import action_ledger
+
+        if not action_ledger.owner_conversation_with(workspace_dir, header_of(note)):
+            log_event("engine", "notification_owner_unasked", service=service)
+            return
+        mode = REPORT
+    if mode == SILENT:
+        log_event("engine", "notification_silent", service=service, account=account)
+        return
+    asyncio.ensure_future(_tell(workspace_dir, note, service, account, mode, deliver, answer_own))

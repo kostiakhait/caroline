@@ -490,8 +490,16 @@ def _on_reminder_due(reminder: dict[str, Any]) -> bool:
         if last_report.get("text") else ""
     )
     owner_dialogue = _owner_dialogue_for_reminder(real_tab_id) if event_type == "user" else ""
+    # Important messages the owner has not reacted to go into every report (owner's order 2026-12-02).
+    waiting_messages = ""
+    if event_type == "user" and reminder.get("cron"):
+        from app import message_reports
+        try:
+            waiting_messages = message_reports.report_block(WORKSPACE_DIR)
+        except Exception as exc:  # noqa: BLE001 -- the report still runs
+            log_event("engine", "reminder_waiting_messages_failed", error=str(exc)[:200])
     delivered = pseudo.inject_proactive(
-        f"{_rules_first()}⏰ Reminder due ({when}): {reminder.get('note')}{previous}{owner_dialogue}\n\n{instruction}",
+        f"{_rules_first()}⏰ Reminder due ({when}): {reminder.get('note')}{previous}{owner_dialogue}{waiting_messages}\n\n{instruction}",
         suppress_narration=True,
     )
     if delivered:
