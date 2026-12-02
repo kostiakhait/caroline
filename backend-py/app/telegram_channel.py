@@ -37,10 +37,12 @@ and every login attempt fails with a clear, non-misleading message.
 from __future__ import annotations
 
 import asyncio
+import json
+import time
 from dataclasses import asdict, dataclass
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Any, Callable
+from typing import Any, Awaitable, Callable
 
 from telethon import TelegramClient, events, utils
 from telethon.errors import SessionPasswordNeededError
@@ -350,6 +352,101 @@ def _describe_media(event: events.NewMessage.Event) -> str | None:
     return None
 
 
+class _SeenStore:
+    """Per account: the newest incoming message handled in each chat, and when the account was last known connected
+    (telegram_seen.json in the workspace). It is what lets a reconnect read what came while Caroline was away."""
+
+    SAVE_EVERY_S = 30.0
+
+    def __init__(self) -> None:
+        self._data: dict[str, Any] | None = None
+        self._saved_at = 0.0
+
+    def _path(self) -> Path:
+        from app.workspace_dir import WORKSPACE_DIR
+        return Path(WORKSPACE_DIR) / "telegram_seen.json"
+
+    def _load(self) -> dict[str, Any]:
+        if self._data is None:
+            try:
+                data = json.loads(self._path().read_text(encoding="utf-8"))
+                self._data = data if isinstance(data, dict) else {}
+            except (OSError, ValueError):
+                self._data = {}
+        return self._data
+
+    def _save(self, force: bool = False) -> None:
+        now = time.monotonic()
+        if not force and now - self._saved_at < self.SAVE_EVERY_S:
+            return
+        self._saved_at = now
+        try:
+            path = self._path()
+            tmp = path.with_suffix(".tmp")
+            tmp.write_text(json.dumps(self._load()), encoding="utf-8")
+            tmp.replace(path)
+        except OSError as exc:
+            log_event("plugin:telegram", "seen_save_failed", error=str(exc)[:200])
+
+    def _account(self, account: str) -> dict[str, Any]:
+        return self._load().setdefault(account, {"aliveAt": None, "chats": {}})
+
+    def last(self, account: str, chat_id: Any) -> int:
+        return int(self._account(account)["chats"].get(str(chat_id)) or 0)
+
+    def note(self, account: str, chat_id: Any, message_id: int) -> None:
+        chats = self._account(account)["chats"]
+        if int(message_id) > int(chats.get(str(chat_id)) or 0):
+            chats[str(chat_id)] = int(message_id)
+            self._save()
+
+    def alive_at(self, account: str) -> float | None:
+        return self._account(account).get("aliveAt")
+
+    def alive(self, account: str, force: bool = False) -> None:
+        self._account(account)["aliveAt"] = time.time()
+        self._save(force)
+
+
+_seen = _SeenStore()
+# How far back a reconnect looks into each chat, and how many chats.
+CATCH_UP_DIALOGS = 200
+CATCH_UP_PER_CHAT = 50
+
+
+async def _catch_up_missed(client: TelegramClient, account: str, handle: Callable[..., Awaitable[None]]) -> int:
+    """Handles every incoming message that arrived since the account was last known connected and was never handled;
+    returns how many. The first run ever only records where each chat stands."""
+    since = _seen.alive_at(account)
+    if since is None:
+        async for dialog in client.iter_dialogs(limit=CATCH_UP_DIALOGS):
+            if dialog.message is not None:
+                _seen.note(account, dialog.id, dialog.message.id)
+        _seen.alive(account, force=True)
+        log_event("plugin:telegram", "catch_up_initialized", account=account)
+        return 0
+    cutoff = datetime.fromtimestamp(since - 60, tz=timezone.utc)
+    handled = 0
+    async for dialog in client.iter_dialogs(limit=CATCH_UP_DIALOGS):
+        last = dialog.message
+        if last is None or last.date < cutoff or last.id <= _seen.last(account, dialog.id):
+            continue
+        missed = []
+        async for message in client.iter_messages(dialog, limit=CATCH_UP_PER_CHAT, min_id=_seen.last(account, dialog.id)):
+            if message.date < cutoff:
+                break
+            if not message.out:
+                missed.append(message)
+        for message in reversed(missed):
+            if message.id > _seen.last(account, dialog.id):
+                await handle(message, missed=True)
+                handled += 1
+    _seen.alive(account, force=True)
+    log_event("plugin:telegram", "catch_up_done", account=account, handled=handled,
+              offline_since=datetime.fromtimestamp(since).astimezone().isoformat(timespec="seconds"))
+    return handled
+
+
 @dataclass
 class TelegramChannelStatus:
     account: str = ""
@@ -417,12 +514,14 @@ async def _start_background(
     log_event("plugin:telegram", "connected", account=account, user_id=me.id)
     touch()
 
-    @client.on(events.NewMessage(incoming=True))
-    async def _on_new(event: events.NewMessage.Event) -> None:
+    async def _handle(event: Any, missed: bool = False) -> None:
+        """One incoming message, live (a NewMessage event) or caught up after a time offline (a Message): both carry
+        the same properties."""
         # Private chats always; groups only when the user is actually mentioned
         # or replied to -- otherwise every group chatter would interrupt the turn.
         if not (event.is_private or event.mentioned or event.is_reply):
             return
+        _seen.note(account, event.chat_id, event.id)
         text = (event.raw_text or "").strip()
         media = _describe_media(event)
         # A media message with no caption used to be dropped here entirely
@@ -436,16 +535,20 @@ async def _start_background(
             or getattr(sender, "title", None) or str(event.sender_id))
         kind = "DM" if event.is_private else "group mention"
         status.last_event_at_iso = datetime.now(timezone.utc).isoformat().replace("+00:00", "Z")
-        log_event("plugin:telegram", "message_received", account=account, kind=kind, chat_id=event.chat_id, has_media=bool(media))
+        log_event("plugin:telegram", "message_received", account=account, kind=kind, chat_id=event.chat_id,
+                  has_media=bool(media), missed=missed)
         if inject_proactive is None:
             return
         # Who wrote it, as Telegram knows them -- in a group chat_id is the
         # group's, so without this the author's own id was never visible.
         who = ", ".join(f"{key}={value}" for key, value in entity_fields(sender).items() if key not in ("firstName", "lastName"))
+        when = ""
+        if missed and getattr(event, "date", None):
+            when = f"; it arrived at {event.date.astimezone().strftime('%Y-%m-%d %H:%M')}, while Caroline was not connected"
         note = (
             f'[New Telegram {kind} in {_ACCOUNT_LABEL[account]} Telegram account, from "{name}" '
             f'(sender: {third_party_label(who) if who else f"id={event.sender_id}"}; chat_id={event.chat_id}, message_id={event.id}, '
-            f'account="{account}"):\n'
+            f'account="{account}"{when}):\n'
             f'{third_party_text(text, name) if text else "(no caption)"}'
         )
         if media:
@@ -467,6 +570,21 @@ async def _start_background(
             )
         inject_proactive(note)
 
+    @client.on(events.NewMessage(incoming=True))
+    async def _on_new(event: events.NewMessage.Event) -> None:
+        await _handle(event)
+
+    async def _catch_up() -> None:
+        """Messages that arrived while this account was not connected (Caroline off, restarting, being installed, the
+        network down) are read now and handled like live ones (2026-12-02: they used to be lost -- only live events
+        were ever seen, and the session keeps no update state). Never raises."""
+        try:
+            await _catch_up_missed(client, account, _handle)
+        except Exception as exc:  # noqa: BLE001
+            log_event("plugin:telegram", "catch_up_failed", account=account, error=f"{type(exc).__name__}: {exc}"[:200])
+
+    catch_up_task = asyncio.ensure_future(_catch_up())
+
     async def _pump_heartbeat() -> None:
         # Nothing here can directly observe Telethon's own internal health
         # once connected -- this pump just proves the surrounding coroutine
@@ -475,6 +593,7 @@ async def _start_background(
         # never reaching this point in the first place).
         while True:
             touch()
+            _seen.alive(account)
             await asyncio.sleep(HEARTBEAT_PUMP_INTERVAL_S)
 
     heartbeat_pump = asyncio.ensure_future(_pump_heartbeat())
@@ -482,6 +601,7 @@ async def _start_background(
         await client.run_until_disconnected()
     finally:
         heartbeat_pump.cancel()
+        catch_up_task.cancel()
         status.connected = False
         _live_clients.pop(account, None)
 
