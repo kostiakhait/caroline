@@ -149,7 +149,15 @@ async def email_list_messages(args: dict[str, Any], _rp: Any) -> dict[str, Any]:
         try:
             from app import mail_reports
 
-            await mail_reports.annotate(WORKSPACE_DIR, args["address"], args.get("folder") or "INBOX", messages)
+            folder = args.get("folder") or "INBOX"
+            await mail_reports.annotate(WORKSPACE_DIR, args["address"], folder, messages)
+            # Important letters still waiting for the owner's reaction come with every listing of their folder, even
+            # when the window or the unread filter left them out (2026-12-02): they are reported until he reacts. Not
+            # with a search (`query`): that is a question about something else.
+            if not args.get("query"):
+                for waiting in mail_reports.awaiting_reaction(
+                        WORKSPACE_DIR, args["address"], folder, {m.get("uid") for m in messages if isinstance(m, dict)}):
+                    messages.append({**waiting, "awaitingReaction": True})
         except Exception as exc:  # noqa: BLE001 -- the list itself must still come back
             from app.logging_setup import log_event
 
@@ -653,13 +661,19 @@ def _mail_report_rules_instruction() -> str:
     return (
         "What to report from the mailbox is decided by each letter's `report` field in email_list_messages, never by the "
         "read/unread flag (a letter read on the phone or by the owner is still reported if you have not reported it). "
-        "reportCode \"new\": report it. \"repeat\": an important letter the owner has not reacted to: remind them. "
-        "\"done\": do not mention it. List recent mail, not only unseenOnly, when checking for what to report. After "
-        "telling the owner about letters call email_reported(address, folder, uids): letters that are not important are "
-        "marked read by it, important ones stay unread and are reminded of during the day after the first report. Only "
-        "when the owner reacts to an important letter (answers, decides, says it is dealt with) call email_feedback, "
-        "which marks it read; email_mark refuses to mark an important letter read before that. What counts as "
-        "important is judged for you, by the owner's own rules (standing instructions) first."
+        "reportCode \"new\": an important letter not reported yet: report it. \"repeat\": an important letter the owner "
+        "has not reacted to: report it again -- in EVERY report until the owner reacts, however old it is. For both, "
+        "say in the report that you consider the letter important and are therefore waiting for the owner's reaction. "
+        "\"skip\": not important (mailings, promotions, routine notices): do not report it at all, not even as a count "
+        "or a list of senders. \"done\": do not mention it. A listing also carries the folder's important letters "
+        "still waiting for a reaction that fell outside its window (awaitingReaction: true): they belong in the report "
+        "too. List recent mail, not only unseenOnly, when checking for what to report. After a report call "
+        "email_reported(address, folder, uids) with the uids of the letters you reported AND of the skipped ones: the "
+        "skipped (not important) are marked read, important ones stay unread. When the owner reacts to an important "
+        "letter in any way (answers it, decides, says it is dealt with, not important, or to stop reminding) call "
+        "email_feedback, which marks it read and ends the reminders; email_mark refuses to mark an important letter "
+        "read before that. What counts as important is judged for you, by the owner's own rules (standing "
+        "instructions) first."
     )
 
 

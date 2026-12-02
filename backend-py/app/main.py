@@ -484,7 +484,9 @@ def _on_reminder_due(reminder: dict[str, Any]) -> bool:
     last_report = reminder.get("lastReport") or {}
     previous = (
         f"\n\nWhat you reported for this reminder last time ({last_report.get('atIso')}) -- for telling what is new "
-        f"since then; check everything fresh, as of now:\n{last_report['text']}"
+        f"since then; check everything fresh, as of now. Not new is no reason to leave out what is still waiting for the "
+        f"owner's reaction (an important letter or message he has not answered): it goes in again, every time, until he "
+        f"reacts (owner's order 2026-12-02):\n{last_report['text']}"
         if last_report.get("text") else ""
     )
     owner_dialogue = _owner_dialogue_for_reminder(real_tab_id) if event_type == "user" else ""

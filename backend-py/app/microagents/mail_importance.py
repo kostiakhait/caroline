@@ -1,8 +1,10 @@
 """mail.importance -- which letters of a list are important to the owner (2026-11-30).
 
-Important: a letter from a person (not a mailing, a notification or an automatic message) on a subject that matters to
-the owner: a matter waiting for an answer or a decision, money, documents, deadlines, people close to them, work in
-progress. The owner's own rules about importance, given in the dialogue, are standing rules and are passed in; they
+Important: a letter on the owner's own affairs that matters -- a matter waiting for an answer, a decision or an action,
+deadlines and appointments, documents, official matters, health, family, money, work in progress -- whoever sent it.
+Until 2026-12-02 only a letter a PERSON wrote could be important, so an institution's automatic letter on the owner's
+own case (a visa centre asking for documents within three days) was judged a notice and dropped. Mailings,
+promotions and routine notices are not important. The owner's own rules about importance, given in the dialogue, are standing rules and are passed in; they
 override this default. Not an evolvable role: run on the local microagent ladder. Client-side only."""
 
 from __future__ import annotations
@@ -22,12 +24,18 @@ def _object(properties: dict, required: Optional[List[str]] = None) -> dict:
 
 _PROMPT = (
     "Letters arrived in a person's mailbox, numbered. Decide which are IMPORTANT to the owner of the mailbox.\n"
-    "IMPORTANT: written by a person (not a mailing list, a newsletter, a notification, a receipt, an automatic or "
-    "marketing message) AND about something that matters: a matter that waits for the owner's answer or decision, money, "
-    "contracts and documents, deadlines, work in progress, family and close people.\n"
-    "NOT important: newsletters, promotions, service notices, automatic reports, social network notifications, "
-    "anything sent by a system.\n"
-    "The owner's OWN RULES about importance come first; where one applies, follow it over the default above:\n"
+    "IMPORTANT: a letter about the owner's own affairs that matters -- whether a person wrote it or an organisation's "
+    "system sent it on the owner's own case: something that waits for the owner's answer, decision or action; a "
+    "deadline or an appointment; a request for documents or information; a decision on the owner's application, "
+    "case, order or account; official matters (government offices, consulates and visa centres, courts, taxes, "
+    "insurance claims); health and medical care; schools and children; family and close people; money owed, a "
+    "payment that failed or was not expected; contracts; work in progress and the people the owner works with.\n"
+    "NOT important: newsletters, mailing lists, digests, promotions and marketing, cold offers, social network "
+    "notifications, routine receipts and confirmations that ask for nothing, automatic notices that need no action.\n"
+    "When in doubt whether a letter on the owner's own affairs needs them, it is important.\n"
+    "The owner's OWN RULES about importance come first; where one applies, follow it over the default above. A rule "
+    "not to report some sender or kind of letter makes every such letter NOT important, whatever it says; a rule to "
+    "report something makes it important:\n"
     "{rules}\n\nLETTERS:\n{letters}\n\n"
     'Reply with JSON: {{"important": []}} with the numbers of the important letters'
 )
