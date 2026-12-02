@@ -349,6 +349,17 @@ REMINDER_SCOPE_RULE = (
 )
 
 
+# 2026-12-02: a reminder's own text is written once and kept for months (a report set up in October still said to
+# report every unimportant letter in a line, to mark reported mail read, and not to raise discussed matters again),
+# while the owner's rules and the mail and message rules move on. What is newer wins.
+REMINDER_PRECEDENCE_RULE = (
+    "\n\nThis reminder's text was written when it was set up. Where it differs from the owner's standing instructions "
+    "or from the rules the tools give now -- what each letter's `report` field says to report or skip, which letters "
+    "may be marked read, important letters and messages that come back in every report until the owner reacts -- "
+    "those win over the reminder's text."
+)
+
+
 def _owner_dialogue_for_reminder(real_tab_id: str) -> str:
     """The owner's dialogue in the tab that scheduled the reminder, last 24 hours, as the window showed it.
 
@@ -491,11 +502,11 @@ def _on_reminder_due(reminder: dict[str, Any]) -> bool:
     )
     owner_dialogue = _owner_dialogue_for_reminder(real_tab_id) if event_type == "user" else ""
     # Important messages the owner has not reacted to go into every report (owner's order 2026-12-02).
-    waiting_messages = ""
+    waiting_messages = REMINDER_PRECEDENCE_RULE if event_type == "user" else ""
     if event_type == "user" and reminder.get("cron"):
         from app import message_reports
         try:
-            waiting_messages = message_reports.report_block(WORKSPACE_DIR)
+            waiting_messages += message_reports.report_block(WORKSPACE_DIR)
         except Exception as exc:  # noqa: BLE001 -- the report still runs
             log_event("engine", "reminder_waiting_messages_failed", error=str(exc)[:200])
     delivered = pseudo.inject_proactive(
