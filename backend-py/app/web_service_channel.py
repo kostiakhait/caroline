@@ -102,6 +102,11 @@ def _marker(service: str, account: str) -> Path:
     return _state_dir(service) / f"browser_linked_{account}"
 
 
+def is_history_only(first_check: bool, told_before: bool) -> bool:
+    """Whether a check's new items are history rather than news: only on the very first check of the very first run."""
+    return first_check and not told_before
+
+
 def _seen_file(service: str, account: str) -> Path:
     return _state_dir(service) / f"seen_{account}.json"
 
@@ -254,14 +259,17 @@ async def _watch(spec: ServiceSpec, account: str, inject: Callable[[str], None],
                     items = await spec.collect(page)
                 last_collect = time.monotonic()
                 seen = _load_seen(service, account)
+                ever_seen = bool(seen)
                 seen_set = set(seen)
                 fresh = [i for i in items if i["key"] not in seen_set]
                 for i in fresh:
                     seen.append(i["key"])
                     seen_set.add(i["key"])
-                if first:
-                    first = False          # what was already there at the start is not news
-                else:
+                # Only the very first run takes what is there as history. Every later start used to as well, so what
+                # came while Caroline was away was never told (2026-12-02); the kept list says what was told already.
+                history_only = is_history_only(first, ever_seen)
+                first = False
+                if not history_only:
                     for i in fresh:
                         status.last_event_at_iso = datetime.now(timezone.utc).isoformat().replace("+00:00", "Z")
                         log_event("plugin:webservice", "item_received", service=service, account=account, kind=i.get("kind"))
