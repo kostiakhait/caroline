@@ -125,3 +125,11 @@ def test_a_send_in_the_owners_name_with_no_session_is_stopped(monkeypatch, tmp_p
     blocked = asyncio.run(session_context.check_send_action(None, "telegram_send_message", {"chat": "1", "text": "x", "account": "owner"}))
     assert blocked and "owner's name" in blocked
     assert asyncio.run(session_context.check_send_action(None, "telegram_send_message", {"chat": "1", "text": "x"})) is None
+
+
+def test_a_facebook_post_or_comment_is_checked_as_a_send(ws):
+    from app import operations
+
+    assert operations._is_send("facebook_post") and operations._guarded_action("facebook_comment")
+    assert si.resolve("facebook_post", {"text": "x"}, ws) == si.USER_OWN                     # default: the owner's
+    assert si.resolve("facebook_comment", {"postUrl": "u", "text": "x", "account": "self"}, ws) == si.ASSISTANT_OWN

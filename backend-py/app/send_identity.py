@@ -34,6 +34,7 @@ _ACCOUNT_DEFAULT = {
     "messenger_send_message": "self", "messenger_send_file": "self",
     "ratatosk_send_message": "self",
     "linkedin_send_message": "owner",   # web_service_channel.DEFAULT_ACCOUNT
+    "facebook_post": "owner", "facebook_comment": "owner",
 }
 _FIXED = {
     "discord_send_message": ASSISTANT_OWN,   # bot-only (discord_plugin.py)

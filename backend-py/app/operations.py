@@ -62,6 +62,13 @@ from app.workspace_dir import WORKSPACE_DIR
 _SEND_TOOL_NAME_MARKER = "send"
 # The money actions the guard also covers, beside the send-type calls above.
 _FINANCIAL_TOOLS = frozenset({"purchase_visual_model"})
+# Publishing tools whose names do not say "send" (2026-12-02: a post or a comment in the owner's name went out with no
+# check at all, while every message needed his yes to the final text). They are checked as sends.
+_PUBLISHING_TOOLS = frozenset({"facebook_post", "facebook_comment"})
+
+
+def _is_send(tool_name: str) -> bool:
+    return _SEND_TOOL_NAME_MARKER in tool_name.lower() or tool_name in _PUBLISHING_TOOLS
 
 
 def _standing_agent_of(tab_id: str | None) -> str | None:
@@ -80,7 +87,7 @@ def _guarded_action(tool_name: str) -> bool:
     instruction: "Должно останавливаться только ДЕЙСТВИЕ, но не рассуждение";
     seen on the test box: a pending block stopped the whole turn at its first
     request_info, before anything was drafted, and the user got nothing)."""
-    return _SEND_TOOL_NAME_MARKER in tool_name.lower() or tool_name in _FINANCIAL_TOOLS
+    return _is_send(tool_name) or tool_name in _FINANCIAL_TOOLS
 
 # Per explicit instruction (2026-10-30): a call waits this long for its own result before answering "running".
 # It was 0.5 s, so every tool that took a little longer cost a second model call (check_operation_status) that
@@ -308,7 +315,7 @@ async def dispatch(
     # An unanswered question holds back sends under the user's name and spending, not her own correspondence
     # (2026-11-30): so a send is first checked for whose it is. The pending block is read before that check, which
     # may arm a new one for the next attempt.
-    is_send = _SEND_TOOL_NAME_MARKER in tool_name.lower()
+    is_send = _is_send(tool_name)
     pending_before = _guarded_action(tool_name) and has_permission_block(tab_id)
     send_blocked_reason = None
     if is_send:
