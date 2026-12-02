@@ -1458,7 +1458,9 @@ def _inject_from_signal(text: str) -> None:
 _OWN_ACCOUNT_MARKERS = ("Caroline's own separate", "separate Discord bot account, not the user's")
 OWN_CHAT_INSTRUCTION = (
     "\n\nThis is Caroline's own chat: answer the correspondent yourself, right now, with the send tool of this account, "
-    "as Caroline. Do not wait for the owner and do not ask him unless the matter truly needs his decision. Then report "
+    "as Caroline. This session starts with nothing of the conversation but this one message: before you answer, read "
+    "the recent messages of this chat with this account's own tools, and what the owner told you about this person or "
+    "matter (memory, your dialogue with him), so the answer carries the conversation on (2026-12-02). Do not wait for the owner and do not ask him unless the matter truly needs his decision. Then report "
     "to the owner in ONE short line: who wrote, what about, and what you answered (or what you need from him)."
 )
 
