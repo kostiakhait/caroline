@@ -636,7 +636,11 @@ class DialogueTranscriptMixin:
             if translated:
                 break
         final_text = translated or text
-        log_event("engine", "background_reply_relayed", tab_id=self.tab_id, text_len=len(final_text))
+        # A reminder's or a report's result is spoken while continuous dialogue is on (owner, 2026-12-02).
+        if not is_voice:
+            from app.continuous_dialogue import is_enabled as continuous_dialogue_enabled
+            is_voice = continuous_dialogue_enabled(self.workspace_dir)
+        log_event("engine", "background_reply_relayed", tab_id=self.tab_id, text_len=len(final_text), voice=is_voice)
         self.last_visible_output_at = time.monotonic()
         wire = {
             "type": "assistant",

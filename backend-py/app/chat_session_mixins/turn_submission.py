@@ -3,6 +3,11 @@ from __future__ import annotations
 from app.chat_session_shared import *  # noqa: F401,F403 -- see that module's own header
 
 
+def _is_pseudo(tab_id: str) -> bool:
+    from app import pseudo_tab   # late: pseudo_tab imports the session lazily too
+    return pseudo_tab.is_pseudo_tab_id(tab_id)
+
+
 class TurnSubmissionMixin:
     def submit(self, text: str, attachments: list[Any] | None = None, is_real_user: bool = True, is_voice: bool = False, pending_text: str | None = None, suppress_narration: bool = False,
                request_text: str | None = None, relay: bool = False, advice_for: str | None = None) -> None:
@@ -584,6 +589,12 @@ class TurnSubmissionMixin:
         # request_text: the requester's own words when `text` wraps them in instructions (an akinakes turn); the
         # formalizer and the checks read it, the model gets `text` (small_model_engine.run_small_model_turn).
         # relay: the turn reports finished work and is not a request (akinakes): no formalizer, no start-rung advice.
+        # Continuous dialogue speaks what she says on her own too (owner, 2026-12-02): a reminder, a report, an
+        # important letter or a calendar note told in the owner's window is spoken like an answer to his voice. Not in
+        # a background session: there nobody hears it, and its result is spoken where it is relayed.
+        if not is_voice and not self.headless and not _is_pseudo(self.tab_id):
+            from app.continuous_dialogue import is_enabled as continuous_dialogue_enabled
+            is_voice = continuous_dialogue_enabled(self.workspace_dir)
         self.submit(text, attachments, False, is_voice, pending_text=pending_text, suppress_narration=suppress_narration,
                     request_text=request_text, relay=relay, advice_for=advice_for)
         return True
