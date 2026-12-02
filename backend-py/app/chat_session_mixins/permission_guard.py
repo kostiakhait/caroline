@@ -514,6 +514,14 @@ class PermissionGuardMixin:
             entries = dialogue_log.read_entries(self.workspace_dir, self.approval_bridge_tab_id or self.tab_id)
             for message in send_identity.owner_messages(tool_name, args, self.workspace_dir):
                 body = gate.body_of(message)
+                # A soft permission the owner gave in advance (2026-12-02, app/send_permissions.py) lets a send it
+                # covers go without the showing; a text with blanks in it never goes unseen.
+                if body and not gate.placeholders_in(body):
+                    from app import send_permissions
+                    if permission_id := await send_permissions.covering(self.workspace_dir, tool_name, message, body):
+                        log_event("engine", "final_text_gate", tab_id=self.tab_id, tool=tool_name, allowed=True,
+                                  permission=permission_id)
+                        continue
                 shown, answers = gate.approval_window(entries, body, action_ledger.last_sent_ms(self.workspace_dir, body, gate.normalize))
                 approved = False
                 if shown and answers:

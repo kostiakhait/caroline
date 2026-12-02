@@ -1,4 +1,5 @@
-"""The final-text gate for sends under the owner's own identity (2026-11-20, explicit order).
+"""The final-text gate for sends under the owner's own identity (2026-11-20, explicit order; relaxed 2026-12-02: a soft
+permission the owner gave in advance -- app/send_permissions.py -- lets the sends it covers go without the showing).
 
 The owner's rule: whatever goes out under HIS name (his mailboxes, his messengers) goes out only after the FINAL
 exact text was shown to him on the screen and he said yes AFTER seeing it. A direct order does not approve it; an edit
