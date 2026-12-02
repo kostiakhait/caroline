@@ -72,9 +72,17 @@ def owner_conversation_with(workspace_dir: str, header: str, days: float = 14.0)
     """Whether a messenger note's header names someone she wrote to in the OWNER's name (not by e-mail) in the last
     `days`: his answer belongs to a conversation the owner asked for."""
     head = header.casefold()
+    head_digits = "".join(ch for ch in head if ch.isdigit())
     for entry in recent(workspace_dir, hours=days * 24):
         to = str(entry.get("to") or "").strip().casefold()
-        if entry.get("identity") == "user_own" and len(to) >= 3 and to in head:
+        if entry.get("identity") != "user_own" or len(to) < 3:
+            continue
+        if to in head:
+            return True
+        # A phone number is written differently by the phone and by the send ("+1 (555) 010-2030" / "15550102030").
+        digits = "".join(ch for ch in to if ch.isdigit())
+        if len(digits) >= 7 and to.lstrip("+").replace(" ", "").replace("-", "").replace("(", "").replace(")", "").isdigit() \
+                and digits[-10:] in head_digits:
             return True
     return False
 

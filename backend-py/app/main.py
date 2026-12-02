@@ -727,7 +727,7 @@ async def _start_ratatosk_background_loops() -> None:
     # their data current. Separate loop, separate cadence (3 minutes, not
     # 3 seconds) -- see companion_api.py's own SMS-sync header comment for
     # why it must not share the inbox loop's tick.
-    start_sms_sync_loop(WORKSPACE_DIR)
+    start_sms_sync_loop(WORKSPACE_DIR, on_new_sms=_inject_messenger_proactive)   # texts to the owner's phone
     # Same reasoning, same cadence, for the phone's contacts -- per explicit
     # instruction (2026-10-07): a per-tool-call save into working_memory
     # only fires if/when the model happens to call that tool, which,

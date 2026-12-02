@@ -88,6 +88,7 @@ import shutil
 import time
 import traceback
 import uuid
+from datetime import datetime
 from pathlib import Path
 from typing import Any, Callable
 
@@ -1122,16 +1123,54 @@ async def _sms_sync_one_device(store: dict[str, Any], device_id: str, phone_numb
     if not isinstance(messages, list):
         log_event("plugin:companion", "sms_sync_malformed_response", device_id=device_id)
         return False
-    added = merge_messages(store, device_id, phone_number, messages)
+    fresh: list[dict[str, Any]] = []
+    added = merge_messages(store, device_id, phone_number, messages, fresh)
     log_event("plugin:companion", "sms_sync_ok", device_id=device_id, received=len(messages), added=added)
+    # A text that came to the owner's phone is a message like any other (2026-12-02: the sync kept a copy and told
+    # nobody, so even the answer to a text sent at the owner's request went unseen). Not on the first sync of a
+    # device, which brings its whole history.
+    if since is not None and _on_new_sms is not None:
+        for msg in fresh:
+            if str(msg.get("type")) == SMS_TYPE_INBOX and str(msg.get("body") or "").strip():
+                _on_new_sms(sms_note(device_id, phone_number, msg))
     return True
 
 
-def start_sms_sync_loop(workspace_dir: str, interval_s: float = SMS_SYNC_INTERVAL_S) -> "asyncio.Task[None]":
-    """Started once from main.py's startup hook, independent of
+SMS_TYPE_INBOX = "1"   # Android Telephony.Sms.MESSAGE_TYPE_INBOX
+_on_new_sms: Callable[[str], None] | None = None
+
+
+def sms_note(device_id: str, phone_number: str | None, msg: dict[str, Any]) -> str:
+    """The note about one received text: the same shape as a messenger's, so app/notification_policy.route handles it
+    (the owner's own correspondence: told only when he asked for it)."""
+    from app.notification_policy import OWNER_CORRESPONDENCE_RULE
+    from app.untrusted_text import third_party_label, third_party_text
+
+    address = str(msg.get("address") or "unknown")
+    digits = "".join(ch for ch in address if ch.isdigit())
+    when = ""
+    try:
+        when = f", at {datetime.fromtimestamp(msg['date'] / 1000).astimezone().strftime('%Y-%m-%d %H:%M')}"
+    except (KeyError, TypeError, ValueError, OSError, OverflowError):
+        pass   # a date the phone did not give, or one the platform cannot convert: the note goes without it
+    name = third_party_label(address)
+    return (
+        f'[New SMS message in the owner\'s phone{f" ({phone_number})" if phone_number else ""}, from "{name}" '
+        f'(address={name}, digits={digits}, thread={device_id}:{msg.get("threadId")}{when}, account="owner"):\n'
+        f'{third_party_text(str(msg.get("body") or ""), name)}\n'
+        f'{OWNER_CORRESPONDENCE_RULE} (companion_sms_send(to="{address}", text=...)).]'
+    )
+
+
+def start_sms_sync_loop(workspace_dir: str, interval_s: float = SMS_SYNC_INTERVAL_S,
+                        on_new_sms: Callable[[str], None] | None = None) -> "asyncio.Task[None]":
+    """`on_new_sms` receives the note about every text the owner's phone received since the last sync (2026-12-02).
+    Started once from main.py's startup hook, independent of
     start_companion_inbox_loop -- a stalled/slow sync attempt (bounded at
     SMS_SYNC_RESPONSE_WAIT_S, but still real wall-clock time) must never
     delay that loop's own 3s history/status/inbox cadence."""
+    global _on_new_sms
+    _on_new_sms = on_new_sms
     log_event("plugin:companion", "sms_sync_loop_starting", interval_s=interval_s)
 
     async def _loop() -> None:

@@ -99,3 +99,17 @@ def test_an_important_message_waits_for_the_owners_reaction_in_every_report(tmp_
     assert mr.report_block(ws) == block                                    # the next report again
     assert mr.record_feedback(ws, [waiting[0]["id"], "m-unknown"]) == [waiting[0]["id"]]
     assert mr.awaiting(ws) == [] and mr.report_block(ws) == ""
+
+
+def test_a_text_to_the_owners_phone_is_told_only_in_a_conversation_she_held_for_him(tmp_path, monkeypatch):
+    from app import action_ledger
+    from app.plugins.companion_api import sms_note
+
+    ws = str(tmp_path)
+    note = sms_note("dev1", "+1 555 000 1111", {"address": "+1 (555) 010-2030", "body": "Yes, 5 pm works", "type": 1,
+                                                 "threadId": 7, "date": 1796000000000})
+    assert np.describe(note) == ("sms", "owner")
+    assert _route(ws, [note], monkeypatch) == ([], [])                  # nobody asked
+    action_ledger.append(ws, "1", "companion_sms_send", {"to": "15550102030", "text": "Is 5 pm ok?"})
+    delivered, _ = _route(ws, [note], monkeypatch)
+    assert len(delivered) == 1 and "Yes, 5 pm works" in delivered[0]
