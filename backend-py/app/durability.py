@@ -157,6 +157,15 @@ def clear_pending_turn(workspace_dir: str, tab_id: str) -> None:
         log_event("engine", "clear_pending_turn_failed", tab_id=tab_id, error=str(exc))
 
 
+def forget_unfinished_work(workspace_dir: str, tab_id: str) -> None:
+    """Drops everything a restart or reconnect would take up again: the unfinished turn, the lost operations, the waiting retries."""
+    clear_pending_turn(workspace_dir, tab_id)
+    for op in peek_pending_operations(workspace_dir, tab_id):
+        clear_pending_operation(workspace_dir, tab_id, op["operation_id"])
+    clear_pending_api_retry(workspace_dir, tab_id)
+    clear_pending_one_shot_followup(workspace_dir, tab_id)
+
+
 def peek_pending_turn(workspace_dir: str, tab_id: str) -> PendingTurn | None:
     """Read-only -- does NOT delete the file. A previous delete-on-read
     version lost the user's unanswered message permanently during a run
