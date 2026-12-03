@@ -228,7 +228,7 @@ final class ViewerWindow: NSObject, NSWindowDelegate, WKNavigationDelegate, WKUI
 
     func showOffice(_ config: [String: Any]) {
         var components = URLComponents(string: "http://127.0.0.1:\(Ports.page)/office_editor.html")!
-        var items = ["documentType", "fileType", "key", "title", "documentUrl", "onlyofficeUrl", "callbackUrl"].compactMap { name in
+        var items = ["documentType", "fileType", "key", "title", "documentUrl", "onlyofficeUrl", "callbackUrl", "token"].compactMap { name in
             (config[name] as? String).map { URLQueryItem(name: name, value: $0) }
         }
         items.append(URLQueryItem(name: "editable", value: config["editable"] as? Bool == true ? "true" : "false"))

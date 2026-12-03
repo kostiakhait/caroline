@@ -30,7 +30,8 @@ from app.reforce_v2 import call as reforce_call
 # confirmed directly via curl against both.
 SQUIRRELWISDOM_ORIGIN = "https://beautysqrl.com"
 
-_CONFIG_FIELDS = ("documentType", "fileType", "editable", "key", "documentUrl", "onlyofficeUrl", "title", "callbackUrl")
+# token (2026-12-03): the Document Server JWT over the editor config, signed by reforce; passed into the config as is.
+_CONFIG_FIELDS = ("documentType", "fileType", "editable", "key", "documentUrl", "onlyofficeUrl", "title", "callbackUrl", "token")
 
 
 class OfficeEditorError(Exception):

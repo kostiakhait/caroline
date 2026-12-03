@@ -16,7 +16,7 @@ public enum ViewerOutcome { Saved, Cancelled, Closed, Error }
 /// query string (see ShowOffice()).</summary>
 public sealed record OfficeEditorConfig(
     string DocumentType, string FileType, bool Editable, string Key,
-    string DocumentUrl, string OnlyofficeUrl, string Title, string? CallbackUrl);
+    string DocumentUrl, string OnlyofficeUrl, string Title, string? CallbackUrl, string? Token = null);
 
 /// <summary>
 /// Caroline's own floating window for showing a photo/video or editing a
@@ -427,7 +427,8 @@ public partial class DocumentViewerWindow : Window
                 $"title={System.Net.WebUtility.UrlEncode(config.Title)}",
                 $"documentUrl={System.Net.WebUtility.UrlEncode(config.DocumentUrl)}",
                 $"onlyofficeUrl={System.Net.WebUtility.UrlEncode(config.OnlyofficeUrl)}",
-                config.CallbackUrl != null ? $"callbackUrl={System.Net.WebUtility.UrlEncode(config.CallbackUrl)}" : "");
+                config.CallbackUrl != null ? $"callbackUrl={System.Net.WebUtility.UrlEncode(config.CallbackUrl)}" : "",
+                config.Token != null ? $"token={System.Net.WebUtility.UrlEncode(config.Token)}" : "");
             webView.Source = new Uri($"https://caroline.local/office_editor.html?{query}");
         }
         catch (Exception ex)

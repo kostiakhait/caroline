@@ -1328,7 +1328,8 @@ public partial class MainWindow : Window
                     cfg.GetProperty("documentUrl").GetString()!,
                     cfg.GetProperty("onlyofficeUrl").GetString()!,
                     cfg.GetProperty("title").GetString()!,
-                    cfg.TryGetProperty("callbackUrl", out var cb) ? cb.GetString() : null);
+                    cfg.TryGetProperty("callbackUrl", out var cb) ? cb.GetString() : null,
+                    cfg.TryGetProperty("token", out var tok) && tok.ValueKind == System.Text.Json.JsonValueKind.String ? tok.GetString() : null);
                 viewer = new DocumentViewerWindow(path, config, onDone);
             }
             else
