@@ -197,7 +197,7 @@ async def start_login(service: str, account: str) -> str:
         return f'Already connected (account="{account}").'
     _login_requested[(service, account)] = True
     _lost_notified[(service, account)] = False
-    await browser.open_window(label_of(service, account), spec.url, headless=False)
+    await browser.open_window(label_of(service, account), spec.url, headless=False, on_screen=True)
     return (
         f'A {spec.title} window is open for the "{account}" account -- log in there yourself (including any 2FA code or '
         "check the site asks for). No need to tell me anything back: once you are in, the window goes to the background "
@@ -228,7 +228,7 @@ async def _watch(spec: ServiceSpec, account: str, inject: Callable[[str], None],
     service, label = spec.key, label_of(spec.key, account)
     ident = (service, account)
     status = _status[ident]
-    await browser.open_window(label, spec.url, headless=not _login_requested[ident])
+    await browser.open_window(label, spec.url, headless=not _login_requested[ident], on_screen=True)
     loading_since = time.monotonic()
     first = True
     last_collect = 0.0

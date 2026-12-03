@@ -406,7 +406,9 @@ class DialogueTranscriptMixin:
         # Only a message with a question has one to cut. And a shown draft waiting for a yes is never "already answered":
         # the send gate needs a yes AFTER the showing, so cutting the question and telling the model to proceed ran it
         # straight into the gate (2026-11-27, live).
-        if not any(mark in final_text for mark in "?？") or awaits_user(final_text):
+        # Nor while something waits for the user's approval (2026-12-02: "shall I send a second letter?" was cut as
+        # answered and she was told to proceed; she sent it).
+        if not any(mark in final_text for mark in "?？") or awaits_user(final_text) or self.pending_unapproved_action:
             return None
         dialogue = self._gather_recent_dialogue_for_permission_guard()
         try:

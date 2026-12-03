@@ -627,7 +627,7 @@ async def start_login(workspace_dir: str, account: str) -> str:
         return f'Already connected (account="{account}").'
     _login_requested[account] = True
     _lost_notified[account] = False
-    await browser.open_window(_label(account), WHATSAPP_URL, headless=False)
+    await browser.open_window(_label(account), WHATSAPP_URL, headless=False, on_screen=True)
     return (
         f'A WhatsApp window is open for the "{account}" account. Scan its QR code with WhatsApp on the phone for that '
         "account (Settings > Linked devices > Link a device). Once the chats show, the window can be left alone: it "
@@ -707,7 +707,7 @@ async def _watch(workspace_dir: str, account: str, inject: Callable[[str], None]
     label = _label(account)
     status = _status[account]
     headless = not _login_requested[account]
-    await browser.open_window(label, WHATSAPP_URL, headless=headless)
+    await browser.open_window(label, WHATSAPP_URL, headless=headless, on_screen=True)
     loading_since = time.monotonic()
     baseline: dict[str, int] | None = None
     while True:

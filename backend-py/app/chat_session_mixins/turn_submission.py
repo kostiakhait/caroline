@@ -339,7 +339,9 @@ class TurnSubmissionMixin:
     async def _capture_instructions(self, text: str) -> None:
         from app import instruction_capture
 
-        kept, pushed_out = await instruction_capture.capture(self.workspace_dir, self.tab_id, text)
+        kept, pushed_out, gone = await instruction_capture.capture(self.workspace_dir, self.tab_id, text)
+        if gone:
+            await self.tell_user_about_instructions("Removed from the standing rules:", gone)
         if kept or pushed_out:
             await self.tell_user_about_instructions("Saved as a standing rule:", kept, pushed_out)
         if kept:

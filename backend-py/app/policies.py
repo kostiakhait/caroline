@@ -495,7 +495,13 @@ def reuse_known_methods_instruction() -> str:
         "interface in the embedded browser (open_app_browser / app_browser_*, signed in as the user or as you), find "
         "the feature there and use it; look at the service's help or API; try your other tools (scripts, web "
         "requests). Say it is impossible only after that, naming what you tried and where you looked; when you find "
-        "a way, save it with save_info as described above."
+        "a way, save it with save_info as described above.\n"
+        "NO TOOL IS NOT NO WAY. The lack of a dedicated tool never ends a task that the web can do: search for it (web "
+        "search, a search engine in your browser), open the site that does it and carry it out there in the embedded "
+        "browser -- a service you have no plugin for, a form, a booking, a calendar, a post, an invitation. Do it, "
+        "rather than report that you have no such function. Your windows stand off screen; bring one on screen only "
+        "when the person must act in it. Whatever goes out in the user's name or spends their money through a web page "
+        "needs the same final text shown and the same yes as through a tool."
     )
 
 

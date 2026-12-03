@@ -1,0 +1,123 @@
+"""A send waits for the answer to the question she asked about it, and only a clear go to the shown draft approves it
+(2026-12-02, app/microagents/send_approval.py). Run: python -m pytest test_send_approval.py -q"""
+
+import asyncio
+
+import pytest
+
+from app import dialogue_log
+from app import own_identity_gate as gate
+from app.chat_session import ChatSession
+from app.microagents import question_already_answered as qaa
+from app.microagents import send_approval as sa
+from app.plugins import voice_api
+
+
+def run(coro):
+    return asyncio.run(coro)
+
+
+ARGS = {"address": "me@example.org", "to": "a@example.org", "body": "Hello"}
+
+
+@pytest.fixture
+def session(tmp_path):
+    async def send(envelope):
+        return None
+
+    return ChatSession(tab_id="2", workspace_dir=str(tmp_path), send=send)
+
+
+def _say(session, role, text, kind=None):
+    dialogue_log.append(session.workspace_dir, "2", role, text, *([kind] if kind else []))
+
+
+def _judge(monkeypatch, asked):
+    seen = []
+
+    async def check(messages, call):
+        seen.append((messages, call))
+        return asked
+
+    monkeypatch.setattr(voice_api, "check_asked_about_send", check)
+    return seen
+
+
+def test_an_unanswered_question_about_the_send_holds_it_under_any_identity(session, monkeypatch):
+    seen = _judge(monkeypatch, True)
+    _say(session, dialogue_log.USER, "that is not a rule")
+    _say(session, dialogue_log.ASSISTANT, "Shall I send a second letter from my own address?", dialogue_log.SHOWN)
+    reason = run(session._check_action_before_send("email_send", ARGS))
+    assert reason and "not answered" in reason
+    assert seen[0][0] == ["Shall I send a second letter from my own address?"] and "to: a@example.org" in seen[0][1]
+
+
+def test_after_the_users_reply_nothing_is_held_and_no_model_is_asked(session, monkeypatch):
+    seen = _judge(monkeypatch, True)
+    _say(session, dialogue_log.ASSISTANT, "Shall I send it?", dialogue_log.SHOWN)
+    _say(session, dialogue_log.USER, "yes")
+    assert run(session._unanswered_question_reason("email_send", ARGS)) is None and not seen
+
+
+def test_a_question_about_something_else_holds_nothing(session, monkeypatch):
+    _judge(monkeypatch, False)
+    _say(session, dialogue_log.ASSISTANT, "Which city next?", dialogue_log.SHOWN)
+    assert run(session._unanswered_question_reason("email_send", ARGS)) is None
+
+
+def test_a_withheld_question_was_never_asked(session):
+    _say(session, dialogue_log.ASSISTANT, "Shall I send it?", dialogue_log.WITHHELD)
+    assert gate.unanswered_questions(dialogue_log.read_entries(session.workspace_dir, "2")) == []
+
+
+@pytest.mark.parametrize("decision,words,approved", [
+    ("yes", "send it", True), ("changes", "add a copy to me", False), ("no", "", False), ("unclear", "", False),
+])
+def test_only_a_clear_yes_approves_the_shown_draft(monkeypatch, decision, words, approved):
+    async def fake(name, module, agent_input):
+        return {"status": "ok", "output": {"decision": decision, "words": words, "changes": ""}}
+
+    monkeypatch.setattr(voice_api, "_run_local_microagent", fake)
+    assert run(voice_api.check_shown_approval("draft", ["send it"], "tool: email_send")) is approved
+
+
+def test_no_verdict_neither_approves_nor_releases(monkeypatch):
+    async def broken(name, module, agent_input):
+        return None
+
+    monkeypatch.setattr(voice_api, "_run_local_microagent", broken)
+    assert run(voice_api.check_shown_approval("draft", ["send it"], "c")) is False
+    assert run(voice_api.check_asked_about_send(["Shall I?"], "c")) is True
+
+
+def test_a_yes_needs_the_users_own_words():
+    given = {"answers": ["no, from your name"]}
+    assert sa.verify_shown(given, {"decision": "yes", "words": "send it", "changes": ""})
+    assert sa.verify_shown(given, {"decision": "changes", "words": "", "changes": "sender"}) is None
+
+
+def test_a_request_for_approval_is_never_cut_as_already_answered(session, monkeypatch):
+    assert qaa.unconfirmed_reason({"kind": "approval", "question": "Shall I?", "user_answer": "x"}, "Shall I?", "x")
+    asked = []
+
+    async def check(text, dialogue):
+        asked.append(text)
+        return {"already_answered": True, "answer": "a", "question": text}
+
+    monkeypatch.setattr(voice_api, "check_question_already_answered", check)
+    session.pending_unapproved_action = "resending is not approved"
+    assert run(session._check_question_already_answered("Shall I send it again?")) is None and not asked
+
+
+def test_a_yes_with_a_change_asked_for_is_no_approval(monkeypatch):
+    async def fake(name, module, agent_input):
+        return {"status": "ok", "output": {"decision": "yes", "words": "yes", "changes": "add me in copy"}}
+
+    monkeypatch.setattr(voice_api, "_run_local_microagent", fake)
+    assert run(voice_api.check_shown_approval("draft", ["yes, add me in copy"], "c")) is False
+
+
+def test_a_draft_waiting_for_its_answer_is_held_without_a_model(session, monkeypatch):
+    seen = _judge(monkeypatch, False)
+    _say(session, dialogue_log.ASSISTANT, "> Hello" + chr(10) + chr(10) + "Send it like this?", dialogue_log.SHOWN)
+    assert run(session._unanswered_question_reason("email_send", ARGS)) and not seen

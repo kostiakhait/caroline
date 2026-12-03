@@ -612,7 +612,7 @@ async def login_start(account: str) -> str:
         return f'Already connected (account="{account}").'
     _login_requested[account] = True
     _lost_notified[account] = False
-    await browser.open_window(browser_label(account), MESSENGER_URL, headless=False)
+    await browser.open_window(browser_label(account), MESSENGER_URL, headless=False, on_screen=True)
     return (
         f'A Messenger window is open for the "{account}" account -- log in there yourself (including any 2FA code or '
         "checkpoint Facebook asks for, and the PIN if Messenger asks for one to restore chats). No need to tell me "
@@ -694,7 +694,7 @@ async def _collect_new(account: str, page: Any, baseline: dict[str, str], inject
 async def _watch(workspace_dir: str, account: str, inject: Callable[[str], None], touch: Callable[[], None]) -> None:
     label = browser_label(account)
     status = _status[account]
-    await browser.open_window(label, MESSENGER_URL, headless=not _login_requested[account])
+    await browser.open_window(label, MESSENGER_URL, headless=not _login_requested[account], on_screen=True)
     loading_since = time.monotonic()
     baseline: dict[str, str] | None = None
     while True:

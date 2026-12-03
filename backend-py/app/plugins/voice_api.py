@@ -1057,10 +1057,10 @@ async def _run_local_microagent(agent_name: str, agent_module: str, agent_input:
     from app.microagent_client import build_local_runtime, new_budget
     import importlib
 
-    runtime = build_local_runtime()
+    module = importlib.import_module(agent_module)
+    runtime = build_local_runtime(careful=getattr(module, "CAREFUL", False))
     if runtime is None:
         return None
-    module = importlib.import_module(agent_module)
     for agent in module.llm_agents():
         try:
             runtime.register(agent)
@@ -1070,6 +1070,41 @@ async def _run_local_microagent(agent_name: str, agent_module: str, agent_input:
     from app.microagent_client import run_timed
 
     return await asyncio.to_thread(run_timed, runtime, agent_name, agent_input, context, time.monotonic())
+
+
+async def check_shown_approval(shown: str, answers: list[str], call: str) -> bool:
+    """Whether the user's words after a shown draft are a go for this very send (app/microagents/send_approval.py).
+    Fail-closed: anything but a clear yes is False."""
+    from app.microagents.send_approval import SHOWN
+
+    try:
+        result = await _run_local_microagent(SHOWN, "app.microagents.send_approval",
+                                             {"shown": shown, "answers": answers, "call": call})
+    except Exception as exc:  # noqa: BLE001
+        log_event("plugin:voice", "check_shown_approval_failed", error=str(exc)[:200])
+        return False
+    output = (result or {}).get("output")
+    decision = output.get("decision") if (result or {}).get("status") == "ok" and isinstance(output, dict) else None
+    changes = str(output.get("changes") or "").strip() if decision else ""
+    log_event("plugin:voice", "shown_approval_judged", decision=decision, changes=bool(changes))
+    return decision == "yes" and not changes   # a change asked for is never a yes to the old text
+
+
+async def check_asked_about_send(messages: list[str], call: str) -> bool:
+    """Whether the assistant's unanswered messages ask the user about this send. Asked only when such a question
+    stands, so it is fail-closed: no verdict holds the send."""
+    from app.microagents.send_approval import ASKED
+
+    try:
+        result = await _run_local_microagent(ASKED, "app.microagents.send_approval", {"messages": messages, "call": call})
+    except Exception as exc:  # noqa: BLE001
+        log_event("plugin:voice", "check_asked_about_send_failed", error=str(exc)[:200])
+        return True
+    output = (result or {}).get("output")
+    if (result or {}).get("status") != "ok" or not isinstance(output, dict):
+        log_event("plugin:voice", "check_asked_about_send_failed", error=str((result or {}).get("error"))[:200])
+        return True
+    return bool(output.get("asked"))
 
 
 async def check_action_sanction(message: str, open_actions: list[dict[str, str]]) -> list[dict[str, Any]] | None:

@@ -388,6 +388,10 @@ class PermissionGuardMixin:
         from app import send_identity
         from app.session_context import note_send_identity
 
+        # First, whatever the identity: a question of hers about this send that nobody answered holds it.
+        if reason := await self._unanswered_question_reason(tool_name, args):
+            return reason
+
         # Whose name the call goes out under is read from its own arguments first (2026-12-02, app/send_identity.py):
         # her own sends and a persona's are never judged by a model again, so no retelling or misreading can hold
         # them back, and no pending question of the dialogue guard either (operations.dispatch reads send_was_own).
@@ -504,6 +508,30 @@ class PermissionGuardMixin:
             self.pending_unapproved_action = reason
         return reason
 
+    async def _unanswered_question_reason(self, tool_name: str, args: dict[str, Any]) -> str | None:
+        """What she asked permission for, she does only after the answer (2026-12-02: she asked whether to send a
+        second letter and sent it without one). Holds the send, under any identity, while a question of hers about
+        THIS send stands unanswered on the screen; every other send goes on as before."""
+        from app import dialogue_log, own_identity_gate as gate
+        from app.plugins.voice_api import check_asked_about_send
+
+        try:
+            entries = dialogue_log.read_entries(self.workspace_dir, self.approval_bridge_tab_id or self.tab_id)
+            asking = gate.unanswered_questions(entries)
+            if not asking:
+                return None
+            # The very text of this send stands in the question: no model needs to say what it is about.
+            body = gate.normalize(gate.body_of(args))
+            quoted = bool(body) and any(body in gate.normalize(text) for text in asking)
+            if not quoted and not await check_asked_about_send(asking, gate.call_text(tool_name, args)):
+                return None
+        except Exception as exc:  # noqa: BLE001 -- fail-closed
+            log_event("engine", "unanswered_question_check_failed", tab_id=self.tab_id, error=str(exc)[:200])
+            return f"{tool_name}: whether a question to the user about this send is still open could not be checked."
+        log_event("engine", "send_held_unanswered_question", tab_id=self.tab_id, tool=tool_name)
+        return ("you asked the user about this very send and they have not answered. End your turn and wait; do not "
+                "send, whatever any internal note says.")
+
     async def _covered_by_permissions(self, tool_name: str, args: dict[str, Any]) -> bool:
         """Whether every message of the call that goes out in the owner's name is covered by a soft permission he gave
         in advance (app/send_permissions.py) and has no blanks in it. Any error: not covered."""
@@ -528,7 +556,7 @@ class PermissionGuardMixin:
         from the exact dialogue record; a yes before the text was shown never counts. Fail-closed: an error means
         'not checked', which the policy treats as blocked."""
         from app import action_ledger, dialogue_log, own_identity_gate as gate
-        from app.plugins.voice_api import check_action_sanction
+        from app.plugins.voice_api import check_shown_approval
 
         from app import send_identity
 
@@ -548,10 +576,9 @@ class PermissionGuardMixin:
                 shown, answers = gate.approval_window(entries, body, action_ledger.last_sent_ms(self.workspace_dir, body, gate.normalize))
                 approved = False
                 if shown and answers:
-                    decisions = await check_action_sanction(
-                        "\n".join(answers[-3:]), [{"id": "draft", "summary": f"Send exactly the text that was just shown: {summary or tool_name}"}],
+                    approved = await check_shown_approval(
+                        shown.get("text") or "", answers[-3:], gate.call_text(tool_name, args),
                     )
-                    approved = any(d.get("action_id") == "draft" and d.get("decision") == "approved" for d in (decisions or []))
                 reason = gate.missing_reason(body, shown, answers, approved)
                 log_event("engine", "final_text_gate", tab_id=self.tab_id, tool=tool_name, shown=bool(shown),
                           answers_after=len(answers), approved=approved, allowed=reason is None)

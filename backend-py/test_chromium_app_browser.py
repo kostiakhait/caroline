@@ -102,3 +102,21 @@ def test_download_and_forget(site, tmp_path):
         assert not any(p["label"] == "svc" for p in b.list_profiles())
         assert (await b.forget_profile("../x"))["deleted"] is False
     _run(go())
+
+
+def test_her_window_stands_off_screen_until_the_person_needs_it(site):
+    async def go():
+        opened = await b.open_window("svc", site, headless=False)
+        assert opened["onScreen"] is False
+        page = b._windows["svc"].page
+        assert await page.evaluate("screenX") <= -20000
+        assert await page.evaluate("document.visibilityState") == "visible"   # drawn, though unseen
+        assert len((await b.screenshot("svc", None, None, None, None, None))["imageBase64"]) > 1000
+        await b.click_coords("svc", 5, 5, None)
+        assert (await b.is_visible_on_top("svc"))["visible"] is False
+        assert (await b.open_window("svc", None, on_screen=True))["onScreen"] is True
+        assert 0 <= await b._windows["svc"].page.evaluate("screenX") < 2000
+        assert (await b.open_window("svc", None))["onScreen"] is True            # left where it is
+        assert (await b.open_window("svc", None, on_screen=False))["onScreen"] is False
+        assert await b._windows["svc"].page.evaluate("screenX") <= -20000
+    _run(go())

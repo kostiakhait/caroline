@@ -246,6 +246,9 @@ internal static class Program
         // A newer Codex PrepareDependenciesAsync extracted beside the one her backend was running: put in place now, offline.
         await WithStepAsync(ErrorCodes.CodexInstall, "Installing OpenAI support", () => CodexInstaller.FinishPreparedAsync(s => window.SetStatus(s), ct));
 
+        // A newer Java PrepareDependenciesAsync extracted beside the installed one: put in place now, offline.
+        await WithStepAsync(ErrorCodes.JavaRuntimeInstall, "Setting up Java runtime", () => JavaRuntimeInstaller.FinishPreparedAsync(s => window.SetStatus(s), ct));
+
         if (newDirName is not null)
         {
             await WithStepAsync(ErrorCodes.Extraction, "Installing Caroline", () => Task.Run(() => ActivateAppDir(newDirName, info.Sha256Hex, zipPath!), ct));

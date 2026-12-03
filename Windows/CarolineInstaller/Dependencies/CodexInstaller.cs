@@ -134,7 +134,7 @@ internal static class CodexInstaller
 
     /// <summary>Stops every process whose executable lies under `dir` (codex-app-server and the helpers it spawns). Normally
     /// Autostart.StopRunningClientAsync already did; this covers an update where Caroline herself was not replaced.</summary>
-    private static void StopProcessesRunningFrom(string dir)
+    internal static void StopProcessesRunningFrom(string dir)
     {
         var root = Path.GetFullPath(dir).TrimEnd(Path.DirectorySeparatorChar) + Path.DirectorySeparatorChar;
         foreach (var proc in System.Diagnostics.Process.GetProcesses())

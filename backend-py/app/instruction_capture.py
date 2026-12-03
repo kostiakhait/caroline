@@ -41,11 +41,46 @@ async def _detect(message: str, context: str, stored: list[dict[str, str]]) -> l
     return output["rules"]
 
 
+async def _lasting(message: str, context: str, rule: str) -> bool:
+    """The second opinion before a rule is written. No verdict: not written (a rule wrongly kept harms for months)."""
+    from app.microagents.instruction_lasting import LASTING
+    from app.plugins.voice_api import _run_local_microagent
+
+    try:
+        result = await _run_local_microagent(
+            LASTING, "app.microagents.instruction_lasting",
+            {"message": message, "context": context[-MAX_CONTEXT_CHARS:], "rule": rule},
+        )
+    except Exception as exc:  # noqa: BLE001
+        log_event("engine", "instruction_lasting_failed", error=f"{type(exc).__name__}: {exc}"[:300])
+        return False
+    output = (result or {}).get("output")
+    if (result or {}).get("status") != "ok" or not isinstance(output, dict):
+        log_event("engine", "instruction_lasting_failed", error=str((result or {}).get("error"))[:300])
+        return False
+    return output.get("verdict") == "lasting"
+
+
+async def _confirmed(message: str, context: str, rules: list[dict[str, Any]], stored: list[dict[str, str]]) -> list[dict[str, Any]]:
+    """The rules less the new ones the second opinion rejects. A withdrawal and a repeat of a stored rule pass."""
+    known = {s["id"] for s in stored}
+    out = []
+    for rule in rules:
+        new = rule.get("applies", "future") == "future" and rule.get("same_as") not in known
+        if not new or await _lasting(message, context, str(rule["text"])):
+            out.append(rule)
+        else:
+            log_event("engine", "instruction_one_task_not_stored")
+    return out
+
+
 def store(workspace_dir: str, rules: list[dict[str, Any]]) -> tuple[list[instruction_memory.Instruction], list[instruction_memory.Instruction]]:
     """(rules kept or raised, rules pushed out by them)."""
     kept: dict[str, instruction_memory.Instruction] = {}
     pushed_out: dict[str, instruction_memory.Instruction] = {}
     for rule in rules:
+        if rule.get("applies", "future") != "future":
+            continue
         priority = PRIORITY_OF_STRENGTH.get(str(rule.get("strength")), 3)
         item, evicted, _repeated = instruction_memory.add_instruction(
             workspace_dir, str(rule["text"]), priority, same_as=str(rule.get("same_as") or "") or None,
@@ -116,23 +151,39 @@ def _last_reply(workspace_dir: str, tab_id: str) -> str:
     return ""
 
 
-async def capture(workspace_dir: str, tab_id: str, message: str) -> tuple[list[instruction_memory.Instruction], list[instruction_memory.Instruction]]:
-    """Looks at one real user message and stores what it finds. Never raises."""
+def withdraw(workspace_dir: str, rules: list[dict[str, Any]]) -> list[instruction_memory.Instruction]:
+    """Forgets the stored rules the user took back; returns them."""
+    ids = {str(r.get("same_as")) for r in rules if r.get("applies") == "withdrawn"}
+    gone = [i for i in instruction_memory.load_instructions(workspace_dir) if i.id in ids]
+    for item in gone:
+        instruction_memory.forget_instruction(workspace_dir, item.id)
+    return gone
+
+
+async def capture(workspace_dir: str, tab_id: str, message: str) -> tuple[
+        list[instruction_memory.Instruction], list[instruction_memory.Instruction], list[instruction_memory.Instruction]]:
+    """Looks at one real user message and stores what it finds: (rules kept, rules pushed out, rules taken back).
+    Never raises."""
     message = (message or "").strip()
     if not message:
-        return [], []
+        return [], [], []
     try:
         async with _lock:
             context = await asyncio.to_thread(_last_reply, workspace_dir, tab_id)
-            rules = await _detect(message, context, _stored(workspace_dir))
+            stored = _stored(workspace_dir)
+            rules = await _detect(message, context, stored)
+            rules = await _confirmed(message, context, rules, stored) if rules else rules
             if not rules:
-                return [], []
+                return [], [], []
+            gone = withdraw(workspace_dir, rules)
             kept, pushed_out = store(workspace_dir, rules)
-        log_event("engine", "instruction_captured", tab_id=tab_id, kept=[i.id for i in kept], pushed_out=len(pushed_out))
-        return kept, pushed_out
+        if kept or pushed_out or gone:
+            log_event("engine", "instruction_captured", tab_id=tab_id, kept=[i.id for i in kept],
+                      pushed_out=len(pushed_out), withdrawn=[i.id for i in gone])
+        return kept, pushed_out, gone
     except Exception as exc:  # noqa: BLE001
         log_event("engine", "instruction_capture_failed", tab_id=tab_id, error=f"{type(exc).__name__}: {exc}"[:300])
-        return [], []
+        return [], [], []
 
 
 def past_user_messages(workspace_dir: str) -> list[str]:
@@ -175,9 +226,11 @@ async def migrate(workspace_dir: str) -> list[instruction_memory.Instruction] | 
     messages = await asyncio.to_thread(past_user_messages, workspace_dir)
     for batch in _batches(messages):
         async with _lock:
-            rules = await _detect(batch, "", _stored(workspace_dir))
+            stored = _stored(workspace_dir)
+            rules = await _detect(batch, "", stored)
             if rules is None:
                 return None
+            rules = await _confirmed(batch, "", rules, stored)
             kept, _pushed_out = store(workspace_dir, rules)
         found.update(dict.fromkeys(i.id for i in kept))
     (Path(workspace_dir) / MIGRATION_MARKER).write_text("done\n", encoding="utf-8")

@@ -77,6 +77,28 @@ def body_of(args: dict[str, Any] | None) -> str:
     return ""
 
 
+def call_text(tool_name: str, args: dict[str, Any] | None) -> str:
+    """A send call as the approval judges read it: the tool and every argument, long values cut."""
+    lines = [f"tool: {tool_name}"]
+    for key, value in (args or {}).items():
+        lines.append(f"{key}: {str(value)[:1500]}")
+    return "\n".join(lines)
+
+
+def unanswered_questions(entries: list[dict[str, Any]]) -> list[str]:
+    """The assistant's messages on the screen since the user last typed that ask something (the last three)."""
+    asking: list[str] = []
+    for entry in reversed(entries):
+        if entry.get("role") == dialogue_log.USER and not dialogue_log.is_incoming(entry):
+            break
+        if entry.get("role") != dialogue_log.ASSISTANT or entry.get("kind") not in (dialogue_log.SHOWN, dialogue_log.REPORT):
+            continue
+        text = entry.get("text") or ""
+        if "?" in text or "\uff1f" in text or _has_quote(text):
+            asking.append(text)
+    return asking[:3][::-1]
+
+
 def shown_entry(entries: list[dict[str, Any]], body: str) -> Optional[dict[str, Any]]:
     """The latest assistant entry that reached the window and contains the whole body (after normalization)."""
     wanted = normalize(body)

@@ -13,6 +13,7 @@ from typing import Any, List, Optional
 from app.microagent_client import Microagent as M
 
 DETECT = "turn.instruction.detect"
+APPLIES = ("future", "this_task", "withdrawn")
 
 _STRING = {"type": "string"}
 
@@ -26,7 +27,8 @@ _RULE = _object({
     "same_as": _STRING,
     "strength": {"type": "string", "enum": ["normal", "stressed", "broken"]},
     "notify": {"type": ["object", "null"]},
-}, required=["text", "same_as", "strength", "notify"])
+    "applies": {"type": "string", "enum": list(APPLIES)},
+}, required=["text", "same_as", "strength", "notify", "applies"])
 
 _PROMPT = (
     "A user wrote to their assistant. Find every LASTING RULE in the user's messages: something about how the "
@@ -35,7 +37,16 @@ _PROMPT = (
     "In any language.\n\n"
     "NOT rules: a request for the current task (\"send it to him\", \"don't send this one yet\"); a question; a fact "
     "about the world; anger without any rule in it; text the user quotes or pasted from somebody else.\n\n"
+    "An instruction about the thing being done NOW is not a rule, however firmly or imperatively it is put: a "
+    "correction of the draft, letter, file or action in hand (who it goes from, who gets a copy, what to put in or "
+    "leave out), an answer to the assistant's question, an order about these recipients or this piece of work. It is "
+    "a rule only when the words themselves, or their plain meaning, reach beyond this task to later, different ones. "
+    "When in doubt it is not a rule: a rule wrongly stored does harm for months.\n\n"
+    "Withdrawals: when the user says that a STORED rule is not permanent, was meant for one case only, or cancels "
+    "it, list it with applies \"withdrawn\" and its id in same_as.\n\n"
     "For each rule give:\n"
+    "- applies: \"future\" (holds from now on), \"this_task\" (only the task in hand: it will not be stored) or "
+    "\"withdrawn\";\n"
     "- text: the rule in the user's own words and language, short, complete enough to be understood alone months "
     "later (name what \"it\" or \"that\" refers to, using the context);\n"
     "- same_as: the id of the stored rule that already says this (judge by meaning), else \"\";\n"
@@ -50,7 +61,7 @@ _PROMPT = (
     "One rule stated several times is ONE entry. No rule: an empty list.\n\n"
     "STORED RULES:\n{stored}\n\nWHAT THE ASSISTANT SAID BEFORE (context only):\n<<<\n{context}\n>>>\n\n"
     "THE USER'S MESSAGES:\n<<<\n{message}\n>>>\n\n"
-    'Reply with JSON: {{"rules": [{{"text": "...", "same_as": "", "strength": "normal", "notify": null}}]}}'
+    'Reply with JSON: {{"rules": [{{"text": "...", "same_as": "", "strength": "normal", "notify": null, "applies": "future"}}]}}'
 )
 
 
@@ -69,6 +80,10 @@ def verify_detect(input: Any, output: Any) -> Optional[str]:
             return "every rule needs a text"
         if rule.get("same_as") and rule["same_as"] not in known:
             return '"same_as" must be a stored id or ""'
+        if rule.get("applies") not in APPLIES:
+            return 'every rule needs "applies": future, this_task or withdrawn'
+        if rule["applies"] == "withdrawn" and not rule.get("same_as"):
+            return 'a withdrawn rule needs its stored id in "same_as"'
         if "notify" not in rule:
             return 'every rule needs "notify" (null when it is not about being told of incoming messages)'
         notify = rule["notify"]
