@@ -71,7 +71,11 @@ cp "$("${RUN[@]}" "$PY/bin/python3" -c 'import imageio_ffmpeg; print(imageio_ffm
 chmod +x "$ROOT/runtime/ffmpeg/ffmpeg"
 
 echo "== chromium"
-PLAYWRIGHT_BROWSERS_PATH="$ROOT/browsers" "${RUN[@]}" "$PY/bin/python3" -m playwright install chromium
+# Playwright picks the browser by the machine's processor, not by the process: on Apple Silicon even an x86_64 build
+# would get the arm64 browser. Say which one the app being built needs; a browser of the other one is removed.
+HOST=mac15-arm64; [ "$ARCH" = x86_64 ] && HOST=mac15
+if [ -n "$(find "$ROOT/browsers" -maxdepth 2 -name "*-mac-$([ "$ARCH" = x86_64 ] && echo arm64 || echo x64)" 2>/dev/null)" ]; then rm -rf "$ROOT/browsers"; fi
+PLAYWRIGHT_HOST_PLATFORM_OVERRIDE=$HOST PLAYWRIGHT_BROWSERS_PATH="$ROOT/browsers" "${RUN[@]}" "$PY/bin/python3" -m playwright install chromium
 
 echo "== codex $CODEX_VERSION"
 CODEX="$ROOT/runtime/codex"

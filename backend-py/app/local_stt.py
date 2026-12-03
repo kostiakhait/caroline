@@ -159,6 +159,23 @@ def _safe_suffix(fmt: str | None) -> str:
     return f".{cleaned}" if _SAFE_FMT_RE.match(cleaned) else ".bin"
 
 
+def _decode_audio(path: str):
+    """The file as 16 kHz mono float32. Not faster-whisper's own decode_audio: it passes av.open a keyword that
+    newer PyAV no longer takes, and recognition then fails on every file."""
+    import av  # noqa: PLC0415
+    import numpy as np  # noqa: PLC0415
+
+    resampler = av.AudioResampler(format="s16", layout="mono", rate=16000)
+    chunks = []
+    with av.open(path, mode="r") as container:
+        for frame in container.decode(audio=0):
+            chunks.extend(f.to_ndarray().reshape(-1) for f in resampler.resample(frame))
+    chunks.extend(f.to_ndarray().reshape(-1) for f in resampler.resample(None))
+    if not chunks:
+        raise ValueError("no audio in the file")
+    return np.concatenate(chunks).astype(np.float32) / 32768.0
+
+
 def _transcribe_sync(audio_bytes: bytes, fmt: str) -> str:
     pipeline = _get_pipeline()
     suffix = _safe_suffix(fmt)
@@ -170,7 +187,7 @@ def _transcribe_sync(audio_bytes: bytes, fmt: str) -> str:
         # (unlike transcribe's pinned-language batch-processing use case,
         # a single short ad-hoc voice message has no reason to assume one
         # fixed language up front).
-        segments_iter, _info = pipeline.transcribe(tmp_path, vad_filter=True, batch_size=8)
+        segments_iter, _info = pipeline.transcribe(_decode_audio(tmp_path), vad_filter=True, batch_size=8)
         return " ".join(s.text.strip() for s in segments_iter).strip()
     finally:
         try:
