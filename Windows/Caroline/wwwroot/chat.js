@@ -3203,12 +3203,13 @@
     }
     // Stop means the voice too (2026-10-11): what is being said and what is queued behind
     // it belong to the turn being stopped, and the talking-head window goes with them.
-    stopActiveSpeech();
-    clearSpeechQueue();
-    dismissVisualWindow();
+    // The turn is stopped FIRST and the voice cleanups cannot get in its way (2026-12-03, the
+    // owner: the Stop button must work always): a throw in any of them used to skip the
+    // "interrupt" and the turn ran on, spending the person's money.
     // With no turn running the click was for the voice alone; "interrupt" then has
     // nothing to stop, and stopCurrentTurn would still rearrange the turn queue.
-    if (carolineStatus === "working" || carolineStatus === "recovering") stopCurrentTurn();
+    try { if (carolineStatus === "working" || carolineStatus === "recovering") stopCurrentTurn(); } catch (e) { console.error("stop: " + e); }
+    for (const quiet of [stopActiveSpeech, clearSpeechQueue, dismissVisualWindow]) { try { quiet(); } catch (e) { console.error("stop: " + e); } }
   });
   inputEl.addEventListener("input", autoGrow);
   inputEl.addEventListener("keydown", (e) => {
