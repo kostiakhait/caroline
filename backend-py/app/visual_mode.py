@@ -7,8 +7,11 @@ and which model file to point it at.
 
 from __future__ import annotations
 
+import asyncio
 import json
 import os
+import shutil
+import urllib.request
 from datetime import datetime
 from pathlib import Path
 from typing import Literal
@@ -200,16 +203,55 @@ def missing_builtin_models(workspace_dir: str) -> list[str]:
     return [name for name in _builtin_names_for_profile(workspace_dir) if not (base / f"{name}.xcfa").exists()]
 
 
-def background_download_order(workspace_dir: str) -> list[str]:
-    """All four built-in models, the current persona's own two first (they are the ones Visual Mode needs soonest)."""
-    first = _builtin_names_for_profile(workspace_dir)
-    return first + sorted(BUILTIN_MODEL_NAMES - set(first))
+# A model is fetched only when the disk has this many times what is still to be downloaded (2026-12-02), on every platform.
+DISK_ROOM_FACTOR = 2
 
 
-def missing_background_models(workspace_dir: str) -> list[str]:
-    """The built-in models that are not on disk yet, in the order they are fetched in."""
+def _remote_size(url: str) -> int:
+    request = urllib.request.Request(url, method="HEAD", headers={"User-Agent": "Caroline"})
+    with urllib.request.urlopen(request, timeout=30) as response:
+        return int(response.headers["Content-Length"])
+
+
+def _free_bytes() -> int:
+    folder = Path(models_dir()).absolute()
+    while not folder.exists() and folder != folder.parent:
+        folder = folder.parent   # the folder is made by the first download
+    return shutil.disk_usage(folder).free
+
+
+def _space_problem(files: list[tuple[str, str]]) -> str | None:
     base = Path(models_dir())
-    return [name for name in background_download_order(workspace_dir) if not (base / f"{name}.xcfa").exists()]
+    try:
+        left = 0
+        for name, url in files:
+            partial = base / f"{name}.xcfa.downloading"
+            left += max(0, _remote_size(url) - (partial.stat().st_size if partial.exists() else 0))
+        free = _free_bytes()
+    except Exception as exc:
+        log_event("engine", "visual_model_space_check_failed", error=str(exc))
+        return "The Visual Mode model was not downloaded: its size could not be checked."
+    if free >= left * DISK_ROOM_FACTOR:
+        return None
+    gb = 1_000_000_000
+    return (f"Visual Mode models were not downloaded: {left * DISK_ROOM_FACTOR / gb:.0f} GB of free disk space is needed "
+            f"(twice the download), {free / gb:.0f} GB is free.")
+
+
+async def space_problem(files: list[tuple[str, str]]) -> str | None:
+    """Why the files (name, url) must not be downloaded now, or None when there is room."""
+    problem = await asyncio.to_thread(_space_problem, files)
+    if problem:
+        log_event("engine", "visual_model_download_refused", models=[name for name, _ in files], reason=problem)
+    return problem
+
+
+async def builtin_space_problem(names: list[str]) -> str | None:
+    return await space_problem([(name, f"{BUILTIN_MODELS_BASE_URL}/{name}.xcfa") for name in names])
+
+
+def download_refused_message(problem: str) -> dict:
+    return {"type": "visual_model_download_refused", "message": problem}
 
 
 def builtin_download_message(name: str) -> dict:
@@ -224,12 +266,12 @@ def builtin_download_message(name: str) -> dict:
 
 
 class BackgroundDownloads:
-    """The built-in models come to the machine on their own, one after the other, whether or not Visual Mode is turned on
-    (they used to come only when the Settings toggle was turned on, so a user who tried it later waited for tens of GB, and
-    a machine that never did had no model at all). Started at every start of the backend (once per process, at the moment
-    the first window connects) for whatever is not on disk yet; each finished file starts the next. A failed file stops the chain (no network, no disk space): the next
-    start of Caroline tries again from where the partial file ended. Files the Settings toggle already started are not
-    started twice."""
+    """The two models of the character selected now (A and B) come to the machine on their own, one after the other,
+    whether or not Visual Mode is turned on; the other character's are not fetched until it is selected. Started at every
+    start of the backend (once per process, at the moment the first window connects) and when the character changes; each
+    finished file starts the next. A failed file stops the chain (no network, no disk space): the next start of Caroline
+    tries again from where the partial file ended. Files the Settings toggle already started are not started twice.
+    The caller checks the disk room (builtin_space_problem) before sending each download."""
 
     def __init__(self) -> None:
         self.queue: list[str] = []
@@ -238,9 +280,19 @@ class BackgroundDownloads:
 
     def begin(self, workspace_dir: str, already_started: set[str]) -> str | None:
         self.skip = set(already_started)
-        self.queue = [n for n in missing_background_models(workspace_dir) if n not in self.skip]
+        self.queue = [n for n in missing_builtin_models(workspace_dir) if n not in self.skip]
         self.current = None
         return self._next()
+
+    def retarget(self, workspace_dir: str) -> str | None:
+        """The character changed. The name to start now, or None (nothing missing, or a download is under way: the new
+        character's files follow it)."""
+        self.queue = [n for n in missing_builtin_models(workspace_dir) if n not in self.skip and n != self.current]
+        return None if self.current else self._next()
+
+    def stop(self) -> None:
+        self.queue.clear()
+        self.current = None
 
     def _next(self) -> str | None:
         self.current = self.queue.pop(0) if self.queue else None
@@ -251,8 +303,7 @@ class BackgroundDownloads:
         if name != self.current:
             return None   # not ours: a purchased model, or one the toggle started
         if not ok:
-            self.queue.clear()
-            self.current = None
+            self.stop()
             return None
         return self._next()
 

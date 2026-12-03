@@ -38,8 +38,8 @@ from app.workspace_dir import WORKSPACE_DIR
 if sys.platform == "win32":
     from app.plugins import _win32 as win32
 else:
-    from app.plugins import _x11_input as x11
-    from app.plugins import _x11_window as x11win
+    from app.plugins._desktop import input_ as x11
+    from app.plugins._desktop import window as x11win
 
 PROFILES_DIR = Path(WORKSPACE_DIR) / "app_browser_profiles"
 
@@ -119,7 +119,7 @@ async def _launch(label: str, url: str | None, headless: bool, on_screen: bool =
     # --disable-gpu: confirmed live (WSL2 + WSLg, 2026-10-04) that page.screenshot() fails against
     # that GPU compositing path; software rendering fixed it. Kept for every Linux desktop so as
     # not to depend on a stranger's GPU driver. Windows keeps the GPU.
-    if sys.platform != "win32":
+    if sys.platform.startswith("linux"):
         args.append("--disable-gpu")
     chromium = bundled_chromium_path()
     if chromium is not None:
@@ -364,7 +364,13 @@ async def _matching_os_window(window: _Window) -> dict[str, Any] | None:
         origin = _win_client_origin(found[0]["hwnd"])
         return {"x": origin[0], "y": origin[1], "hwnd": found[0]["hwnd"]} if origin else None
     found = await asyncio.to_thread(x11win.list_windows, title, None, None, False)
-    return found[0] if found else None
+    if not found:
+        return None
+    if sys.platform == "darwin":
+        # A macOS window keeps its title bar even without browser chrome: the page begins below it.
+        inner = await window.page.evaluate("innerHeight")
+        return {**found[0], "y": found[0]["y"] + max(0, found[0]["height"] - int(inner))}
+    return found[0]
 
 
 async def is_visible_on_top(label: str) -> dict[str, Any]:

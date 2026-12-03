@@ -17,11 +17,12 @@ from app.plugins.loader import Plugin, PluginTool
 
 import asyncio
 
+from app.context_cap import truncate
+
 if sys.platform == "win32":
-    from app.context_cap import truncate
     from app.plugins import _win32 as win
 else:
-    from app.plugins import _x11_window as x11win
+    from app.plugins._desktop import window as x11win
 
 
 def _win_json(value: Any) -> str:
@@ -40,7 +41,7 @@ async def window_list(args: dict[str, Any], _rp: Any) -> dict[str, Any]:
             args.get("titleFilter"), args.get("classNameFilter"), args.get("pid"),
             bool(args.get("includeInvisible")),
         )
-        return {"text": json.dumps(records)}
+        return {"text": _win_json(records)}
     records = await asyncio.to_thread(
         win.list_windows, args.get("titleFilter"), args.get("classNameFilter"), args.get("pid"),
         bool(args.get("includeInvisible")),
@@ -55,7 +56,7 @@ async def window_children(args: dict[str, Any], _rp: Any) -> dict[str, Any]:
             args["hwnd"], args.get("titleFilter"), args.get("classNameFilter"), args.get("pid"),
             bool(args.get("includeInvisible")),
         )
-        return {"text": json.dumps(records)}
+        return {"text": _win_json(records)}
     records = await asyncio.to_thread(
         win.window_children, win.parse_hwnd(args["hwnd"]), args.get("titleFilter"), args.get("classNameFilter"),
         args.get("pid"), bool(args.get("includeInvisible")),

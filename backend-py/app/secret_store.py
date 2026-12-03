@@ -35,6 +35,34 @@ if sys.platform == "win32":
 else:
     from cryptography.fernet import Fernet
 
+# macOS (2026-12-02): one Fernet key for this user, kept in the login Keychain; the files hold only ciphertext.
+_KEYCHAIN_SERVICE = "Caroline"
+_KEYCHAIN_ACCOUNT = "secret-store-key"
+_mac_key_cache: bytes | None = None
+
+
+def _mac_key() -> bytes:
+    global _mac_key_cache
+    if _mac_key_cache is not None:
+        return _mac_key_cache
+    import Security
+
+    item = {Security.kSecClass: Security.kSecClassGenericPassword,
+            Security.kSecAttrService: _KEYCHAIN_SERVICE, Security.kSecAttrAccount: _KEYCHAIN_ACCOUNT}
+    status, found = Security.SecItemCopyMatching({**item, Security.kSecReturnData: True}, None)
+    if status == Security.errSecItemNotFound:
+        key = Fernet.generate_key()
+        status, _ = Security.SecItemAdd({**item, Security.kSecValueData: key}, None)
+        if status != 0:
+            raise SecretStoreUnavailable(f"the Keychain refused to store the key (status {status})")
+    elif status != 0:
+        # Locked or access denied: never a reason to make a new key, which would orphan every secret.
+        raise SecretStoreUnavailable(f"the Keychain does not give the key (status {status})")
+    else:
+        key = bytes(found)
+    _mac_key_cache = key
+    return key
+
 
 class SecretStoreUnavailable(Exception):
     """Raised when an encrypted file exists but can't be decrypted --
@@ -68,6 +96,8 @@ def encrypt_to_file(path: str | Path, data: bytes, description: str = "") -> Non
     path.parent.mkdir(parents=True, exist_ok=True)
     if sys.platform == "win32":
         blob = win32crypt.CryptProtectData(data, description, None, None, None, 0)
+    elif sys.platform == "darwin":
+        blob = Fernet(_mac_key()).encrypt(data)
     else:
         blob = Fernet(_linux_key(path)).encrypt(data)
     path.write_bytes(blob)
@@ -89,6 +119,13 @@ def decrypt_from_file(path: str | Path) -> bytes | None:
         except Exception as exc:
             raise SecretStoreUnavailable(f"could not decrypt {path} (wrong Windows account or corrupted file)") from exc
         return data
+    if sys.platform == "darwin":
+        try:
+            return Fernet(_mac_key()).decrypt(blob)
+        except SecretStoreUnavailable:
+            raise
+        except Exception as exc:
+            raise SecretStoreUnavailable(f"could not decrypt {path} (another Keychain key or a corrupted file)") from exc
     key_path = _linux_key_path(path)
     if not key_path.exists():
         raise SecretStoreUnavailable(f"secret key missing for {path} (expected {key_path})")

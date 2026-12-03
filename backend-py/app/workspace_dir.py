@@ -19,6 +19,8 @@ def _default_workspace_dir() -> str:
     ~/.local/share) is the direct Linux analog of "per-user local app data"."""
     if sys.platform == "win32":
         return os.path.expandvars(r"%LOCALAPPDATA%\Caroline\workspace")
+    if sys.platform == "darwin":
+        return os.path.expanduser("~/Library/Application Support/Caroline/workspace")
     xdg_data_home = os.environ.get("XDG_DATA_HOME") or os.path.expanduser("~/.local/share")
     return os.path.join(xdg_data_home, "caroline", "workspace")
 

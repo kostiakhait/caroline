@@ -1841,6 +1841,10 @@
       return;
     }
 
+    if (evt.type === "visual_model_download_refused") {
+      setStatusBarText(evt.message, 15000);
+      return;
+    }
     if (evt.type === "visual_model_download_start") {
       // Pushed right after a purchase (or flushed at startup for one that
       // couldn't start immediately -- see main.py's own pending-downloads

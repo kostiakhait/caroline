@@ -36,13 +36,14 @@ from __future__ import annotations
 
 import shlex
 import subprocess
+import sys
 import time
 from pathlib import Path
 from typing import Any
 
-from app.plugins import _x11_capture as x11cap
-from app.plugins import _x11_input as x11
-from app.plugins import _x11_window as x11win
+from app.plugins._desktop import capture as x11cap
+from app.plugins._desktop import input_ as x11
+from app.plugins._desktop import window as x11win
 
 # name -> pid, populated by launch/wait_window steps that carry "as" --
 # matches Program.cs's own PidBindings dict, module-level/process-lifetime
@@ -228,6 +229,8 @@ def _window_image(hwnd: str, step: dict[str, Any]) -> Any | None:
 
 
 def _capture_region_rgb(x: int, y: int, width: int, height: int) -> bytes:
+    if sys.platform == "darwin":
+        return x11cap.grab_region(x, y, width, height).tobytes()  # in points, like the input events
     import mss
 
     with mss.mss() as sct:
@@ -328,11 +331,25 @@ def _execute_wait_idle(step: dict[str, Any]) -> None:
         time.sleep(0.15)
 
 
+def _bundle_executable(app_path: str) -> str:
+    """The program inside a macOS application bundle, run directly so that its PID is known."""
+    import plistlib
+
+    contents = Path(app_path) / "Contents"
+    try:
+        name = plistlib.loads((contents / "Info.plist").read_bytes())["CFBundleExecutable"]
+    except (OSError, KeyError, ValueError) as exc:
+        raise ChainStepError(f"{app_path} is not a macOS application: {exc}") from exc
+    return str(contents / "MacOS" / name)
+
+
 def _execute_launch(step: dict[str, Any]) -> None:
     path = step.get("path")
     if not path:
         raise ChainStepError("launch requires path")
     args = shlex.split(step["args"]) if step.get("args") else []
+    if sys.platform == "darwin" and path.rstrip("/").endswith(".app"):
+        path = _bundle_executable(path)
     proc = subprocess.Popen([path, *args], cwd=step.get("cwd") or None, start_new_session=True)
     if step.get("as"):
         _pid_bindings[step["as"]] = proc.pid
@@ -382,6 +399,10 @@ def _execute_checkpoint(step: dict[str, Any], out_file: str | None) -> str | Non
         region = {"left": rect["x"], "top": rect["y"], "width": rect["width"], "height": rect["height"]}
     else:
         region = None
+    if sys.platform == "darwin":
+        image = x11cap.grab_region(region["left"], region["top"], region["width"], region["height"]) if region else x11cap.grab_screen()
+        image.save(out_file, format="PNG")
+        return out_file
     with mss.mss() as sct:
         shot = sct.grab(region) if region else sct.grab(sct.monitors[0])
         mss.tools.to_png(bytes(shot.rgb), (shot.width, shot.height), output=out_file)
@@ -456,7 +477,10 @@ def run_chain_linux(steps: list[dict[str, Any]], out_file: str | None) -> dict[s
             result["completedSteps"] = i
             result["failedAt"] = {"index": i, "op": step["op"], "reason": str(exc)}
             try:
-                if out_file is not None:
+                if out_file is not None and sys.platform == "darwin":
+                    x11cap.grab_screen().save(out_file, format="PNG")
+                    result["screenshot"] = out_file
+                elif out_file is not None:
                     import mss
                     import mss.tools
 

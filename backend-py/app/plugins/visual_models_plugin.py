@@ -40,7 +40,8 @@ from app.logging_setup import log_event
 from app.plugins.loader import Plugin, PluginTool
 from app.plugins.sw_api import CAROLINE_SW_KEY, SessionManager, SwApiError, call_v2
 from app.session_context import get_send
-from app.visual_mode import get_active_visual_model_override, models_dir, set_active_visual_model_override
+from app.visual_mode import (get_active_visual_model_override, models_dir, set_active_visual_model_override,
+                             space_problem)
 from app.workspace_dir import WORKSPACE_DIR
 
 _sessions = SessionManager()
@@ -238,8 +239,9 @@ async def purchase_visual_model(args: dict[str, Any], _rp: Any) -> dict[str, Any
         download_note = "already downloaded and ready to activate with activate_visual_model."
     else:
         add_pending_download(name)
-        sent_now = await _try_trigger_download_now(name)
-        download_note = (
+        problem = await space_problem([(name, f"{FACE_ANIMATION_BASE_URL}{name}.xcfa")])
+        sent_now = not problem and await _try_trigger_download_now(name)
+        download_note = f"{problem} It will be tried again at the next start of Caroline." if problem else (
             "download started in the background -- it's tens of GB, this will take a while; "
             "I'll let you know when it's ready." if sent_now else
             "download queued -- it'll start automatically next time the desktop app is connected "
@@ -260,6 +262,9 @@ async def download_visual_model(args: dict[str, Any], _rp: Any) -> dict[str, Any
     if _model_file_path(name).exists():
         return {"text": f'"{name}" is already downloaded.'}
     add_pending_download(name)
+    problem = await space_problem([(name, f"{FACE_ANIMATION_BASE_URL}{name}.xcfa")])
+    if problem:
+        return {"text": problem, "is_error": True}
     sent_now = await _try_trigger_download_now(name)
     return {"text": "Download (re)started in the background." if sent_now else "Download queued -- will start once the desktop app is connected."}
 

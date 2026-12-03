@@ -52,6 +52,11 @@ _BROWSERS_DIR = Path(os.environ.get("CAROLINE_BROWSERS_DIR") or Path(__file__).r
 PROFILE_DIR = Path(WORKSPACE_DIR) / "web_browser_profile"
 _SHELL_NAME = "chrome-headless-shell.exe" if sys.platform == "win32" else "chrome-headless-shell"
 _CHROME_NAME = "chrome.exe" if sys.platform == "win32" else "chrome"
+# Where the full Chromium lies under chromium-*/: one folder deep, except in the macOS application bundle.
+_CHROME_PATTERN = (
+    "chromium-*/*/Google Chrome for Testing.app/Contents/MacOS/Google Chrome for Testing"
+    if sys.platform == "darwin" else f"chromium-*/*/{_CHROME_NAME}"
+)
 # The headless shell (Chromium's old, separate headless build) is told apart from a person's
 # browser at once: seen live 2026-10-24 from the user's own machine (a T-Mobile address, not a
 # data centre), Google and Yandex answered with a captcha, DuckDuckGo with 403, Bing with
@@ -65,6 +70,8 @@ _LAUNCH_ARGS = ["--disable-blink-features=AutomationControlled"]
 _USER_AGENT = (
     "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/151.0.0.0 Safari/537.36"
     if sys.platform == "win32" else
+    "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/151.0.0.0 Safari/537.36"
+    if sys.platform == "darwin" else
     "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/151.0.0.0 Safari/537.36"
 )
 
@@ -85,7 +92,7 @@ def bundled_shell_path() -> Path | None:
     shell -- or None (a dev tree, or a build without it)."""
     if not _BROWSERS_DIR.is_dir():
         return None
-    for pattern in (f"chromium-*/*/{_CHROME_NAME}", f"chromium_headless_shell-*/*/{_SHELL_NAME}"):
+    for pattern in (_CHROME_PATTERN, f"chromium_headless_shell-*/*/{_SHELL_NAME}"):
         found = sorted(_BROWSERS_DIR.glob(pattern))
         if found:
             return found[-1]
@@ -97,7 +104,7 @@ def bundled_chromium_path() -> Path | None:
     The headless shell is not it: it has no window."""
     if not _BROWSERS_DIR.is_dir():
         return None
-    found = sorted(_BROWSERS_DIR.glob(f"chromium-*/*/{_CHROME_NAME}"))
+    found = sorted(_BROWSERS_DIR.glob(_CHROME_PATTERN))
     return found[-1] if found else None
 
 

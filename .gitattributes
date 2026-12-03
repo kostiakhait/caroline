@@ -5,3 +5,4 @@ docs/reforce-resolveAgenticStep-options.patch -text
 *.sh text eol=lf
 tools/*.py text eol=lf
 tools/*.txt text eol=lf
+mac/*.sh text eol=lf

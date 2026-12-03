@@ -113,6 +113,9 @@ from app.visual_mode import (
     profile_supports_visual_mode,
     remove_pending_builtin_download,
     resolve_visual_model,
+    builtin_space_problem,
+    download_refused_message,
+    space_problem,
     set_enable_when_ready,
     set_visual_mode_enabled,
     trigger_builtin_download_now,
@@ -312,6 +315,62 @@ def _startup_greeting_wanted(tab_id: str) -> bool:
 
 
 _has_sent_visual_mode_config = False
+_model_download_tasks: set[asyncio.Task] = set()
+
+
+def _spawn_model_downloads(work) -> None:
+    task = asyncio.create_task(work)
+    _model_download_tasks.add(task)
+    task.add_done_callback(_model_download_tasks.discard)
+
+
+async def _start_background_model(send, name: str | None) -> None:
+    """Sends one built-in model's download if the disk has room for what the character still lacks."""
+    if not name or send is None:
+        return
+    problem = await builtin_space_problem(missing_builtin_models(WORKSPACE_DIR) or [name])
+    if problem:
+        background_downloads.stop()
+        await send(download_refused_message(problem))
+        return
+    log_event("engine", "visual_model_background_download_start", model_name=name, queued=list(background_downloads.queue))
+    await send(builtin_download_message(name))
+
+
+async def _start_model_downloads(send) -> None:
+    """Once per backend process, for the first window: downloads that were waiting, then the selected character's models."""
+    # A purchased model bought with no window open (or still unfinished when the app closed).
+    for name in list(load_pending_visual_model_downloads()):
+        if (Path(models_dir()) / f"{name}.xcfa").exists():
+            remove_pending_visual_model_download(name)
+            continue
+        url = f"{FACE_ANIMATION_BASE_URL}{name}.xcfa"
+        problem = await space_problem([(name, url)])
+        if problem:
+            await send(download_refused_message(problem))
+            continue
+        log_event("engine", "visual_model_download_flush", model_name=name)
+        await send({"type": "visual_model_download_start", "modelName": name, "url": url, "shaUrl": f"{url}.sha256"})
+
+    # What the Settings toggle asked for and has not arrived. Files of a character no longer selected are not fetched.
+    wanted = missing_builtin_models(WORKSPACE_DIR)
+    waiting: list[str] = []
+    for name in list(load_pending_builtin_downloads(WORKSPACE_DIR)):
+        if name in wanted:
+            waiting.append(name)
+        else:
+            remove_pending_builtin_download(WORKSPACE_DIR, name)
+    if waiting:
+        problem = await builtin_space_problem(wanted)
+        if problem:
+            await send(download_refused_message(problem))
+            return
+        # A pending file can only come from the toggle: the feature is switched on when the files have arrived.
+        set_enable_when_ready(WORKSPACE_DIR, True)
+        for name in waiting:
+            log_event("engine", "visual_model_builtin_download_flush", model_name=name)
+            await send(builtin_download_message(name))
+    await _start_background_model(send, background_downloads.begin(WORKSPACE_DIR, set(waiting)))
 _resumed_unfinished_turn_for_tab: set[str] = set()
 # Same "once per process, not per reconnect" shape -- see
 # peek_pending_operations' own recovery block below.
@@ -1894,8 +1953,7 @@ async def _handle_control_request_inner(
                     # checkbox reverts instead of lying about the real state.
                     await send({"type": "visual_mode_config", "enabled": False, "modelPath": None})
             if next_background and send is not None:
-                log_event("engine", "visual_model_background_download_next", model_name=next_background)
-                await send(builtin_download_message(next_background))
+                _spawn_model_downloads(_start_background_model(send, next_background))
             return {"type": "control_response", "op": op, "ok": True, "requestId": request_id}
         if model_name:
             primary = primary_session()
@@ -2228,6 +2286,8 @@ async def _handle_control_request_inner(
                 "name": p.get("name"), "gender": p.get("gender"), "age": p.get("age"),
                 "bio": p.get("bio"), "biography": p.get("biography"), "photosDir": p.get("photosDir"),
             })
+        if send is not None:
+            _spawn_model_downloads(_start_background_model(send, background_downloads.retarget(WORKSPACE_DIR)))
         return {"type": "control_response", "op": op, "ok": True, "requestId": request_id}
     if op == "persona_reset":
         profile_key = parsed.get("profileKey")
@@ -2287,6 +2347,12 @@ async def _handle_control_request_inner(
         # takes over the files of this persona (it wants them first) and records that Visual Mode is to be switched on
         # when they are all there (enableWhenReady).
         log_event("engine", "visual_mode_builtin_download_needed", missing=missing)
+        problem = await builtin_space_problem(missing)
+        if problem:
+            if send is not None:
+                await send({"type": "visual_mode_config", "enabled": False, "modelPath": None})
+                await send(download_refused_message(problem))
+            return {"type": "control_response", "op": op, "ok": False, "stderr": problem, "requestId": request_id}
         set_enable_when_ready(WORKSPACE_DIR, True)
         for name in missing:
             background_downloads.taken_over(name)
@@ -2522,49 +2588,8 @@ async def ws_endpoint(websocket: WebSocket) -> None:
         log_event("engine", "visual_mode_config_sent", enabled=vm_enabled, model_path=(vm_model or {}).get("modelPath"))
         await websocket.send_json({"type": "visual_mode_config", "enabled": vm_enabled, "modelPath": (vm_model or {}).get("modelPath")})
 
-        # Flush any purchased-model download that couldn't be started
-        # immediately at purchase time (no real desktop connection then --
-        # e.g. bought via the headless Ratatosk owner-channel, or the app
-        # was closed) -- same "once per backend-process lifetime, primary
-        # tab" moment as visual_mode_config just above, since a fresh
-        # process is exactly a fresh chance to deliver it. Skips (and
-        # cleans up) any entry that already finished downloading since it
-        # was queued.
-        for pending_name in list(load_pending_visual_model_downloads()):
-            if (Path(models_dir()) / f"{pending_name}.xcfa").exists():
-                remove_pending_visual_model_download(pending_name)
-                continue
-            log_event("engine", "visual_model_download_flush", model_name=pending_name)
-            await websocket.send_json({
-                "type": "visual_model_download_start",
-                "modelName": pending_name,
-                "url": f"{FACE_ANIMATION_BASE_URL}{pending_name}.xcfa",
-                "shaUrl": f"{FACE_ANIMATION_BASE_URL}{pending_name}.xcfa.sha256",
-            })
-
-        # Same flush, for a Settings-toggle-triggered built-in download
-        # (visual_mode_set) that was still in flight when the app last
-        # closed -- a fresh process is exactly a fresh chance to resume it.
-        started_builtin: set[str] = set()
-        for pending_name in list(load_pending_builtin_downloads(WORKSPACE_DIR)):
-            if (Path(models_dir()) / f"{pending_name}.xcfa").exists():
-                remove_pending_builtin_download(WORKSPACE_DIR, pending_name)
-                continue
-            log_event("engine", "visual_model_builtin_download_flush", model_name=pending_name)
-            # A pending file can only come from the Settings toggle (older versions did not record that Visual Mode
-            # was waiting for it): the feature is switched on when the files have arrived, as it always was.
-            set_enable_when_ready(WORKSPACE_DIR, True)
-            started_builtin.add(pending_name)
-            await websocket.send_json(builtin_download_message(pending_name))
-
-        # (2026-10-27) The four built-in models come to the machine in the background at EVERY start while any of them is
-        # not on disk, whether or not Visual Mode is turned on -- one at a time, the current persona's own two first, each finished file starting the
-        # next (see visual_mode.BackgroundDownloads). Anything already on disk is skipped; a partial file resumes.
-        first_background = background_downloads.begin(WORKSPACE_DIR, started_builtin)
-        if first_background:
-            log_event("engine", "visual_model_background_download_start", model_name=first_background,
-                      queued=list(background_downloads.queue))
-            await websocket.send_json(builtin_download_message(first_background))
+        # Downloads wait for a real window; asking the server for sizes must not hold up the connection.
+        _spawn_model_downloads(_start_model_downloads(websocket.send_json))
 
     # Per explicit instruction: Caroline must never come back up silently.
     # Fires once per backend-process lifetime, tied to the primary tab.

@@ -14,6 +14,10 @@ import sys
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
+if sys.platform == "darwin":
+    from app.parent_watch import end_with_parent
+
+    end_with_parent()  # the supervisor going away takes the backend with it
 
 from app.main import PORT, REMOTE_PORT, app  # noqa: E402
 from app.logging_setup import log_event  # noqa: E402

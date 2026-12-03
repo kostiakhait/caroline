@@ -1,0 +1,21 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+  <key>CFBundleIdentifier</key><string>solutions.partners.caroline</string>
+  <key>CFBundleName</key><string>Caroline</string>
+  <key>CFBundleDisplayName</key><string>Caroline</string>
+  <key>CFBundleExecutable</key><string>Caroline</string>
+  <key>CFBundlePackageType</key><string>APPL</string>
+  <key>CFBundleIconFile</key><string>Caroline</string>
+  <key>CFBundleShortVersionString</key><string>@VERSION@</string>
+  <key>CFBundleVersion</key><string>@BUILD@</string>
+  <key>LSMinimumSystemVersion</key><string>14.0</string>
+  <key>NSHighResolutionCapable</key><true/>
+  <key>NSMicrophoneUsageDescription</key><string>Caroline listens when you speak to her.</string>
+  <key>NSAppleEventsUsageDescription</key><string>Caroline works with other applications when you ask her to.</string>
+  <key>NSScreenCaptureUsageDescription</key><string>Caroline looks at the screen when you ask her to work with it.</string>
+  <key>NSAppTransportSecurity</key>
+  <dict><key>NSAllowsLocalNetworking</key><true/></dict>
+</dict>
+</plist>

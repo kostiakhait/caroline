@@ -217,7 +217,8 @@ public static class Renderer
         }
 
         var useAlphaChannel = wantsBg && options.BgColor is null
-            && representativeOutputPath.EndsWith(".webm", StringComparison.OrdinalIgnoreCase);
+            && (representativeOutputPath.EndsWith(".webm", StringComparison.OrdinalIgnoreCase)
+                || representativeOutputPath.EndsWith(".mov", StringComparison.OrdinalIgnoreCase));
         byte[]? baseMask = wantsBg ? AlphaCompositor.LoadBaseMask(xcfa, outW, outH) : null;
         var fillColor = options.BgColor is not null ? ParseBgColorBgr(options.BgColor) : ((byte, byte, byte)?)null;
 
