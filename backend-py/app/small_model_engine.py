@@ -1317,10 +1317,19 @@ class _TurnTracker:
     # Every call of the turn with its whole result, for sw.result.facts (2026-10-31): recent_calls cuts each
     # result to 200 chars, and a document_get showed the id and title but not the text the facts came from.
     call_results: list[tuple[str, str]] = field(default_factory=list)
+    # A tool itself told the assistant to ask the person (2026-12-02): which machine to use, a permission, an install. The question
+    # is then the right answer, not unfinished work -- see _PERSON_ASKED and _build_verification_prompt.
+    person_asked: bool = False
 
     def touch_progress(self) -> None:
         self.last_progress_at = time.monotonic()
 
+
+
+# The states a tool answers with when only the person can decide how to go on (the Ferret editor's GPU and machine tools): the assistant
+# must ask them. Seen live (2026-12-02): "companion or the paid cloud machine?" was asked three times and refused three times by the
+# verifier as "a question to the user is not an answer", then cut out of the reply, and the student never saw it.
+_PERSON_ASKED = re.compile(r"needs-(?:companion|cloud|permission|install)")
 
 
 def _run_plan_tool(name: str, args: dict[str, Any], tracker: _TurnTracker) -> str:
@@ -1830,6 +1839,11 @@ def _make_executor_fn(
                 f"call in this turn:\n{instructions}]"
             )
 
+        if _PERSON_ASKED.search(text):
+            tracker.person_asked = True
+            if parent_tracker is not None:
+                parent_tracker.person_asked = True
+
         history = tool_call_history.setdefault(name, [])
         history.append(f"- args={json.dumps(args, ensure_ascii=False, default=str)[:200]} -> {text[:200]}")
         call_count = len(history)
@@ -2023,13 +2037,21 @@ def _build_verification_prompt(
                 # edition:cut claude model ladder
                 _CLAUDE_ATTEMPT_QUESTION_RULE if claude_attempt else
                 # edition:end
+                (" A tool answered that only the user can decide how to go on, and the reply asks them: that question IS the finished "
+                 "step -- OK." if tracker.person_asked else "") +
                 " Never OK a reply that asks the user something -- which option to take, what to do next, a "
                 "detail, a confirmation -- or hands them a choice instead of finishing the task: escalate it, so a "
                 "stronger model tries to finish the task itself. The only question that goes to the user as it "
                 "is: asking them to approve the exact text of a message (or a payment) about to be sent on their "
                 "behalf, once everything else is done."
-                if can_escalate else ""
+                if can_escalate and not tracker.person_asked else ""
             )
+        )
+    if tracker.person_asked:
+        parts.append(
+            "A tool of this attempt told the assistant to ask the user how to go on (which machine to use, a permission, an install): "
+            "only the user can answer it. So a reply that asks them exactly that, plainly, is the right and finished reply: "
+            f'"{VERIFIER_OK}". Never escalate or retry it, and never remove the question from it: a stronger model would only ask the same.'
         )
     if can_escalate:
         # Per explicit instruction (2026-10-22): while a stronger tier exists, a question to
