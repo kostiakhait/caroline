@@ -21,6 +21,14 @@ def turn_ceiling_applies() -> bool:
     return os.environ.get("CAROLINE_FERRET_EDITOR") != "1"
 
 
+def fast_lane_applies() -> bool:
+    """The fast lane (small_model_engine.try_fast_answer: a model with no tools answers what needs none). Not in the Ferret game constructor
+    (CAROLINE_FERRET_EDITOR=1, and only there; owner's decision 2026-12-02): there it is handed the whole product role, tools and all, and
+    wrote its tool calls as text, then "done" -- a student was told of a build and a model that nothing had made. Every request there goes to
+    the cascade, whose answer is checked against the tool calls that were really made."""
+    return os.environ.get("CAROLINE_FERRET_EDITOR") != "1"
+
+
 def role_text() -> str | None:
     path = os.environ.get(ENV)
     if not path:

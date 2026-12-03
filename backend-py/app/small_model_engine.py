@@ -3088,6 +3088,12 @@ _FAST_LANE_NO_HISTORY = re.compile(
     r"(don'?t|do not|can'?t|cannot) (remember|recall)|don'?t have (access to|a record of|any record of) (previous|past|earlier|our)",
     re.IGNORECASE,
 )
+# The same kind of check (2026-12-02): the fast lane has no tools, yet it wrote calls as plain text -- <function_calls><invoke
+# name="gpu_blender">... and then "done". Nothing ran; the review step then cut the markup out and the user read a bare claim of
+# finished work. A reply with tool-call markup is a request that needs tools: declined, the cascade does it.
+_FAST_LANE_TOOL_MARKUP = re.compile(
+    r"<\s*/?\s*(?:antml:)?(?:function_calls|function_results|invoke|tool_use|tool_calls?|tool_result)\b", re.IGNORECASE,
+)
 _FAST_LANE_DIALOGUE_LINES = 12
 # The sentence a voice decline comes with (see _fast_lane_instructions) is read aloud
 # as the turn's first narration remark, so it is held to the narrator's own rules by
@@ -3238,7 +3244,7 @@ async def try_fast_answer(
     a separate complexity estimator before that; the gate's weak model sent clearly
     multi-step tasks (find an email, summarize it, reply) to the weakest tier, which
     failed them. The fast model was benchmarked best at exactly this decision."""
-    if not FAST_LANE_ENABLED or camerlengo_ai is None:
+    if not FAST_LANE_ENABLED or not product_role.fast_lane_applies() or camerlengo_ai is None:
         return None, None, None
     started = time.monotonic()
     try:
@@ -3265,6 +3271,9 @@ async def try_fast_answer(
         first_remark = _first_remark_from_decline(text, user_text) if is_voice else None
         log_event("engine", "fast_lane_declined", ms=ms, start_tier=start_tier, first_remark=first_remark, raw=text[:200])
         return None, start_tier, first_remark
+    if _FAST_LANE_TOOL_MARKUP.search(text):
+        log_event("engine", "fast_lane_declined", ms=ms, start_tier=1, reason="wrote_tool_calls_as_text", text=text[:200])
+        return None, 1, None
     if _FAST_LANE_NO_HISTORY.search(text):
         log_event("engine", "fast_lane_declined", ms=ms, start_tier=0, reason="claims_no_history", text=text[:200])
         return None, 0, None
