@@ -606,6 +606,16 @@ def _inject_companion_message(tab_id: str, text: str, attachments: list[dict[str
     return True
 
 
+def _stop_from_companion(tab_id: str) -> None:
+    """The phone's Stop button: the same stop as the desktop's own. The window is told too, so it drops its queued
+    voice and speech exactly as after its own Stop (chat.js "companion_stop")."""
+    session = sessions.get(tab_id)
+    if session is None:
+        return  # nothing running in that tab
+    asyncio.create_task(session.send({"type": "companion_stop"}))
+    session.stop()
+
+
 def _inject_companion_restart_notice(tab_id: str, text: str, attachments: list[dict[str, Any]] | None = None) -> bool:
     """Callback for companion_api.resume_companion_operations ONLY -- a restart-recovery
     notice about an operation interrupted by the last backend restart is internal system
@@ -784,7 +794,7 @@ async def _start_ratatosk_background_loops() -> None:
     # out to tabs/<tabId>/history. No-op while not logged into SW.
     start_companion_inbox_loop(
         WORKSPACE_DIR, _active_tab_ids, _inject_companion_message, _companion_history_snapshot,
-        _companion_tab_status,
+        _companion_tab_status, _stop_from_companion,
     )
     # Independent background loop keeping Caroline's own local copy of the
     # phone's SMS fresh (companion_sms_store.py) -- per explicit

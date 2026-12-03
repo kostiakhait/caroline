@@ -987,7 +987,7 @@ async def _sync_tab_list(workspace_dir: str) -> None:
 _injected_inbox_msg_ids: set[str] = set()
 
 
-async def _drain_inbox(inject_to_tab: InjectToTab, tab_ids: "list[str]") -> None:
+async def _drain_inbox(inject_to_tab: InjectToTab, tab_ids: "list[str]", stop_tab: "Callable[[str], None]") -> None:
     # One read per tab's own inbox. Reading the whole `tabs` subtree in one
     # call stopped working once tabs/<id>/history_v2 and tabs/<id>/att/* got
     # big (Camerlengo answers "nothing" for it -- confirmed live: phone
@@ -1003,9 +1003,20 @@ async def _drain_inbox(inject_to_tab: InjectToTab, tab_ids: "list[str]") -> None
         _injected_inbox_msg_ids.intersection_update(inbox.keys())
         if not inbox:
             continue
-        for msg_id, msg in list(inbox.items()):
+        # In the order the phone sent them: a Stop drops what was sent before it and keeps what came after.
+        for msg_id, msg in sorted(inbox.items(), key=lambda kv: (kv[1].get("ts") or 0) if isinstance(kv[1], dict) else 0):
             if msg_id in _injected_inbox_msg_ids:
                 await _safe_delete(f"tabs/{tab_id}/inbox/{msg_id}")
+                continue
+            if isinstance(msg, dict) and msg.get("stop") is True:  # the phone's Stop button
+                try:
+                    stop_tab(tab_id)
+                except Exception as exc:  # noqa: BLE001 -- left in the inbox, retried next tick
+                    log_event("plugin:companion", "inbox_stop_failed", tab_id=tab_id, msg_id=msg_id, error=str(exc))
+                    continue
+                _injected_inbox_msg_ids.add(msg_id)
+                await _safe_delete(f"tabs/{tab_id}/inbox/{msg_id}")
+                log_event("plugin:companion", "inbox_stop_applied", tab_id=tab_id, msg_id=msg_id)
                 continue
             text = msg.get("text") if isinstance(msg, dict) else None
             raw_attachments = msg.get("attachments") if isinstance(msg, dict) else None
@@ -1027,14 +1038,14 @@ async def _drain_inbox(inject_to_tab: InjectToTab, tab_ids: "list[str]") -> None
 
 async def _inbox_loop_tick(
     workspace_dir: str, get_active_tab_ids: GetActiveTabIds, inject_to_tab: InjectToTab, history_snapshot: HistorySnapshot,
-    tab_status_snapshot: TabStatusSnapshot,
+    tab_status_snapshot: TabStatusSnapshot, stop_tab: "Callable[[str], None]",
 ) -> None:
     if not is_logged_in():
         return  # not paired to any SW account yet -- nothing to sync
     # Phone -> desktop first: a message the user just sent must not wait
     # behind the (slower) desktop -> phone syncs.
     tab_ids = list(dict.fromkeys(list(get_active_tab_ids()) + [t["id"] for t in (_desktop_settings_tab_list() or [])]))
-    await _drain_inbox(inject_to_tab, tab_ids)
+    await _drain_inbox(inject_to_tab, tab_ids, stop_tab)
     await _sync_tab_list(workspace_dir)
     await _sync_history(workspace_dir, get_active_tab_ids, history_snapshot)
     await _sync_status(get_active_tab_ids, tab_status_snapshot)
@@ -1042,7 +1053,7 @@ async def _inbox_loop_tick(
 
 def start_companion_inbox_loop(
     workspace_dir: str, get_active_tab_ids: GetActiveTabIds, inject_to_tab: InjectToTab, history_snapshot: HistorySnapshot,
-    tab_status_snapshot: TabStatusSnapshot,
+    tab_status_snapshot: TabStatusSnapshot, stop_tab: "Callable[[str], None]",
     interval_s: float = INBOX_LOOP_INTERVAL_S,
 ) -> "asyncio.Task[None]":
     """Started once from main.py's startup hook (needs a running loop),
@@ -1056,7 +1067,7 @@ def start_companion_inbox_loop(
             try:
                 await _inbox_loop_tick(
                     workspace_dir, get_active_tab_ids, inject_to_tab, history_snapshot,
-                    tab_status_snapshot,
+                    tab_status_snapshot, stop_tab,
                 )
             except Exception as exc:  # noqa: BLE001 -- a bad tick must never kill the loop
                 log_event("plugin:companion", "inbox_loop_tick_failed", error=str(exc))

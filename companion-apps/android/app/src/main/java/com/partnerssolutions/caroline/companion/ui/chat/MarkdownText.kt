@@ -1,5 +1,9 @@
 package com.partnerssolutions.caroline.companion.ui.chat
 
+import androidx.core.content.res.ResourcesCompat
+import com.partnerssolutions.caroline.companion.R
+import com.partnerssolutions.caroline.companion.ui.theme.CarolineBrand
+import com.partnerssolutions.caroline.companion.ui.theme.CarolineOnBrand
 import android.widget.TextView
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.remember
@@ -29,10 +33,13 @@ fun MarkdownText(markdown: String, color: Color, modifier: Modifier = Modifier) 
             TextView(ctx).apply {
                 setTextColor(colorArgb)
                 textSize = 16f
+                typeface = ResourcesCompat.getFont(ctx, R.font.plex_condensed_regular)
             }
         },
         update = { textView ->
             textView.setTextColor(colorArgb)
+            // on an amber bubble an amber link would vanish: it takes the text's own colour there
+            textView.setLinkTextColor(if (color == CarolineOnBrand) colorArgb else CarolineBrand.toArgb())
             markwon.setMarkdown(textView, markdown)
         },
     )

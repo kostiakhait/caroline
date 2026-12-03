@@ -1,5 +1,19 @@
 package com.partnerssolutions.caroline.companion.ui.chat
 
+import androidx.compose.foundation.border
+import androidx.compose.foundation.text.BasicTextField
+import androidx.compose.material3.HorizontalDivider
+import androidx.compose.ui.graphics.SolidColor
+import com.partnerssolutions.caroline.companion.ui.theme.CarolineBg
+import com.partnerssolutions.caroline.companion.ui.theme.CarolineBrand
+import com.partnerssolutions.caroline.companion.ui.theme.CarolineCorner
+import com.partnerssolutions.caroline.companion.ui.theme.CarolineDanger
+import com.partnerssolutions.caroline.companion.ui.theme.CarolineLine
+import com.partnerssolutions.caroline.companion.ui.theme.CarolineLineStrong
+import com.partnerssolutions.caroline.companion.ui.theme.CarolineMuted
+import com.partnerssolutions.caroline.companion.ui.theme.CarolineOnBrand
+import com.partnerssolutions.caroline.companion.ui.theme.CarolinePanel
+import com.partnerssolutions.caroline.companion.ui.theme.CarolineText
 import android.content.Intent
 import android.graphics.BitmapFactory
 import android.provider.OpenableColumns
@@ -32,7 +46,6 @@ import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.CircleShape
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.Send
 import androidx.compose.material.icons.filled.AttachFile
@@ -48,7 +61,6 @@ import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -107,18 +119,21 @@ fun ChatScreen(tabId: String) {
     val voiceRecorder = remember(context) { com.partnerssolutions.caroline.companion.util.VoiceRecorder(context) }
     var recordJob by remember { mutableStateOf<kotlinx.coroutines.Job?>(null) }
     var manualStop by remember { mutableStateOf(false) }
+    // Stop pressed while recording: the recording is thrown away, as on the desktop ("Cancel voice input").
+    var discardRecording by remember { mutableStateOf(false) }
     LaunchedEffect(Unit) { viewModel.bindContext(context) }
 
     fun startRecording() {
         Logger.i("ChatScreen(tab=$tabId): startRecording")
         manualStop = false
+        discardRecording = false
         recordJob = coroutineScope.launch {
             viewModel.markRecording(true)
             val audio = voiceRecorder.recordUntilStop { manualStop }
             viewModel.markRecording(false)
             recordJob = null
             Logger.i("ChatScreen(tab=$tabId): recording finished, captured=${audio != null}")
-            if (audio != null) {
+            if (audio != null && !discardRecording) {
                 viewModel.transcribe(audio, com.partnerssolutions.caroline.companion.util.VoiceRecorder.FORMAT) { text ->
                     input = if (input.isBlank()) text else "$input $text"
                     voiceOrigin = true
@@ -235,6 +250,15 @@ fun ChatScreen(tabId: String) {
             recording = viewModel.isRecording,
             transcribing = viewModel.isTranscribing,
             onMic = ::toggleRecording,
+            // As on the desktop: shown while a turn runs, while a reply is being read aloud and while recording.
+            showStop = viewModel.isBusy || viewModel.speakingIndex != null || viewModel.isRecording,
+            onStop = {
+                if (viewModel.isRecording) {
+                    discardRecording = true
+                    manualStop = true
+                }
+                viewModel.stopTurn()
+            },
             pendingAttachment = pendingAttachment,
             onAttach = { attachmentPicker.launch("*/*") },
             onRemoveAttachment = { pendingAttachment = null },
@@ -247,7 +271,7 @@ fun ChatScreen(tabId: String) {
                 }
             },
         )
-        StatusBar(tabStatus = viewModel.tabStatus)
+        StatusBar(tabStatus = viewModel.tabStatus, stopping = viewModel.isStopping)
     }
 }
 
@@ -263,17 +287,18 @@ fun ChatScreen(tabId: String) {
  * state).
  */
 @Composable
-private fun StatusBar(tabStatus: TabStatus) {
+private fun StatusBar(tabStatus: TabStatus, stopping: Boolean) {
+    HorizontalDivider(color = CarolineLine)
     Row(
         modifier = Modifier
             .fillMaxWidth()
-            .background(MaterialTheme.colorScheme.surfaceVariant)
-            .padding(horizontal = 12.dp, vertical = 4.dp),
+            .background(CarolineBg)
+            .padding(horizontal = 14.dp, vertical = 4.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
         Text(
-            statusBarText(tabStatus),
-            style = MaterialTheme.typography.labelSmall,
+            if (stopping) "Stopping…" else statusBarText(tabStatus),
+            style = MaterialTheme.typography.bodyMedium,
             color = MaterialTheme.colorScheme.onSurfaceVariant,
             maxLines = 1,
             overflow = TextOverflow.Ellipsis,
@@ -302,10 +327,10 @@ private fun statusBarText(status: TabStatus): String = when (status.state) {
 }
 
 private enum class LampColor(val color: Color, val blinking: Boolean) {
-    RED(Color(0xFFE53935), false),
-    YELLOW(Color(0xFFFFC107), false),
-    GREEN(Color(0xFF43A047), false),
-    GREEN_BLINK(Color(0xFF43A047), true),
+    RED(Color(0xFFE0453F), false),
+    YELLOW(Color(0xFFE0B23F), false),
+    GREEN(Color(0xFF3FB95A), false),
+    GREEN_BLINK(Color(0xFF3FB95A), true),
 }
 
 /** One status dot -- a plain circle, pulsing alpha when [color]'s
@@ -344,6 +369,8 @@ private fun InputBar(
     recording: Boolean,
     transcribing: Boolean,
     onMic: () -> Unit,
+    showStop: Boolean,
+    onStop: () -> Unit,
     pendingAttachment: PendingAttachment?,
     onAttach: () -> Unit,
     onRemoveAttachment: () -> Unit,
@@ -354,7 +381,7 @@ private fun InputBar(
             Row(
                 modifier = Modifier
                     .padding(horizontal = 12.dp, vertical = 2.dp)
-                    .background(MaterialTheme.colorScheme.surfaceVariant, RoundedCornerShape(8.dp))
+                    .background(MaterialTheme.colorScheme.surfaceVariant, CarolineCorner)
                     .padding(horizontal = 8.dp, vertical = 4.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
@@ -371,32 +398,57 @@ private fun InputBar(
                 }
             }
         }
+        // The desktop's .composer: attach, field, microphone, red Stop, amber Send.
+        HorizontalDivider(color = CarolineLine)
         Row(
-            modifier = Modifier.fillMaxWidth().padding(8.dp),
-            verticalAlignment = Alignment.CenterVertically,
+            modifier = Modifier.fillMaxWidth().background(CarolinePanel).padding(8.dp),
+            horizontalArrangement = Arrangement.spacedBy(4.dp),
+            verticalAlignment = Alignment.Bottom,
         ) {
-            IconButton(onClick = onAttach, enabled = !sending) {
-                Icon(Icons.Filled.AttachFile, contentDescription = "Attach a file")
+            IconButton(onClick = onAttach, enabled = !sending, modifier = Modifier.size(40.dp)) {
+                Icon(Icons.Filled.AttachFile, contentDescription = "Attach a file", tint = CarolineMuted)
             }
-            OutlinedTextField(
+            BasicTextField(
                 value = value,
                 onValueChange = onValueChange,
-                placeholder = { Text("Message this tab...") },
-                modifier = Modifier.weight(1f),
+                textStyle = MaterialTheme.typography.bodyLarge.copy(color = CarolineText),
+                cursorBrush = SolidColor(CarolineBrand),
                 maxLines = 4,
+                modifier = Modifier.weight(1f),
+                decorationBox = { field ->
+                    Box(
+                        modifier = Modifier
+                            .heightIn(min = 40.dp)
+                            .background(CarolineBg, CarolineCorner)
+                            .border(1.dp, CarolineLineStrong, CarolineCorner)
+                            .padding(horizontal = 12.dp, vertical = 9.dp),
+                        contentAlignment = Alignment.CenterStart,
+                    ) {
+                        if (value.isEmpty()) {
+                            Text("Message Caroline…", color = CarolineMuted, maxLines = 1, overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.bodyLarge)
+                        }
+                        field()
+                    }
+                },
             )
-            IconButton(onClick = onMic, enabled = !sending && !transcribing) {
+            IconButton(onClick = onMic, enabled = !sending && !transcribing, modifier = Modifier.size(40.dp)) {
                 when {
-                    transcribing -> CircularProgressIndicator(modifier = Modifier.padding(4.dp), strokeWidth = 2.dp)
-                    recording -> Icon(Icons.Filled.Stop, contentDescription = "Stop recording", tint = MaterialTheme.colorScheme.error)
-                    else -> Icon(Icons.Filled.Mic, contentDescription = "Voice input")
+                    transcribing -> CircularProgressIndicator(modifier = Modifier.padding(8.dp), strokeWidth = 2.dp, color = CarolineDanger)
+                    recording -> Icon(Icons.Filled.Mic, contentDescription = "Finish recording", tint = CarolineDanger)
+                    else -> Icon(Icons.Filled.Mic, contentDescription = "Voice input", tint = CarolineMuted)
                 }
             }
-            IconButton(onClick = onSend, enabled = (value.isNotBlank() || pendingAttachment != null) && !sending) {
+            if (showStop) {
+                SquareButton(color = CarolineDanger, enabled = true, onClick = onStop) {
+                    Icon(Icons.Filled.Stop, contentDescription = "Stop", tint = CarolineOnBrand)
+                }
+            }
+            val canSend = (value.isNotBlank() || pendingAttachment != null) && !sending
+            SquareButton(color = if (canSend) CarolineBrand else CarolineLineStrong, enabled = canSend, onClick = onSend) {
                 if (sending) {
-                    CircularProgressIndicator(modifier = Modifier.padding(4.dp), strokeWidth = 2.dp)
+                    CircularProgressIndicator(modifier = Modifier.size(20.dp), strokeWidth = 2.dp, color = CarolineOnBrand)
                 } else {
-                    Icon(Icons.AutoMirrored.Filled.Send, contentDescription = "Send")
+                    Icon(Icons.AutoMirrored.Filled.Send, contentDescription = "Send", tint = CarolineOnBrand)
                 }
             }
         }
@@ -404,15 +456,19 @@ private fun InputBar(
 }
 
 @Composable
+private fun SquareButton(color: Color, enabled: Boolean, onClick: () -> Unit, content: @Composable () -> Unit) {
+    Box(
+        modifier = Modifier.size(40.dp).clip(CarolineCorner).background(color).clickable(enabled = enabled, onClick = onClick),
+        contentAlignment = Alignment.Center,
+    ) { content() }
+}
+
+@Composable
 private fun MessageBubble(message: ChatMessage, speaking: Boolean, onSpeak: () -> Unit) {
     val isOwn = message.role == "user"
-    val bubbleColor = if (isOwn) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.surfaceVariant
-    val textColor = if (isOwn) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.onSurfaceVariant
-    val shape = RoundedCornerShape(
-        topStart = 16.dp, topEnd = 16.dp,
-        bottomStart = if (isOwn) 16.dp else 4.dp,
-        bottomEnd = if (isOwn) 4.dp else 16.dp,
-    )
+    val bubbleColor = if (isOwn) CarolineBrand else CarolinePanel
+    val textColor = if (isOwn) CarolineOnBrand else CarolineText
+    val shape = CarolineCorner
     val clipboard = LocalClipboardManager.current
     var menuOpen by remember { mutableStateOf(false) }
 
@@ -425,7 +481,8 @@ private fun MessageBubble(message: ChatMessage, speaking: Boolean, onSpeak: () -
                 modifier = Modifier
                     .widthIn(max = 280.dp)
                     .background(bubbleColor, shape)
-                    .padding(horizontal = 12.dp, vertical = 8.dp)
+                    .border(1.dp, if (isOwn) CarolineBrand else CarolineLine, shape)
+                    .padding(horizontal = 13.dp, vertical = 10.dp)
                     .pointerInput(message.index) {
                         detectTapGestures(onLongPress = { menuOpen = true })
                     },
@@ -497,7 +554,7 @@ private fun AttachmentChip(attachment: Attachment, textColor: Color) {
                     modifier = Modifier
                         .padding(top = 4.dp)
                         .heightIn(max = 220.dp)
-                        .clip(RoundedCornerShape(10.dp))
+                        .clip(CarolineCorner)
                         .clickable { openAttachment(context, attachment) },
                 )
             } else {

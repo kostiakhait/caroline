@@ -1860,6 +1860,11 @@
       return;
     }
 
+    if (evt.type === "companion_stop") {
+      onCompanionStop();
+      return;
+    }
+
     if (evt.type === "user_message_echo") {
       // A user message that did NOT originate in this page (sent from the
       // phone companion app): draw it as a normal user bubble and keep
@@ -2855,7 +2860,7 @@
     // already on its way back over this same (localhost) connection.
   }
 
-  function stopCurrentTurn() {
+  function stopCurrentTurn(tellBackend = true) {
     if (!ws || ws.readyState !== WebSocket.OPEN) return;
     // Bug fix (2026-09-15), reported three times live ("не реагирует на
     // нажатие, через несколько секунд происходит остановка"): this used to
@@ -2869,7 +2874,7 @@
     // click happens, until the real status update lands and naturally
     // overwrites or clears it (stopHeartbeat()/updateHeartbeatText()).
     setToolStatus("Stopping…");
-    ws.send(JSON.stringify({ type: "interrupt" }));
+    if (tellBackend) ws.send(JSON.stringify({ type: "interrupt" }));
     // The interrupted turn never gets a "result" of its own; the backend
     // immediately submits a new synthetic turn telling Caroline she was
     // stopped, which WILL get a real result soon (see chat_session.py's
@@ -3196,6 +3201,13 @@
   // running while the user also starts dictating a follow-up) -- clicking
   // Stop then cancels the mic first; a second click after that would stop
   // the still-running turn, same as before this existed.
+  // Stop pressed on the phone: the backend has stopped the turn itself; the window does its own part of a Stop.
+  function onCompanionStop() {
+    try { if (voiceSession) stopVoiceSession(voiceSession, true); } catch (e) { console.error("stop: " + e); }
+    try { if (turnQueue.length) stopCurrentTurn(false); } catch (e) { console.error("stop: " + e); }
+    for (const quiet of [stopActiveSpeech, clearSpeechQueue, dismissVisualWindow]) { try { quiet(); } catch (e) { console.error("stop: " + e); } }
+  }
+
   stopBtn.addEventListener("click", () => {
     if (voiceSession) {
       stopVoiceSession(voiceSession, true);

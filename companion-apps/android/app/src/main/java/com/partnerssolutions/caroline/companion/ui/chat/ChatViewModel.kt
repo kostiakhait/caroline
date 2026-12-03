@@ -81,6 +81,33 @@ class ChatViewModel(
     var voiceError by mutableStateOf<String?>(null)
         private set
 
+    /** A Stop was sent and the desktop has not yet reported the turn over. */
+    var isStopping by mutableStateOf(false)
+        private set
+
+    val isBusy: Boolean get() = tabStatus.state == "working" || tabStatus.state == "recovering"
+
+    /** The desktop's Stop button from the phone: silences the voice here, and writes {"stop": true} into this tab's
+     * inbox, which companion_api.py's _drain_inbox turns into the session's own stop. */
+    fun stopTurn() {
+        stopSpeaking()
+        voiceReplySentAt = null
+        if (!isBusy || isStopping) return
+        isStopping = true
+        sendError = null
+        viewModelScope.launch {
+            try {
+                val id = UUID.randomUUID().toString().replace("-", "")
+                repository.setMine("tabs/$tabId/inbox/$id", mapOf("stop" to true, "ts" to System.currentTimeMillis()))
+                Logger.i("sent stop into tab $tabId inbox ($id)")
+            } catch (exc: Exception) {
+                Logger.e("stop failed for tab $tabId", exc)
+                sendError = exc.message ?: "Stop failed."
+                isStopping = false
+            }
+        }
+    }
+
     // Lets the UI dismiss a one-off error (shown as a toast) right after
     // displaying it, without needing write access to the backing state.
     fun clearSendError() { sendError = null }
@@ -279,6 +306,7 @@ class ChatViewModel(
                     state = raw["state"] as? String ?: "ready",
                     reason = raw["reason"] as? String ?: "",
                 )
+                if (!isBusy) isStopping = false
             }
         } catch (exc: Exception) {
             Logger.e("tab status refresh failed for tab $tabId", exc)

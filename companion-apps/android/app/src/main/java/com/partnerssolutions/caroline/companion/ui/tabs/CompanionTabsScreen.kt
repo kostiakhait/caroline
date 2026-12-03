@@ -7,6 +7,10 @@ import android.content.IntentFilter
 import android.widget.Toast
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -26,12 +30,9 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Scaffold
-import androidx.compose.material3.ScrollableTabRow
 import androidx.compose.material3.Surface
-import androidx.compose.material3.Tab
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
-import androidx.compose.material3.TopAppBar
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
@@ -60,6 +61,11 @@ import com.partnerssolutions.caroline.companion.data.companion.companionPermissi
 import com.partnerssolutions.caroline.companion.data.companion.restartCompanionServiceIfNeeded
 import com.partnerssolutions.caroline.companion.data.remote.CamerlengoRepository
 import com.partnerssolutions.caroline.companion.ui.chat.ChatScreen
+import com.partnerssolutions.caroline.companion.ui.theme.CarolineBrand
+import com.partnerssolutions.caroline.companion.ui.theme.CarolineHeader
+import com.partnerssolutions.caroline.companion.ui.theme.CarolineOnBrand
+import com.partnerssolutions.caroline.companion.ui.theme.CarolinePanel
+import com.partnerssolutions.caroline.companion.ui.theme.CarolineText
 import com.partnerssolutions.caroline.companion.update.ACTION_UPDATE_READY
 import com.partnerssolutions.caroline.companion.update.CheckResult
 import com.partnerssolutions.caroline.companion.update.UpdateChecker
@@ -160,6 +166,8 @@ fun CompanionTabsScreen(onLogout: () -> Unit, onOpenCompanionSetup: () -> Unit, 
             // comment) -- cold start is one of the two times this needs
             // checking, the other being every resume (below).
             restartCompanionServiceIfNeeded(context)
+            // An update may need a permission this phone has not been asked for yet.
+            if (!companionPermissionsGranted(context)) permissionLauncher.launch(COMPANION_REQUIRED_PERMISSIONS)
         }
     }
 
@@ -183,8 +191,8 @@ fun CompanionTabsScreen(onLogout: () -> Unit, onOpenCompanionSetup: () -> Unit, 
 
     Scaffold(
         topBar = {
-            TopAppBar(
-                title = { Text("Caroline") },
+            CarolineHeader(
+                title = "Caroline",
                 actions = {
                     IconButton(onClick = { menuOpen = true }) {
                         Icon(Icons.Filled.MoreVert, contentDescription = "Menu")
@@ -305,12 +313,18 @@ fun CompanionTabsScreen(onLogout: () -> Unit, onOpenCompanionSetup: () -> Unit, 
                     val tabs = viewModel.tabs
                     val safeIndex = selectedIndex.coerceIn(0, tabs.lastIndex)
                     Column(modifier = Modifier.fillMaxSize()) {
-                        ScrollableTabRow(selectedTabIndex = safeIndex) {
+                        // The desktop's tab strip: on the dark panel, the active tab filled amber.
+                        Row(modifier = Modifier.fillMaxWidth().background(CarolinePanel).horizontalScroll(rememberScrollState())) {
                             tabs.forEachIndexed { index, tab ->
-                                Tab(
-                                    selected = index == safeIndex,
-                                    onClick = { selectedIndex = index },
-                                    text = { Text(tab.name.ifBlank { "Tab ${tab.id}" }) },
+                                val active = index == safeIndex
+                                Text(
+                                    tab.name.ifBlank { "Tab ${tab.id}" },
+                                    style = MaterialTheme.typography.labelLarge,
+                                    color = if (active) CarolineOnBrand else CarolineText,
+                                    modifier = Modifier
+                                        .background(if (active) CarolineBrand else CarolinePanel)
+                                        .clickable { selectedIndex = index }
+                                        .padding(horizontal = 14.dp, vertical = 12.dp),
                                 )
                             }
                         }
@@ -324,7 +338,7 @@ fun CompanionTabsScreen(onLogout: () -> Unit, onOpenCompanionSetup: () -> Unit, 
     if (showAboutDialog) {
         AlertDialog(
             onDismissRequest = { showAboutDialog = false },
-            title = { Text("About") },
+            title = { Text("ABOUT") },
             text = { Text("Caroline Companion\nVersion ${BuildConfig.VERSION_NAME} (build ${BuildConfig.VERSION_CODE})") },
             confirmButton = {
                 TextButton(onClick = { showAboutDialog = false }) { Text("OK") }
@@ -339,7 +353,7 @@ fun CompanionTabsScreen(onLogout: () -> Unit, onOpenCompanionSetup: () -> Unit, 
     updateReadyDialogVersion?.let { version ->
         AlertDialog(
             onDismissRequest = { updateReadyDialogVersion = null },
-            title = { Text("Update ready") },
+            title = { Text("UPDATE READY") },
             text = { Text("Version $version has been downloaded and verified. Install it now?") },
             confirmButton = {
                 TextButton(onClick = {
