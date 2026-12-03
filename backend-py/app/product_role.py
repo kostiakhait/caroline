@@ -29,6 +29,13 @@ def fast_lane_applies() -> bool:
     return os.environ.get("CAROLINE_FERRET_EDITOR") != "1"
 
 
+def self_resume_applies() -> bool:
+    """Taking up a task again by herself: after a restart or reconnect (the unfinished turn, lost operations, a waiting retry) and by the
+    timers armed on a usage or balance limit. Not in the Ferret game constructor (CAROLINE_FERRET_EDITOR=1, and only there; owner's
+    command 2026-12-03): there every turn spends the person's money, so work goes on only when they ask."""
+    return os.environ.get("CAROLINE_FERRET_EDITOR") != "1"
+
+
 def role_text() -> str | None:
     path = os.environ.get(ENV)
     if not path:

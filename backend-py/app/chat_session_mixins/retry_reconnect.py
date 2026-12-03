@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+from app import product_role
 from app.chat_session_shared import *  # noqa: F401,F403 -- see that module's own header
 
 
@@ -22,6 +23,9 @@ class RetryReconnectMixin:
     # edition:cut claude-session code no longer reached
     def _schedule_api_retry(self, reason: str, is_voice: bool) -> None:
         if self._stopped_by_user("api_retry", reason):
+            return
+        if not product_role.self_resume_applies():
+            log_event("engine", "api_retry_not_armed_here", tab_id=self.tab_id, reason=reason)
             return
         if self.api_retry_timer:
             log_event("engine", "api_retry_already_pending", tab_id=self.tab_id, reason=reason)
@@ -90,6 +94,9 @@ class RetryReconnectMixin:
         other flat retry in this codebase, until a real answer (anything
         other than another cap report) comes through."""
         if self._stopped_by_user("one_shot_followup", reason):
+            return
+        if not product_role.self_resume_applies():
+            log_event("engine", "one_shot_followup_not_armed_here", tab_id=self.tab_id, reason=reason)
             return
         if self.one_shot_followup_timer:
             log_event("engine", "one_shot_followup_already_pending", tab_id=self.tab_id, reason=reason)
