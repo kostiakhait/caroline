@@ -183,52 +183,6 @@
   alwaysOnTop.addEventListener("change", () => {
     if (window.chrome?.webview) window.chrome.webview.postMessage({ type: "set_always_on_top", value: alwaysOnTop.checked });
   });
-  function renderInstructions(items) {
-    const list = document.getElementById("instructionsList");
-    if (!list) return;
-    list.textContent = items.length ? "" : "None yet.";
-    for (const item of items) {
-      const row = document.createElement("div");
-      row.style.cssText = "display:flex;gap:8px;align-items:flex-start;margin:4px 0";
-      const text = document.createElement("span");
-      text.style.flex = "1";
-      text.textContent = item.text;
-      const remove = document.createElement("button");
-      remove.className = "secondary";
-      remove.textContent = "Remove";
-      remove.addEventListener("click", () => sendControl("instructions_forget", { id: item.id }));
-      row.append(text, remove);
-      list.append(row);
-    }
-  }
-  function renderNotificationModes(policy) {
-    const box = document.getElementById("notificationModes");
-    const minutes = document.getElementById("digestMinutes");
-    if (!box || !minutes) return;
-    minutes.value = policy.digest_minutes;
-    minutes.onchange = () => sendControl("notification_policy_set", { digestMinutes: Number(minutes.value) });
-    const remind = document.getElementById("questionReminderMinutes");
-    if (remind) {
-      remind.value = policy.question_reminder_minutes;
-      remind.onchange = () => sendControl("notification_policy_set", { questionReminderMinutes: Number(remind.value) });
-    }
-    box.textContent = "";
-    for (const service of policy.services || []) {
-      const entry = (policy.entries || []).find((e) => e.service === service && !e.chat && e.account !== "self");
-      const row = document.createElement("div");
-      row.className = "settings-field";
-      const label = document.createElement("label");
-      label.textContent = service;
-      const select = document.createElement("select");
-      for (const [value, text] of [["report", "Tell me as they come"], ["digest", "Collect into a digest"], ["important", "Tell only what is important"], ["silent", "Do not tell me"]]) {
-        select.add(new Option(text, value));
-      }
-      select.value = entry ? entry.mode : "report";
-      select.addEventListener("change", () => sendControl("notification_policy_set", { service, mode: select.value }));
-      row.append(label, select);
-      box.append(row);
-    }
-  }
   const voiceAutoSend = document.getElementById("voiceAutoSend");
   const continuousDialogueEnabled = document.getElementById("continuousDialogueEnabled");
   continuousDialogueEnabled.addEventListener("change", () => {
@@ -1841,10 +1795,6 @@
       return;
     }
 
-    if (evt.type === "visual_model_download_refused") {
-      setStatusBarText(evt.message, 15000);
-      return;
-    }
     if (evt.type === "visual_model_download_start") {
       // Pushed right after a purchase (or flushed at startup for one that
       // couldn't start immediately -- see main.py's own pending-downloads
@@ -2272,10 +2222,6 @@
     } else if (evt.op === "persona_reset") {
       if (!evt.ok) addBanner(`Could not reset profile: ${evt.stderr || "unknown error"}`);
       else sendControl("persona_get");
-    } else if (evt.op === "instructions_list" || evt.op === "instructions_forget") {
-      try { renderInstructions(JSON.parse(evt.stdout || "[]")); } catch { /* leave as-is */ }
-    } else if (evt.op === "notification_policy_get" || evt.op === "notification_policy_set") {
-      try { renderNotificationModes(JSON.parse(evt.stdout || "{}")); } catch { /* leave as-is */ }
     } else if (evt.op === "continuous_dialogue_get" || evt.op === "continuous_dialogue_set") {
       try {
         continuousDialogueEnabled.checked = !!JSON.parse(evt.stdout || "{}").enabled;
@@ -2430,8 +2376,6 @@
     sendControl("mcp_list");
     // edition:end
     sendControl("persona_get");
-    sendControl("instructions_list");
-    sendControl("notification_policy_get");
     sendControl("visual_mode_get");
       sendControl("continuous_dialogue_get");
     sendControl("local_stt_get");
@@ -3203,12 +3147,13 @@
     }
     // Stop means the voice too (2026-10-11): what is being said and what is queued behind
     // it belong to the turn being stopped, and the talking-head window goes with them.
-    stopActiveSpeech();
-    clearSpeechQueue();
-    dismissVisualWindow();
+    // The turn is stopped FIRST and the voice cleanups cannot get in its way (2026-12-03, the
+    // owner: the Stop button must work always): a throw in any of them used to skip the
+    // "interrupt" and the turn ran on, spending the person's money.
     // With no turn running the click was for the voice alone; "interrupt" then has
     // nothing to stop, and stopCurrentTurn would still rearrange the turn queue.
-    if (carolineStatus === "working" || carolineStatus === "recovering") stopCurrentTurn();
+    try { if (carolineStatus === "working" || carolineStatus === "recovering") stopCurrentTurn(); } catch (e) { console.error("stop: " + e); }
+    for (const quiet of [stopActiveSpeech, clearSpeechQueue, dismissVisualWindow]) { try { quiet(); } catch (e) { console.error("stop: " + e); } }
   });
   inputEl.addEventListener("input", autoGrow);
   inputEl.addEventListener("keydown", (e) => {
