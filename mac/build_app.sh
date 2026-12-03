@@ -5,9 +5,11 @@
 set -euo pipefail
 repo="$(cd "$(dirname "$0")/.." && pwd)"
 root="$1"; out="$2"; arch="${3:-arm64}"; identity="${4:--}"
+mkdir -p "$out"; out="$(cd "$out" && pwd)"   # signing steps change folder
 rid=osx-arm64; [ "$arch" = x86_64 ] && rid=osx-x64
 version="$(tr -d '[:space:]' < "$repo/backend-py/VERSION")"
-build="$(date +%Y%m%d%H%M)"
+# the stamp is the releasing machine's local time: a release built over the network passes it in
+build="${CAROLINE_BUILD:-$(date +%Y%m%d%H%M)}"
 app="$out/Caroline.app"
 res="$app/Contents/Resources"
 
@@ -37,6 +39,20 @@ sips -z 36 36 "$icon" --out "$res/MenuBar.png" >/dev/null
 entitlements="$repo/mac/shell/Caroline.entitlements"
 options=(--force --sign "$identity")
 [ "$identity" != - ] && options+=(--options runtime --timestamp --entitlements "$entitlements")
+# Native libraries packed in jars (signal-cli's): Apple's notary opens the archives and wants these signed too.
+if [ "$identity" != - ]; then
+  find "$res/runtime" -type f -name '*.jar' -print0 | while IFS= read -r -d '' jar; do
+    names="$(unzip -Z1 "$jar" | grep -E '\.(dylib|jnilib)$' || true)"
+    [ -n "$names" ] || continue
+    unpacked="$(mktemp -d)"
+    echo "$names" | while IFS= read -r name; do
+      unzip -q "$jar" "$name" -d "$unpacked"
+      codesign "${options[@]}" "$unpacked/$name"
+      (cd "$unpacked" && zip -q "$jar" "$name")
+    done
+    rm -rf "$unpacked"
+  done
+fi
 find "$res" -type f \( -perm -u+x -o -name '*.dylib' -o -name '*.so' -o -name '*.node' \) -print0 |
   while IFS= read -r -d '' file; do
     if file -b "$file" | grep -q Mach-O; then codesign "${options[@]}" "$file" >/dev/null 2>&1 || echo "could not sign $file"; fi
