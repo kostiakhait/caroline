@@ -550,7 +550,10 @@ async def _registry_agents() -> dict[str, dict[str, Any]]:
     if not _config.registry_url:
         return {}
     try:
-        reg = await _http.get(f"{_config.registry_url}/agents", timeout=10)
+        # Only live agents (2026-12-03): the Registry reports an agent inactive when its heartbeats stop, and a task or a
+        # catalog entry for a dead agent is never answered (2026-11-03, live: the OOM-killed old agents stayed in the
+        # bus catalog and the coordinator offered them).
+        reg = await _http.get(f"{_config.registry_url}/agents", params={"status": "active"}, timeout=10)
         reg.raise_for_status()
         return {a.get("uid"): a for a in reg.json()}
     except Exception as exc:  # noqa: BLE001 -- the caller still has what it read elsewhere
