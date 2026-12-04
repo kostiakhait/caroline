@@ -66,13 +66,19 @@ def test_load_config_needs_bus_and_uid(monkeypatch):
     assert config is not None and config.bus_url == "http://bus" and config.role == "writer"
 
 
-def test_chat_mode_defaults_to_sw_and_can_be_chosen(monkeypatch):
+def test_chat_mode_defaults_to_claude_and_the_organization_chooses(monkeypatch):
+    # Owner, 2026-12-03: "stop using SW mode"; the organization's engine (its settings) wins over the env.
+    import app.akinakes_org_settings as org
+    monkeypatch.setattr(org, "_org_engine", "")
     monkeypatch.delenv("AKINAKES_CHAT_MODE", raising=False)
-    assert ch.chat_mode() == "sw"
-    monkeypatch.setenv("AKINAKES_CHAT_MODE", "Claude")
     assert ch.chat_mode() == "claude"
+    monkeypatch.setenv("AKINAKES_CHAT_MODE", "OpenAI")
+    assert ch.chat_mode() == "openai"
     monkeypatch.setenv("AKINAKES_CHAT_MODE", "gpt")
-    assert ch.chat_mode() == "sw"
+    assert ch.chat_mode() == "claude"
+    monkeypatch.setattr(org, "_org_engine", "openai")
+    monkeypatch.setenv("AKINAKES_CHAT_MODE", "claude")
+    assert ch.chat_mode() == "openai"
 
 
 def test_result_is_a_reply_in_the_same_chain(channel):
