@@ -38,7 +38,7 @@ public sealed class XcfaFileTests : IDisposable
         {
             var offset = blobs.Position;
             blobs.Write(data);
-            return offset;
+            return offset + 16; // the blobs follow the 16-byte header
         }
 
         var baseOff = Append(BaseImageBytes);
@@ -117,7 +117,7 @@ public sealed class XcfaFileTests : IDisposable
         Assert.Equal(8, seg.Height);
         Assert.Equal(8, seg.Width);
         Assert.False(seg.Blink);
-        Assert.False(seg.IsSilence);
+        Assert.True(seg.IsSilence); // a present sil_mul marks silence even with "sil": false
         Assert.Equal(1f, seg.SilenceMul);
         Assert.Equal(MeanFeatures, seg.MeanFeatures);
         Assert.Equal(2, seg.Frames.Length);
