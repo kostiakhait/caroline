@@ -30,6 +30,7 @@ from app.chat_session import ChatSession, STARTUP_GREETING_NUDGE_TEMPLATE, clear
 from app.cli_control import auth_logout as cli_auth_logout, mcp_add as cli_mcp_add, mcp_list as cli_mcp_list, mcp_remove as cli_mcp_remove, spawn_auth_login as cli_spawn_auth_login
 # edition:end
 from app import product_role
+from app.filler_packs import ensure_filler_packs
 from app.durability import forget_unfinished_work, clear_pending_api_retry, clear_pending_one_shot_followup, clear_pending_operation, dehydrated_dir, has_chat_mode, load_chat_mode,load_tab_session_id, peek_pending_api_retry, peek_pending_one_shot_followup, peek_pending_operations, peek_pending_turn, save_chat_mode, unwrap_resume_note
 from app.archive_prune import prune_workspace_archives
 from app.stt_adaptation import apply_adaptation, observe_user_message
@@ -354,6 +355,7 @@ async def _start_model_downloads(send) -> None:
     """Once per backend process, for the first window: downloads that were waiting, then the selected character's models."""
     for name in BUILTIN_MODEL_NAMES:
         drop_legacy_model_safely(name)
+    _spawn_model_downloads(ensure_filler_packs())
     # A purchased model bought with no window open (or still unfinished when the app closed).
     for name in list(load_pending_visual_model_downloads()):
         if (Path(models_dir()) / f"{name}{MODEL_EXT}").exists():
@@ -1965,6 +1967,8 @@ async def _handle_control_request_inner(
             # persona needs (both its A and B day-parity files) is actually
             # on disk, not just this one.
             remove_pending_builtin_download(WORKSPACE_DIR, model_name)
+            if ok:
+                _spawn_model_downloads(ensure_filler_packs())
             # The models are also fetched in the background at every start, whether or not Visual Mode is on (see
             # visual_mode.BackgroundDownloads): the feature is switched on here ONLY when the Settings toggle asked for it
             # (enableWhenReady), never because a file happened to arrive.
