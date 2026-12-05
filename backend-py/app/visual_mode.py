@@ -36,6 +36,31 @@ VisualModelSource = Literal["caroline", "peter"]
 BUILTIN_MODELS_BASE_URL = "https://downloader.multi-portal.org/apps/caroline/models"
 BUILTIN_MODEL_NAMES = frozenset({"CarolineA", "CarolineB", "PeterA", "PeterB"})
 
+# Models are downloaded as .fxa (a tenth of the size of the .xcfa of the same voice, the same picture; 2026-12-05). A machine
+# that still holds the old .xcfa keeps using it until the .fxa has arrived and been verified; then the .xcfa is removed.
+MODEL_EXT = ".fxa"
+LEGACY_MODEL_EXT = ".xcfa"
+
+
+def model_file(name: str) -> Path | None:
+    """The file that backs a model now: its .fxa, else a legacy .xcfa, else None."""
+    base = Path(models_dir())
+    for ext in (MODEL_EXT, LEGACY_MODEL_EXT):
+        if (base / f"{name}{ext}").exists():
+            return base / f"{name}{ext}"
+    return None
+
+
+def drop_legacy_model(name: str) -> bool:
+    """Removes the old .xcfa of a model whose .fxa is on disk. True if one was removed."""
+    base = Path(models_dir())
+    old = base / f"{name}{LEGACY_MODEL_EXT}"
+    if (base / f"{name}{MODEL_EXT}").exists() and old.exists():
+        old.unlink()
+        log_event("engine", "visual_model_legacy_removed", model_name=name)
+        return True
+    return False
+
 
 def _settings_path(workspace_dir: str) -> Path:
     return Path(workspace_dir) / "visualMode.json"
@@ -148,8 +173,8 @@ def resolve_visual_model(workspace_dir: str) -> dict | None:
     all (see that function's own doc comment)."""
     override_name = get_active_visual_model_override(workspace_dir)
     if override_name:
-        override_path = Path(models_dir()) / f"{override_name}.xcfa"
-        if override_path.exists():
+        override_path = model_file(override_name)
+        if override_path is not None:
             log_event("engine", "visual_mode_resolve_model", source="purchased", model_name=override_name, model_path=str(override_path), available=True)
             return {"source": "purchased", "variant": None, "modelPath": str(override_path)}
         # Activated but the file isn't actually on disk yet (download still
@@ -163,11 +188,12 @@ def resolve_visual_model(workspace_dir: str) -> dict | None:
         return None
 
     variant = "A" if datetime.now().day % 2 == 0 else "B"
-    file_name = f"{'Caroline' if persona.profile_key == 'caroline' else 'Peter'}{variant}.xcfa"
-    model_path = str(Path(models_dir()) / file_name)
-    if not Path(model_path).exists():
-        log_event("engine", "visual_mode_resolve_model", model_path=model_path, available=False)
+    name = f"{'Caroline' if persona.profile_key == 'caroline' else 'Peter'}{variant}"
+    found = model_file(name)
+    if found is None:
+        log_event("engine", "visual_mode_resolve_model", model_path=str(Path(models_dir()) / f"{name}{MODEL_EXT}"), available=False)
         return None
+    model_path = str(found)
 
     log_event("engine", "visual_mode_resolve_model", source=persona.profile_key, variant=variant, model_path=model_path, available=True)
     return {"source": persona.profile_key, "variant": variant, "modelPath": model_path}
@@ -198,9 +224,10 @@ def _builtin_names_for_profile(workspace_dir: str) -> list[str]:
 
 def missing_builtin_models(workspace_dir: str) -> list[str]:
     """Which of the current persona's two day-parity files (both needed --
-    see resolve_visual_model's own A/B rotation) aren't on disk yet."""
+    see resolve_visual_model's own A/B rotation) are not on disk yet as .fxa
+    (a legacy .xcfa still works but is replaced by the download)."""
     base = Path(models_dir())
-    return [name for name in _builtin_names_for_profile(workspace_dir) if not (base / f"{name}.xcfa").exists()]
+    return [name for name in _builtin_names_for_profile(workspace_dir) if not (base / f"{name}{MODEL_EXT}").exists()]
 
 
 # A model is fetched only when the disk has this many times what is still to be downloaded (2026-12-02), on every platform.
@@ -225,7 +252,7 @@ def _space_problem(files: list[tuple[str, str]]) -> str | None:
     try:
         left = 0
         for name, url in files:
-            partial = base / f"{name}.xcfa.downloading"
+            partial = base / f"{name}{MODEL_EXT}.downloading"
             left += max(0, _remote_size(url) - (partial.stat().st_size if partial.exists() else 0))
         free = _free_bytes()
     except Exception as exc:
@@ -247,7 +274,7 @@ async def space_problem(files: list[tuple[str, str]]) -> str | None:
 
 
 async def builtin_space_problem(names: list[str]) -> str | None:
-    return await space_problem([(name, f"{BUILTIN_MODELS_BASE_URL}/{name}.xcfa") for name in names])
+    return await space_problem([(name, f"{BUILTIN_MODELS_BASE_URL}/{name}{MODEL_EXT}") for name in names])
 
 
 def download_refused_message(problem: str) -> dict:
@@ -260,8 +287,8 @@ def builtin_download_message(name: str) -> dict:
     return {
         "type": "visual_model_download_start",
         "modelName": name,
-        "url": f"{BUILTIN_MODELS_BASE_URL}/{name}.xcfa",
-        "shaUrl": f"{BUILTIN_MODELS_BASE_URL}/{name}.xcfa.sha256",
+        "url": f"{BUILTIN_MODELS_BASE_URL}/{name}{MODEL_EXT}",
+        "shaUrl": f"{BUILTIN_MODELS_BASE_URL}/{name}{MODEL_EXT}.sha256",
     }
 
 
@@ -357,8 +384,8 @@ async def trigger_builtin_download_now(name: str) -> bool:
         await send({
             "type": "visual_model_download_start",
             "modelName": name,
-            "url": f"{BUILTIN_MODELS_BASE_URL}/{name}.xcfa",
-            "shaUrl": f"{BUILTIN_MODELS_BASE_URL}/{name}.xcfa.sha256",
+            "url": f"{BUILTIN_MODELS_BASE_URL}/{name}{MODEL_EXT}",
+            "shaUrl": f"{BUILTIN_MODELS_BASE_URL}/{name}{MODEL_EXT}.sha256",
         })
         log_event("engine", "visual_model_builtin_download_triggered", model_name=name)
         return True

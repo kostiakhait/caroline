@@ -11,7 +11,7 @@ pack too. Output: <out>/<ModelName>-clips.tar, one per model.
 
     python tools/build_filler_clips.py --bridge <XcfaBridge.dll> --models <dir with *.xcfa> --out <dir>
                                        [--only CarolineB] [--height 480]
-Needs `dotnet` and ffmpeg on the machine, and the .xcfa files. Takes ~1-2 s of CPU per clip."""
+Needs `dotnet` and ffmpeg on the machine, and the .fxa (or .xcfa) files. Takes ~1-2 s of CPU per clip."""
 
 from __future__ import annotations
 
@@ -61,7 +61,7 @@ def build_one(bridge: str, model_path: Path, fillers: list[str], cache_dir: Path
 def main() -> int:
     parser = argparse.ArgumentParser()
     parser.add_argument("--bridge", required=True, help="path of XcfaBridge.dll")
-    parser.add_argument("--models", required=True, help="folder with CarolineA.xcfa ... PeterB.xcfa")
+    parser.add_argument("--models", required=True, help="folder with CarolineA.fxa ... PeterB.fxa (or .xcfa)")
     parser.add_argument("--out", required=True)
     parser.add_argument("--only", help="a single model name")
     parser.add_argument("--height", type=int, default=480)
@@ -75,7 +75,7 @@ def main() -> int:
     out = Path(args.out)
     out.mkdir(parents=True, exist_ok=True)
     for name in ([args.only] if args.only else MODELS):
-        model = Path(args.models) / f"{name}.xcfa"
+        model = next((m for m in (Path(args.models) / f"{name}.fxa", Path(args.models) / f"{name}.xcfa") if m.exists()), Path(args.models) / f"{name}.fxa")
         if not model.exists():
             print(f"{name}: {model} is missing, skipped")
             continue

@@ -105,7 +105,9 @@ from app.visual_mode import (
     BUILTIN_MODELS_BASE_URL,
     add_pending_builtin_download,
     background_downloads,
+    MODEL_EXT,
     builtin_download_message,
+    drop_legacy_model,
     is_enable_when_ready,
     is_visual_mode_enabled,
     load_pending_builtin_downloads,
@@ -338,14 +340,26 @@ async def _start_background_model(send, name: str | None) -> None:
     await send(builtin_download_message(name))
 
 
+def drop_legacy_model_safely(name: str) -> bool:
+    """The old .xcfa goes once the verified .fxa is there. A file the renderer still holds open (Windows) stays and is
+    removed at the next start (_start_model_downloads)."""
+    try:
+        return drop_legacy_model(name)
+    except OSError as exc:
+        log_event("engine", "visual_model_legacy_remove_failed", model_name=name, error=str(exc))
+        return False
+
+
 async def _start_model_downloads(send) -> None:
     """Once per backend process, for the first window: downloads that were waiting, then the selected character's models."""
+    for name in BUILTIN_MODEL_NAMES:
+        drop_legacy_model_safely(name)
     # A purchased model bought with no window open (or still unfinished when the app closed).
     for name in list(load_pending_visual_model_downloads()):
-        if (Path(models_dir()) / f"{name}.xcfa").exists():
+        if (Path(models_dir()) / f"{name}{MODEL_EXT}").exists():
             remove_pending_visual_model_download(name)
             continue
-        url = f"{FACE_ANIMATION_BASE_URL}{name}.xcfa"
+        url = f"{FACE_ANIMATION_BASE_URL}{name}{MODEL_EXT}"
         problem = await space_problem([(name, url)])
         if problem:
             await send(download_refused_message(problem))
@@ -1941,6 +1955,9 @@ async def _handle_control_request_inner(
         ok = bool(parsed.get("ok"))
         error = parsed.get("error")
         log_event("engine", "visual_model_download_done", model_name=model_name, ok=ok, error=error)
+        if ok and model_name and drop_legacy_model_safely(model_name) and send is not None and is_visual_mode_enabled(WORKSPACE_DIR):
+            # The old .xcfa was the file in use: point the host at the .fxa that replaced it.
+            await send({"type": "visual_mode_config", "enabled": True, "modelPath": (resolve_visual_model(WORKSPACE_DIR) or {}).get("modelPath")})
         if model_name in BUILTIN_MODEL_NAMES:
             # The Settings-toggle-triggered download (visual_mode_set above),
             # not a purchased model -- tracked in its own pending list, and

@@ -25,6 +25,7 @@ vendor/XcfaRenderer/XcfaRenderer.Tests/obj/
 # in the checkout anyway (ModelsInstaller downloads them straight from the
 # release server at install time). Kept locally for dev/testing only.
 art/models/*.xcfa
+art/models/*.fxa
 art/models/*.cfa
 
 # --- Python ----------------------------------------------------------------

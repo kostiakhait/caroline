@@ -368,7 +368,7 @@ enum ModelDownloader {
             if head.count == 64 && head.allSatisfy(\.isHexDigit) { expected = head }
         }
         try FileManager.default.createDirectory(at: Paths.models, withIntermediateDirectories: true)
-        let destination = Paths.models.appendingPathComponent("\(name).xcfa")
+        let destination = Paths.models.appendingPathComponent("\(name).fxa")
         let partial = destination.appendingPathExtension("downloading")
         for attempt in 1...5 {
             do {

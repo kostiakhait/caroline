@@ -34,8 +34,20 @@ def test_only_the_selected_characters_two(ws):
 def test_what_is_on_disk_is_skipped(ws):
     workspace, models = ws
     models.mkdir()
-    (models / "CarolineA.xcfa").write_bytes(b"x")
+    (models / "CarolineA.fxa").write_bytes(b"x")
     assert vm.missing_builtin_models(workspace) == ["CarolineB"]
+
+
+def test_a_legacy_xcfa_works_until_the_fxa_replaces_it(ws):
+    workspace, models = ws
+    models.mkdir()
+    (models / "CarolineA.xcfa").write_bytes(b"x")
+    assert vm.model_file("CarolineA") == models / "CarolineA.xcfa"
+    assert "CarolineA" in vm.missing_builtin_models(workspace)        # still to be downloaded as .fxa
+    assert not vm.drop_legacy_model("CarolineA")                      # no .fxa yet: the old file stays
+    (models / "CarolineA.fxa").write_bytes(b"y")
+    assert vm.model_file("CarolineA") == models / "CarolineA.fxa"
+    assert vm.drop_legacy_model("CarolineA") and not (models / "CarolineA.xcfa").exists()
 
 
 def test_one_at_a_time_each_finished_file_starts_the_next(ws):
@@ -81,7 +93,7 @@ def test_twice_what_is_left_must_be_free(ws, monkeypatch, free, partial, refused
     _, models = ws
     models.mkdir()
     if partial:
-        (models / "CarolineA.xcfa.downloading").write_bytes(b"x" * partial)
+        (models / "CarolineA.fxa.downloading").write_bytes(b"x" * partial)
     monkeypatch.setattr(vm, "_remote_size", lambda _url: 12)
     monkeypatch.setattr(vm, "_free_bytes", lambda: free)
     problem = vm._space_problem([("CarolineA", "u1"), ("CarolineB", "u2")])
@@ -107,14 +119,14 @@ def test_nothing_missing_nothing_started(ws):
     workspace, models = ws
     models.mkdir()
     for n in ("CarolineA", "CarolineB"):
-        (models / f"{n}.xcfa").write_bytes(b"x")
+        (models / f"{n}.fxa").write_bytes(b"x")
     assert vm.BackgroundDownloads().begin(workspace, set()) is None
 
 
 def test_the_message_is_the_one_the_host_downloads_from():
     m = vm.builtin_download_message("PeterA")
     assert m["type"] == "visual_model_download_start" and m["modelName"] == "PeterA"
-    assert m["url"].endswith("/models/PeterA.xcfa") and m["shaUrl"].endswith("/PeterA.xcfa.sha256")
+    assert m["url"].endswith("/models/PeterA.fxa") and m["shaUrl"].endswith("/PeterA.fxa.sha256")
 
 
 def test_enabling_is_a_separate_wish_that_a_download_never_sets(ws):
