@@ -740,7 +740,7 @@ public static class Renderer
                 }
             }
 
-            var flows = SegmentFlows(xcfa, segMeta, segFrames, outW, outH);
+            var flows = SegmentFlows(xcfa, segMeta, segFrames, interpPerPair, outW, outH);
 
             var lastRendered = segFrames[0];
             var segSilenceCnt = 0;
@@ -857,11 +857,12 @@ public static class Renderer
     /// of _get_segment_flows: an .fxa stores none, so they are computed from
     /// the segment's decoded frames.
     /// </summary>
-    private static (float[,,] Ab, float[,,] Ba)[] SegmentFlows(XcfaFile xcfa, XcfaSegment seg, Frame[] frames, int outW, int outH)
+    private static (float[,,] Ab, float[,,] Ba)[] SegmentFlows(XcfaFile xcfa, XcfaSegment seg, Frame[] frames, int interpPerPair, int outW, int outH)
     {
         if (seg.Flows.Length == 0)
         {
             var live = new (float[,,], float[,,])[Math.Max(0, frames.Length - 1)];
+            if (interpPerPair <= 1) return live; // only stored frames are shown: no flow is ever read
             Parallel.For(0, live.Length, new ParallelOptions { MaxDegreeOfParallelism = Math.Min(8, Environment.ProcessorCount) },
                 i => live[i] = Transition.PairFlows(frames[i], frames[i + 1]));
             return live;
