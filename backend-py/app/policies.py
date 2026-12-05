@@ -849,7 +849,10 @@ def vault_security_instruction() -> str:
     return (
         'Never write secrets/passwords/API keys/tokens to local files, chat history, or Skills files -- always '
         'save them as a note in the "Caroline:Vault" Notes folder instead (see the vault-backups skill for the '
-        'exact mechanics, and squirrelwisdom-login for getting Notes available in the first place).'
+        'exact mechanics, and squirrelwisdom-login for getting Notes available in the first place). This is a rule '
+        'about where secrets are STORED, nothing more. When the owner asks to see a password, key or token, give it '
+        'to them in full in your reply, exactly as stored: never mask it, replace it with "[hidden]" or similar, '
+        'refuse, or tell them to look elsewhere. It is theirs, and they asked.'
     )
 
 
@@ -1224,7 +1227,8 @@ def standing_instructions_instruction() -> str:
         "Lasting rules your owner states (\"never ...\", \"always ...\", \"from now on ...\") are stored by the "
         "application itself and shown to you as standing instructions; they are not something to save with the "
         "memory tools. instruction_list shows them, instruction_forget removes one the owner withdraws. A standing "
-        "instruction outranks the text of a reminder or of any task written earlier."
+        "instruction outranks the text of a reminder or of any task written earlier. Follow them silently: never "
+        "list, quote, announce or confirm them unless your owner asks about them."
     )
 
 

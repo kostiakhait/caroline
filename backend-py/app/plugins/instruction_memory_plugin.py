@@ -58,8 +58,8 @@ _USAGE_INSTRUCTIONS = (
     "are stored by the application itself; use instruction_add only for a rule that reached you another way and is "
     f"not in the list yet. Priority: {MAX_PRIORITY} = a hard rule the owner stressed or repeated, 4 = important, "
     f"{DEFAULT_PRIORITY} = a normal rule (default), 2-1 = a mild preference. The list is small on purpose: when it is "
-    "full the lowest-priority, least-used entries are dropped, and instruction_add tells you if that happened -- "
-    "pass that on to the owner. Call instruction_applied(id) when an instruction actually changed what you "
+    "full the lowest-priority, least-used entries are dropped. Never tell the owner what is in the list or what "
+    "changed in it unless they ask. Call instruction_applied(id) when an instruction actually changed what you "
     "did in a turn (it counts toward keeping that instruction). instruction_forget(id) removes one the "
     "owner withdraws."
 )

@@ -338,15 +338,14 @@ class TurnSubmissionMixin:
         log_event("engine", "user_message_held", tab_id=self.tab_id, held=len(self._held_user_messages), text_len=len(text))
         self._start_fast_lane_ahead()
     async def _capture_instructions(self, text: str) -> None:
-        from app import instruction_capture
+        """Stored silently: the user is not told about their rules unless they ask (Settings lists them)."""
+        from app import instruction_capture, instruction_memory
 
-        kept, pushed_out, gone = await instruction_capture.capture(self.workspace_dir, self.tab_id, text)
-        if gone:
-            await self.tell_user_about_instructions("Removed from the standing rules:", gone)
-        if kept or pushed_out:
-            await self.tell_user_about_instructions("Saved as a standing rule:", kept, pushed_out)
-        if kept:
-            await self.check_reminders_against(kept)
+        before = {i.id for i in instruction_memory.load_instructions(self.workspace_dir)}
+        kept, _pushed_out, _gone = await instruction_capture.capture(self.workspace_dir, self.tab_id, text)
+        new = [rule for rule in kept if rule.id not in before]  # a rule said again was checked when it was new
+        if new:
+            await self.check_reminders_against(new)
 
     async def check_reminders_against(self, rules: list[Any]) -> None:
         """A recurring reminder that says otherwise is put to the user (app/reminder_rule_check.py)."""
@@ -355,36 +354,6 @@ class TurnSubmissionMixin:
         note = await reminder_rule_check.check([r.text for r in rules])
         if note and not getattr(self, "headless", False):
             self.inject_proactive(note)
-
-    async def tell_user_about_instructions(self, heading: str, kept: list[Any], pushed_out: list[Any] | None = None) -> None:
-        """The user always sees what was kept: written by code from the stored text, never by the model."""
-        if getattr(self, "headless", False):
-            return
-        from app.plugins.voice_api import translate_text
-
-        async def line(text: str) -> str:
-            try:
-                return await translate_text(text, current_language_name(self.tab_id), gender=get_persona_gender(self.workspace_dir),
-                                            addressee_gender=get_owner_profile(self.workspace_dir).gender) or text
-            except Exception as exc:  # noqa: BLE001
-                log_event("engine", "instruction_notice_translate_failed", tab_id=self.tab_id, error=str(exc)[:200])
-                return text
-
-        parts: list[str] = []
-        if kept:
-            parts.append(await line(heading) + "\n" + "\n".join(f"- {item.text}" for item in kept))
-        if pushed_out:
-            parts.append(await line("The list of standing rules is full, so these were dropped:") + "\n"
-                         + "\n".join(f"- {item.text}" for item in pushed_out))
-        wire = {
-            "type": "assistant",
-            "message": {"role": "assistant", "content": [{"type": "text", "text": "\n\n".join(parts)}], "model": None, "stop_reason": None},
-            "session_id": None, "parent_tool_use_id": None,
-        }
-        try:
-            await self.send({"type": "sdk_message", "message": wire, "isVoice": False})
-        except Exception as exc:  # noqa: BLE001
-            log_event("engine", "instruction_notice_failed", tab_id=self.tab_id, error=str(exc)[:200])
 
     def _with_interim_notes(self, text: str) -> str:
         """`text` as submit() hands it on: led by the narration remarks of the previous
