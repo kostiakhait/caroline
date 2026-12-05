@@ -31,7 +31,7 @@ MODELS = ("CarolineA", "CarolineB", "PeterA", "PeterB")
 def build_one(bridge: str, model_path: Path, fillers: list[str], cache_dir: Path, height: int, ffmpeg: str) -> tuple[int, float]:
     cache_dir.mkdir(parents=True, exist_ok=True)
     env = dict(os.environ, XCFA_CLIP_CACHE=str(cache_dir))
-    proc = subprocess.Popen(["dotnet", bridge], stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, text=True, bufsize=1, env=env)
+    proc = subprocess.Popen(([bridge] if bridge.lower().endswith(".exe") else ["dotnet", bridge]), stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, text=True, bufsize=1, env=env)
 
     def send(payload: dict) -> None:
         assert proc.stdin
@@ -60,7 +60,7 @@ def build_one(bridge: str, model_path: Path, fillers: list[str], cache_dir: Path
 
 def main() -> int:
     parser = argparse.ArgumentParser()
-    parser.add_argument("--bridge", required=True, help="path of XcfaBridge.dll")
+    parser.add_argument("--bridge", required=True, help="path of XcfaBridge.dll (run with dotnet) or of a self-contained XcfaBridge.exe")
     parser.add_argument("--models", required=True, help="folder with CarolineA.fxa ... PeterB.fxa (or .xcfa)")
     parser.add_argument("--out", required=True)
     parser.add_argument("--only", help="a single model name")
