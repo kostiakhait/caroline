@@ -83,4 +83,11 @@ async def important_numbers(rules: list[str], messages: list[dict[str, str]]) ->
     output = (result or {}).get("output")
     if (result or {}).get("status") != "ok" or not isinstance(output, dict) or verify_importance(given, output):
         return None
-    return set(output["important"])
+    from app.microagents.mail_muted import is_muted
+
+    # The judge sees many letters and rules at once and misses rules; each letter it calls important is asked alone.
+    kept = set()
+    for n in output["important"]:
+        if not await is_muted(rules, messages[n - 1]):
+            kept.add(n)
+    return kept
