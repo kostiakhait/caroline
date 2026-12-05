@@ -22,6 +22,7 @@ if sys.platform == "darwin":
 from app.main import PORT, REMOTE_PORT, app  # noqa: E402
 from app.logging_setup import log_event  # noqa: E402
 from app.skills_seed import seed_skills  # noqa: E402
+from app import desktop_host, ferret_skills  # noqa: E402
 from app.workspace_dir import WORKSPACE_DIR  # noqa: E402
 
 if __name__ == "__main__":
@@ -35,6 +36,8 @@ if __name__ == "__main__":
 
     log_event("engine", "starting", port=PORT, remote_port=REMOTE_PORT, workspace_dir=WORKSPACE_DIR)
     seed_skills(WORKSPACE_DIR)
+    if desktop_host.is_desktop():
+        ferret_skills.seed(WORKSPACE_DIR)
     # Bug fix (2026-09-27), per explicit instruction, found live (backend
     # crash-looping on startup, "ModuleNotFoundError: No module named
     # 'app.local_tts_launcher'"): main.py's OWN __main__ block (dead code

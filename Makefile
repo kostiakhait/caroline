@@ -74,6 +74,8 @@ WWWROOT_DIR := $(CAROLINE_DIR)/wwwroot
 OUT_LINUX := $(BUILD_ROOT)/dist-linux
 OUT_INTELLICAT := $(BUILD_ROOT)/dist-intellicat
 PYTHON ?= python
+# The Ferret engine's skills shipped with the app (app/ferret_skills.py refreshes them afterwards)
+FERRET_SKILLS_URL := https://ferret3d.com/help/skills/ferret-skills.zip
 # the maintainer-only deploy rules (paths of that machine); a build on another host passes DEPLOY_MK=/dev/null
 DEPLOY_MK ?= deploy.mk
 
@@ -173,6 +175,7 @@ $(OUT)/.backend-py.stamp: $(BACKEND_PY_SRC) $(SKILLS_SRC)
 	find "$(OUT)/backend-py/app" -type d -name __pycache__ -exec rm -rf {} + 2>/dev/null || true
 	rm -rf "$(OUT)/backend-py/skills-src"
 	cp -r "$(BACKEND_PY_DIR)/skills-src" "$(OUT)/backend-py/skills-src"
+	curl -fsSL -o "$(OUT)/backend-py/ferret-skills.zip" "$(FERRET_SKILLS_URL)"
 	touch -m "$@"
 
 # Caroline's own web-search browser (app/web_browser.py, decided 2026-10-23: "вшить
@@ -225,6 +228,7 @@ $(OUT_LINUX)/linux-shell/caroline_shell.py: $(LINUX_SHELL_SRC) $(filter %/wwwroo
 	cp "$(BACKEND_PY_DIR)/VERSION" "$(OUT_LINUX)/backend-py/VERSION"
 	cp "$(BACKEND_PY_DIR)/requirements-linux.txt" "$(OUT_LINUX)/backend-py/requirements-linux.txt"
 	cp -r "$(BACKEND_PY_DIR)/skills-src" "$(OUT_LINUX)/backend-py/skills-src"
+	curl -fsSL -o "$(OUT_LINUX)/backend-py/ferret-skills.zip" "$(FERRET_SKILLS_URL)"
 	find "$(OUT_LINUX)/backend-py/app" -type d -name __pycache__ -exec rm -rf {} + 2>/dev/null || true
 	find "$(OUT_LINUX)/linux-shell" -type d -name __pycache__ -exec rm -rf {} + 2>/dev/null || true
 	@echo "--- camerlengo (small-model primary path, vendored once -- see the Windows build's own stamp rule for why) ---"

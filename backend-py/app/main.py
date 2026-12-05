@@ -27,7 +27,7 @@ from app import pseudo_tab
 from app.session_context import register_sessions_getter
 from app.chat_session import ChatSession, STARTUP_GREETING_NUDGE_TEMPLATE, clear_tab_disk_state, current_language_name, refresh_language_in_background
 # edition:cut claude cli
-from app.cli_control import auth_logout as cli_auth_logout, mcp_add as cli_mcp_add, mcp_list as cli_mcp_list, mcp_remove as cli_mcp_remove, spawn_auth_login as cli_spawn_auth_login
+from app.cli_control import auth_logout as cli_auth_logout, mcp_add as cli_mcp_add, mcp_list as cli_mcp_list, mcp_remove as cli_mcp_remove, open_web_url as cli_open_web_url, spawn_auth_login as cli_spawn_auth_login
 # edition:end
 from app import product_role
 from app.filler_packs import ensure_filler_packs
@@ -761,6 +761,10 @@ async def _start_ratatosk_background_loops() -> None:
     asyncio.create_task(settings_mirror.run_forever(WORKSPACE_DIR))
     # The memory backup to Notes, by code, no model (app/vault_backup.py): restore after a login, then hourly.
     asyncio.create_task(vault_backup.run_forever(WORKSPACE_DIR))
+    # The Ferret engine's skills, refreshed from the site at start and every hour (app/ferret_skills.py).
+    from app import desktop_host, ferret_skills
+    if desktop_host.is_desktop():
+        asyncio.create_task(ferret_skills.run_forever(WORKSPACE_DIR))
     # The update client (app/update_service.py): looks for a signed release, downloads and verifies it; the platform installs it. CAROLINE_UPDATE_DISABLE=1: off.
     if os.environ.get("CAROLINE_UPDATE_DISABLE") != "1":
         asyncio.create_task(update_service.run_forever())
@@ -876,7 +880,6 @@ async def _migrate_past_instructions() -> None:
         if found is None:
             await asyncio.sleep(600)
         elif found:
-            await session.tell_user_about_instructions("These are rules you gave me before; from now on they always apply:", found)
             await session.check_reminders_against(found)
 
 
@@ -2057,6 +2060,9 @@ async def _handle_control_request_inner(
             return {"type": "control_response", "op": op, "ok": False, "stderr": str(exc), "requestId": request_id}
         log_event("engine", "auth_status", ok=r["code"] == 0)
         return {"type": "control_response", "op": op, "ok": r["code"] == 0, "stdout": r["stdout"], "stderr": r["stderr"], "requestId": request_id}
+    if op == "open_url":
+        ok = cli_open_web_url(str(parsed.get("url") or ""))
+        return {"type": "control_response", "op": op, "ok": ok, "requestId": request_id}
     if op == "auth_login":
         log_event("engine", "auth_login_spawning")
 

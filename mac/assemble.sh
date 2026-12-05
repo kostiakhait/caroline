@@ -16,6 +16,7 @@ BACKEND="$SRC/backend-py"
 rm -rf "$ROOT/backend-py" "$ROOT/wwwroot" "$ROOT/SplashBanners"
 mkdir -p "$ROOT/backend-py/camerlengo" "$ROOT/SplashBanners"
 rsync -a --exclude __pycache__ "$BACKEND/app" "$BACKEND/skills-src" "$ROOT/backend-py/"
+curl -fsSL -o "$ROOT/backend-py/ferret-skills.zip" https://ferret3d.com/help/skills/ferret-skills.zip
 cp "$BACKEND/run_server.py" "$BACKEND/supervisor.py" "$BACKEND/VERSION" "$BACKEND/requirements-mac.txt" "$ROOT/backend-py/"
 for f in AI Cache Logger JSONStorage Microagent Config; do
   cp "$BACKEND/camerlengo-vendor-stubs/$f.py" "$ROOT/backend-py/camerlengo/"

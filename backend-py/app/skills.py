@@ -160,6 +160,11 @@ def catalog_clause(workspace_dir: str) -> str:
     skills = catalog(workspace_dir)
     if not skills:
         return ""
+    # The Ferret library is large: only its router is listed, it names the others (use_skill finds them all).
+    from app import ferret_skills
+
+    library = ferret_skills.library_dir(workspace_dir)
+    skills = [s for s in skills if library not in s.folder.parents or s.name == ferret_skills.ROUTER]
     return (
         "Your skills -- written instructions for particular kinds of work, one line each (name: when to use it). "
         "When the task matches a skill's description, call use_skill(name) FIRST and follow what it says; it may "
