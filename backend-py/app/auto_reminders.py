@@ -1,6 +1,11 @@
 """Automatic reminders from the owner's dialogue and from the correspondence (2026-11-20, owner's order): significant
 events are never left to chance. A reminder is set at once (no question), and the owner gets one line about it.
 
+2026-12-04, owner: too many junk reminders. The owner's message is judged together with the dialogue before it (an order
+to do something now, a quote of Caroline's report, a thing reported done is no reminder); of a messenger note only the
+correspondents' own words are judged, never Caroline's instructions to herself; a one-time code or a short-lived
+sign-in or password link never becomes a reminder; the notice says it is the owner who will be reminded, and when.
+
 Flow: the text (a message of the owner; a letter or messenger note Caroline read) -> reminder.extract judges what is
 significant -> code schedules each through the scheduler (whose reminder.advisor refuses a duplicate of an existing
 reminder) -> one notice line to the tab's window. A text is looked at once: its hash is remembered
@@ -12,6 +17,7 @@ from __future__ import annotations
 import asyncio
 import hashlib
 import json
+import re
 from datetime import datetime
 from pathlib import Path
 from typing import Any
@@ -20,6 +26,12 @@ from app.logging_setup import log_event
 
 SEEN_KEEP = 800
 MIN_TEXT_CHARS = 25
+CONTEXT_ENTRIES = 6
+CONTEXT_CHARS = 6000
+# A link that signs in, resets or verifies: it is used at once or not at all, so there is nothing to remind of.
+_CREDENTIAL_LINK = re.compile(r"https?://\S*(?:passw|reset|verif|magic|otp|activat)\S*", re.IGNORECASE)
+# What a correspondent wrote, between the markers of app/untrusted_text.third_party_text.
+_THEIR_WORDS = re.compile(r"<<<MESSAGE ([0-9a-f]+)\n(.*?)\nMESSAGE \1>>>", re.DOTALL)
 # Text that is machinery, not something the owner or a correspondent said.
 _SKIP_PREFIXES = ("⏰ Reminder due", "[Internal", "[Your context", "State check", "Check whether you actually finished")
 
@@ -54,12 +66,51 @@ def worth_looking_at(text: str) -> bool:
     return len(text) >= MIN_TEXT_CHARS and not text.startswith(_SKIP_PREFIXES)
 
 
-async def _extract(text: str, source: str) -> list[dict[str, Any]]:
+def correspondence_of_note(note: str) -> str:
+    """Only what the correspondents wrote in an incoming-message note, each with its header line (who, where, when).
+    The rest of a note is Caroline's instructions to herself. A note whose channel does not mark the words off is returned whole."""
+    parts = []
+    end = 0
+    for match in _THEIR_WORDS.finditer(note or ""):
+        before = note[end:match.start()].strip().splitlines()
+        header = before[-1] if before else ""
+        parts.append(f"{header.lstrip('[')}\n{match.group(2)}")
+        end = match.end()
+    return "\n\n".join(parts) or (note or "")   # a channel that does not mark the words off: the whole note, as before
+
+
+def recent_dialogue(workspace_dir: str, tab_id: str | None, text: str) -> str:
+    """The dialogue the owner's message `text` answers, oldest first, as the window showed it."""
+    from app import dialogue_log
+
+    try:
+        entries = [e for e in dialogue_log.read_entries(workspace_dir, tab_id or "1")
+                   if e.get("role") in (dialogue_log.USER, dialogue_log.ASSISTANT) and e.get("kind") != dialogue_log.WITHHELD
+                   and (e.get("text") or "").strip() != text.strip()]
+    except Exception as exc:  # noqa: BLE001 -- judged without it
+        log_event("engine", "auto_reminder_context_failed", tab_id=tab_id, error=str(exc)[:200])
+        return ""
+    lines = [f"{'OWNER' if e['role'] == dialogue_log.USER else 'SECRETARY'}: {e.get('text') or ''}"
+             for e in entries[-CONTEXT_ENTRIES:]]
+    return "\n\n".join(lines)[-CONTEXT_CHARS:]
+
+
+def is_credential(item: dict[str, Any]) -> bool:
+    return item.get("one_time_credential") is True or bool(_CREDENTIAL_LINK.search(str(item.get("note") or "")))
+
+
+def _notice_line(item: dict[str, Any]) -> str:
+    when = datetime.fromisoformat(item["remind_at_iso"]).astimezone().strftime("%Y-%m-%d %H:%M")
+    return f"⏰ I will remind you on {when}: {item['note']} ({item['event']})."
+
+
+async def _extract(text: str, source: str, context: str = "") -> list[dict[str, Any]]:
     from app.microagents.reminder_extract import REMINDER_EXTRACT
     from app.plugins.voice_api import _run_local_microagent
 
     result = await _run_local_microagent(REMINDER_EXTRACT, "app.microagents.reminder_extract",
-                                         {"text": text, "source": source, "now": datetime.now().astimezone().isoformat(timespec="minutes")})
+                                         {"text": text, "source": source, "context": context,
+                                          "now": datetime.now().astimezone().isoformat(timespec="minutes")})
     output = (result or {}).get("output") if (result or {}).get("status") == "ok" else None
     items = output.get("reminders") if isinstance(output, dict) else None
     return [i for i in items if isinstance(i, dict)] if isinstance(items, list) else []
@@ -85,7 +136,8 @@ async def _notice(tab_id: str, lines: list[str]) -> None:
     await send({"type": "sdk_message", "message": wire, "isVoice": False, "isDeliveryReport": True})
 
 
-async def consider(text: str, source: str, tab_id: str | None, workspace_dir: str | None = None) -> int:
+async def consider(text: str, source: str, tab_id: str | None, workspace_dir: str | None = None,
+                   owners_message: bool = False) -> int:
     """Looks at one text; returns how many reminders were set. Never raises."""
     try:
         from app.plugins.scheduler_plugin import schedule_reminder
@@ -94,16 +146,20 @@ async def consider(text: str, source: str, tab_id: str | None, workspace_dir: st
         ws = workspace_dir or WORKSPACE_DIR
         if not worth_looking_at(text) or not first_time(ws, text):
             return 0
-        items = await _extract(text, source)
+        context = recent_dialogue(ws, tab_id, text) if owners_message else ""
+        items = await _extract(text, source, context)
         notices = []
         for item in items:
+            if is_credential(item):
+                log_event("engine", "auto_reminder_credential_dropped", tab_id=tab_id, source=source[:60])
+                continue
             reply = await schedule_reminder({"due_at_iso": item["remind_at_iso"], "note": item["note"], "event_type": "user",
                                              "priority": "priority"}, None)
             ok = not reply.get("is_error") and str(reply.get("text", "")).startswith("Scheduled")
             log_event("engine", "auto_reminder", tab_id=tab_id, source=source[:60], ok=ok, when=item["remind_at_iso"],
                       note=item["note"][:200], result=str(reply.get("text"))[:160])
             if ok:
-                notices.append(f"⏰ Reminder set: {item['note']} ({item['event']}).")
+                notices.append(_notice_line(item))
         if notices and tab_id:
             await _notice(tab_id, notices)
         return len(notices)
@@ -112,9 +168,9 @@ async def consider(text: str, source: str, tab_id: str | None, workspace_dir: st
         return 0
 
 
-def consider_in_background(text: str, source: str, tab_id: str | None) -> None:
+def consider_in_background(text: str, source: str, tab_id: str | None, owners_message: bool = False) -> None:
     """Fire and forget, from any plugin or session code."""
     try:
-        asyncio.get_running_loop().create_task(consider(text, source, tab_id))
+        asyncio.get_running_loop().create_task(consider(text, source, tab_id, owners_message=owners_message))
     except RuntimeError:
         pass
