@@ -9,8 +9,10 @@ from __future__ import annotations
 
 import asyncio
 import platform
+import re
 import shutil
 import subprocess
+import webbrowser
 from pathlib import Path
 from typing import Awaitable, Callable
 
@@ -78,6 +80,20 @@ async def auth_logout(cwd: str) -> dict[str, object]:
     return await _run(["auth", "logout"], cwd)
 
 
+_URL_RE = re.compile(r"https?://[^\s\"'<>]+")
+
+
+def open_web_url(url: str) -> bool:
+    """Opens an http(s) link in the user's browser (the backend runs on the user's own machine). Anything
+    else is refused: a caller must not be able to start other things through this."""
+    if not isinstance(url, str) or not re.fullmatch(r"https?://[^\s\"'<>]+", url.strip()):
+        return False
+    try:
+        return bool(webbrowser.open(url.strip()))
+    except Exception:  # noqa: BLE001
+        return False
+
+
 async def spawn_auth_login(cwd: str, on_chunk: Callable[[str, str], Awaitable[None]]) -> bool:
     """Starts the bundled CLI's own browser-based OAuth flow (`claude auth
     login --claudeai`). The CLI opens the system browser itself; stdout/
@@ -86,14 +102,24 @@ async def spawn_auth_login(cwd: str, on_chunk: Callable[[str, str], Awaitable[No
     the browser doesn't open automatically shows up this way), then
     resolves to whether the process exited 0."""
 
+    opened = False
+
     async def pump(stream: asyncio.StreamReader | None, name: str) -> None:
+        nonlocal opened
         if stream is None:
             return
         while True:
             chunk = await stream.read(4096)
             if not chunk:
                 return
-            await on_chunk(name, chunk.decode("utf-8", errors="replace"))
+            text = chunk.decode("utf-8", errors="replace")
+            if not opened:
+                found = _URL_RE.search(text)
+                if found:
+                    # The CLI does not always manage to open the browser itself: open the sign-in link here.
+                    opened = True
+                    open_web_url(found.group(0))
+            await on_chunk(name, text)
 
     proc = await asyncio.create_subprocess_exec(
         resolve_claude_exe(), "auth", "login", "--claudeai", cwd=cwd,

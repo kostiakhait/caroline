@@ -32,6 +32,7 @@ NEEDS = ("caroline_mail", "owner_mail", "caroline_messengers", "owner_messengers
 
 # edition:cut claude-openai subscriptions step
 _claude_login_task: "asyncio.Task[Any] | None" = None
+_claude_login_url: str | None = None   # the sign-in link the CLI printed, shown in the wizard while the login runs
 
 
 # edition:end
@@ -146,7 +147,8 @@ async def get_state(workspace_dir: str, quick: bool = False) -> dict[str, Any]:
         "needed": (not logged_in) or not (data.get("completed") or data.get("dismissed")),
         "steps": steps,
         # edition:cut claude-openai subscriptions step
-        "claude": {"signedIn": claude, "pending": _claude_login_task is not None and not _claude_login_task.done()},
+        "claude": {"signedIn": claude, "pending": _claude_login_task is not None and not _claude_login_task.done(),
+                   "url": _claude_login_url if _claude_login_task is not None and not _claude_login_task.done() else None},
         "openai": {"signedIn": openai},
         # edition:end
         "needs": needs,
@@ -171,19 +173,24 @@ async def login(workspace_dir: str, email: str, password: str, register: bool) -
 # edition:cut claude login
 async def start_claude_login(workspace_dir: str) -> dict[str, Any]:
     """`claude auth login` opens the system browser itself; the state's claude.signedIn flips when it is done."""
-    global _claude_login_task
-    from app.cli_control import spawn_auth_login
+    global _claude_login_task, _claude_login_url
+    from app.cli_control import _URL_RE, spawn_auth_login
     from app.subscription_mode import invalidate_claude_auth_status
 
     if _claude_login_task is not None and not _claude_login_task.done():
         return {"ok": True, "already": True}
 
+    _claude_login_url = None
+
     async def _run() -> None:
-        async def _discard(_stream: str, _text: str) -> None:
-            return None
+        async def _remember(_stream: str, text: str) -> None:
+            global _claude_login_url
+            found = _URL_RE.search(text)
+            if found and _claude_login_url is None:
+                _claude_login_url = found.group(0)
 
         try:
-            await spawn_auth_login(workspace_dir, _discard)
+            await spawn_auth_login(workspace_dir, _remember)
         except Exception as exc:  # noqa: BLE001
             log_event("engine", "wizard_claude_login_failed", error=str(exc)[:200])
         finally:

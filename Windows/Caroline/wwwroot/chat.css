@@ -861,3 +861,12 @@ textarea:focus {
 ::-webkit-scrollbar { width: 10px; height: 10px; }
 ::-webkit-scrollbar-track { background: var(--panel); }
 ::-webkit-scrollbar-thumb { background: var(--line-strong); border-radius: 4px; }
+
+.copyable-link {
+  color: var(--accent, #4aa3ff);
+  text-decoration: underline;
+  cursor: pointer;
+  user-select: text;
+  word-break: break-all;
+}
+.settings-log, #openaiPendingBox { user-select: text; }

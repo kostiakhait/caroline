@@ -1789,12 +1789,40 @@
     ws.send(JSON.stringify({ type: "control_request", op, ...extra }));
   }
 
+  // Shows text with its http(s) links as real anchors: clickable (opened by the backend in the user's browser,
+  // which works in every shell) and still plain selectable text, so the link can be copied.
+  function setLinkedText(el, text) {
+    el.dataset.raw = text;
+    el.textContent = "";
+    const re = /https?:\/\/[^\s"'<>]+/g;
+    let last = 0, m;
+    while ((m = re.exec(text)) !== null) {
+      if (m.index > last) el.appendChild(document.createTextNode(text.slice(last, m.index)));
+      const a = document.createElement("a");
+      a.href = m[0];
+      a.textContent = m[0];
+      a.rel = "noopener";
+      a.className = "copyable-link";
+      a.addEventListener("click", (ev) => {
+        ev.preventDefault();
+        sendControl("open_url", { url: a.href });
+      });
+      el.appendChild(a);
+      last = m.index + m[0].length;
+    }
+    if (last < text.length) el.appendChild(document.createTextNode(text.slice(last)));
+  }
+
+  function appendLinkedText(el, text) {
+    setLinkedText(el, (el.dataset.raw || "") + text);
+  }
+
   function handleEvent(evt) {
     if (evt.type === "control_stream") {
       // edition:cut claude-openai answer source (control responses)
       if (evt.op === "auth_login") {
         authLoginOutput.style.display = "block";
-        authLoginOutput.textContent += evt.chunk;
+        appendLinkedText(authLoginOutput, evt.chunk);
       }
       // edition:end
       return;
@@ -2079,7 +2107,7 @@
         authStatusText.textContent = evt.ok ? "Status unavailable." : (evt.stderr || "Error checking status.");
       }
     } else if (evt.op === "auth_login") {
-      authLoginOutput.textContent += evt.ok ? "\n[done]\n" : "\n[failed]\n";
+      appendLinkedText(authLoginOutput, evt.ok ? "\n[done]\n" : "\n[failed]\n");
       sendControl("auth_status");
       sendControl("mode_get");
       sendControl("chat_mode_get");
@@ -2494,9 +2522,13 @@
     } else openaiStatusText.textContent = "Not signed in with ChatGPT.";
     if (pending) {
       openaiPendingBox.style.display = "";
-      openaiPendingBox.textContent = login.userCode
-        ? `Open ${login.url} and enter the code ${login.userCode}. Waiting for you to finish…`
-        : "Finish signing in in the browser window that opened. Waiting…";
+      if (login.url) {
+        setLinkedText(openaiPendingBox, login.userCode
+          ? `Open ${login.url} and enter the code ${login.userCode}. Waiting for you to finish…`
+          : `The sign-in page is opening in your browser. If it did not, open ${login.url} . Waiting for you to finish…`);
+      } else {
+        openaiPendingBox.textContent = "Finish signing in in the browser window that opened. Waiting…";
+      }
       openaiPollTimer = setTimeout(() => sendControl("openai_status"), 2000);
     } else if (login && login.state === "error") {
       openaiPendingBox.style.display = "";
@@ -2527,7 +2559,7 @@
     sendControl("openai_status");
     sendControl("openai_key_get");
     sendControl("model_override_get");
-    authLoginOutput.textContent = "";
+    setLinkedText(authLoginOutput, "");
     authLoginOutput.style.display = "none";
     // edition:end
     refreshSettingsPanel();
@@ -2728,7 +2760,7 @@
 
   // edition:cut claude-openai answer source (settings)
   loginBtn.addEventListener("click", () => {
-    authLoginOutput.textContent = "";
+    setLinkedText(authLoginOutput, "");
     authLoginOutput.style.display = "block";
     sendControl("auth_login");
   });

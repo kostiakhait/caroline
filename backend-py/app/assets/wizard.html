@@ -29,6 +29,7 @@
   .actions { display:flex; gap:8px; align-items:center; margin-top:14px; flex-wrap:wrap; }
   .err { color:var(--bad); font-size:14px; margin-top:8px; white-space:pre-wrap; }
   .note { color:var(--muted); font-size:14px; margin-top:8px; }
+  .note a { word-break:break-all; user-select:text; cursor:pointer; }
   .card { background:var(--panel); border:1px solid #333232; border-top:3px solid var(--brand); border-radius:0; padding:12px 14px; margin:10px 0; }
   .card.done { background:var(--soft); }
   .badge { float:right; font-size:14px; color:var(--muted); }
@@ -180,9 +181,10 @@ let openaiInfo = null;
 function renderSubscriptions() {
   setTitle(t("subsTitle"), t("subsSub"));
   const openaiExtra = openaiInfo && openaiInfo.url ? el("div", { class: "note" }, t("openLink"), " ", el("a", { href: openaiInfo.url, target: "_blank", rel: "noopener" }, openaiInfo.url), openaiInfo.userCode ? el("div", {}, t("code") + " " + openaiInfo.userCode) : null) : null;
+  const claudeExtra = state.claude.pending && state.claude.url ? el("div", { class: "note" }, t("openLink"), " ", el("a", { href: state.claude.url, target: "_blank", rel: "noopener" }, state.claude.url)) : null;
   view.replaceChildren(...[
     restoredNote ? el("div", { class: "note" }, restoredNote) : null,
-    subCard(t("claude"), state.claude.signedIn, state.claude.pending, async () => { await api("/api/wizard/claude-login", {}); startPolling(); }),
+    subCard(t("claude"), state.claude.signedIn, state.claude.pending, async () => { await api("/api/wizard/claude-login", {}); startPolling(); }, claudeExtra),
     subCard(t("openai"), state.openai.signedIn, !!openaiInfo, async () => {
       const r = await api("/api/wizard/openai-login", {});
       try { openaiInfo = JSON.parse(r.stdout || "{}"); } catch { openaiInfo = null; }
