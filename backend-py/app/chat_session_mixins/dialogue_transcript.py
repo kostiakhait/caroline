@@ -184,8 +184,13 @@ class DialogueTranscriptMixin:
         content_blocks = wire.get("message", {}).get("content") or []
         if not any(isinstance(b, dict) and b.get("type") == "text" and (b.get("text") or "").strip() for b in content_blocks):
             return wire
+        from app.language_hint import already_in_language
         from app.plugins.voice_api import review_reply, translate_text
 
+        # The checks that do not depend on each other run side by side (2026-11-27, live: they ran one after another and
+        # a reply reached the window 50 seconds after the model had finished it). The permission guard reads the dialogue,
+        # not this text, so it starts now and is awaited before the message goes out.
+        guard = asyncio.ensure_future(self._check_permission_guard())
         language = current_language_name(self.tab_id)
         # Per explicit instruction (2026-10-12): _narration_task()
         # (last_real_user_question), not self.pending_user_text -- that goes
@@ -241,7 +246,7 @@ class DialogueTranscriptMixin:
             is_silent = _NO_UPDATE_SENTINEL in text or _is_silent_reply_paraphrase(text)
             # A reply to an internal message (a finished background task, a check) that only repeats what the user was told
             # a moment ago is not shown (2026-10-26: one finished job was reported three times in 40 seconds).
-            if not is_silent and not self.pending_is_real_user and self._recent_repeat_of(text):
+            if not is_silent and not self.pending_is_real_user and (self._recent_repeat_of(text) or await self._says_nothing_new(text)):
                 log_event("engine", "repeat_reply_suppressed", tab_id=self.tab_id, text=text[:300])
                 is_silent = True
             # Per explicit instruction (2026-10-13): current_language_name(tab_id)
@@ -258,19 +263,18 @@ class DialogueTranscriptMixin:
                     # Quoted runs (the draft of an outgoing message) go out verbatim: see own_identity_gate.split_quoted.
                     from app.own_identity_gate import split_quoted
 
-                    parts = []
-                    for is_quote, chunk in split_quoted(text):
-                        if is_quote or not chunk.strip():
-                            parts.append(chunk)
-                            continue
+                    async def translated_chunk(is_quote: bool, chunk: str) -> str:
+                        if is_quote or not chunk.strip() or already_in_language(chunk, language):
+                            return chunk
                         lead = chunk[:len(chunk) - len(chunk.lstrip())]
                         tail = chunk[len(chunk.rstrip()):]
                         done = await translate_text(
                             chunk.strip(), language, gender=get_persona_gender(self.workspace_dir),
                             addressee_gender=get_owner_profile(self.workspace_dir).gender, context=task,
                         )
-                        parts.append(lead + (done or chunk.strip()) + tail)
-                    translated = "".join(parts)
+                        return lead + (done or chunk.strip()) + tail
+
+                    translated = "".join(await asyncio.gather(*(translated_chunk(q, c) for q, c in split_quoted(text))))
                 except Exception as exc:
                     log_event("engine", "wire_translate_failed", tab_id=self.tab_id, error=str(exc))
                     translated = None
@@ -287,10 +291,23 @@ class DialogueTranscriptMixin:
                         original_text=text, translated_text=translated,
                     )
                     block["text"] = translated
-            # Per explicit instruction (2026-10-11): re-evaluate the permission
-            # guard on every outbound message -- see _check_permission_guard's
-            # own docstring for why this runs here too, not just in submit().
-            await self._check_permission_guard()
+            # The words that refer to the speaker are put in the persona's grammatical gender (2026-11-27, the owner's command,
+            # after a woman's reply said "я заменил"): see voice_api.fix_gender. Quoted runs (a draft) go out verbatim.
+            if not is_silent and not self.headless:
+                try:
+                    from app.own_identity_gate import split_quoted
+                    from app.plugins.voice_api import fix_gender
+
+                    gender = get_persona_gender(self.workspace_dir)
+                    async def gendered_chunk(is_quote: bool, chunk: str) -> str:
+                        return chunk if (is_quote or not chunk.strip()) else await fix_gender(chunk, gender)
+
+                    gparts = await asyncio.gather(*(gendered_chunk(q, c) for q, c in split_quoted(block["text"])))
+                    gendered = "".join(gparts)
+                    if gendered != block["text"]:
+                        block["text"] = gendered
+                except Exception as exc:
+                    log_event("engine", "gender_fix_error", tab_id=self.tab_id, error=str(exc))
             # Per explicit instruction (2026-10-20), after a real incident:
             # a clarifying question the user already answered earlier in the
             # dialogue must never be asked again -- see
@@ -305,13 +322,20 @@ class DialogueTranscriptMixin:
                 elif remainder:
                     text = remainder
                     block["text"] = text
+            if not is_silent:
+                left = await self._without_repeated_reminders(block["text"], self.pending_is_real_user)
+                if not left:
+                    is_silent = True
+                elif left != block["text"]:
+                    text = block["text"] = left
             # Per explicit instruction (2026-10-18), after a real incident:
             # also check that THIS message actually delivers everything it
             # claims to -- see _check_delivery_completeness's own docstring.
             # Skipped for a silent/dropped block -- nothing is actually
             # reaching the user, so there is nothing to check.
             if not is_silent:
-                await self._check_delivery_completeness(text)
+                # It never blocks the send (it only corrects afterwards), so the message does not wait for it.
+                self._run_beside(self._check_delivery_completeness(text))
             if is_silent:
                 log_event("engine", "review_reply_produced_no_update", tab_id=self.tab_id, text=text)
                 if not self.headless:
@@ -321,6 +345,9 @@ class DialogueTranscriptMixin:
                 dropped.append(block)
             elif block["text"] != original_text:
                 transcript_patches.append((original_text, block["text"]))
+        # Per explicit instruction (2026-10-11): the permission guard is re-evaluated on every outbound message -- see
+        # _check_permission_guard's own docstring for why this runs here too, not just in submit().
+        await guard
         if transcript_patches:
             await self._patch_cli_transcript_text(transcript_patches)
         if dropped:
@@ -332,6 +359,18 @@ class DialogueTranscriptMixin:
         return wire
     # edition:end
     # edition:cut claude-session code no longer reached
+    def _run_beside(self, check: Any) -> None:
+        """A check the message does not wait for; held until done so it is not collected half-way, failures logged."""
+        tasks = self.__dict__.setdefault("_side_checks", set())
+        task = asyncio.ensure_future(check)
+        tasks.add(task)
+
+        def finished(done: Any) -> None:
+            tasks.discard(done)
+            if not done.cancelled() and done.exception() is not None:
+                log_event("engine", "side_check_failed", tab_id=self.tab_id, error=str(done.exception())[:200])
+
+        task.add_done_callback(finished)
     async def _check_question_already_answered(self, final_text: str) -> str | None:
         """Per explicit instruction (2026-10-20), after a real incident:
         Caroline asked which Facebook account to connect, the user
@@ -361,8 +400,16 @@ class DialogueTranscriptMixin:
         Fail-open on any error: None (never already answered) -- an
         infrastructure hiccup must never itself suppress a real question
         the user hasn't actually answered yet."""
+        from app.claude_ladder import awaits_user
         from app.plugins.voice_api import check_question_already_answered
 
+        # Only a message with a question has one to cut. And a shown draft waiting for a yes is never "already answered":
+        # the send gate needs a yes AFTER the showing, so cutting the question and telling the model to proceed ran it
+        # straight into the gate (2026-11-27, live).
+        # Nor while something waits for the user's approval (2026-12-02: "shall I send a second letter?" was cut as
+        # answered and she was told to proceed; she sent it).
+        if not any(mark in final_text for mark in "?？") or awaits_user(final_text) or self.pending_unapproved_action:
+            return None
         dialogue = self._gather_recent_dialogue_for_permission_guard()
         try:
             result = await check_question_already_answered(final_text, dialogue)
@@ -519,7 +566,8 @@ class DialogueTranscriptMixin:
             return
         log_event("engine", "transcript_patch_empty_file", tab_id=self.tab_id)
     # edition:end
-    async def deliver_relayed_reply(self, text: str, task: str | None = None, is_voice: bool = False, always: bool = False) -> None:
+    async def deliver_relayed_reply(self, text: str, task: str | None = None, is_voice: bool = False, always: bool = False,
+                                    reminder: str | None = None) -> None:
         """Per explicit instruction (2026-10-13), "Фоновые задачи... должны
         мержиться только на уровне вывода пользователю": delivers a reply that
         was generated and already reviewed inside a DIFFERENT (headless)
@@ -547,10 +595,17 @@ class DialogueTranscriptMixin:
         on-task, human-sounding text -- exactly what review_reply is
         supposed to let through). check_background_relay_worth is the
         separate, dedicated check for that; runs before translation so a
-        suppressed message costs nothing further."""
+        suppressed message costs nothing further.
+
+        `reminder` (2026-11-27): the note of a one-off reminder that came due. The message is marked as a reminder by code,
+        and when its turn produced no text the note itself is shown: a reminder that fires is always seen."""
         from app.plugins.voice_api import check_background_relay_worth, translate_text
 
-        if self._recent_repeat_of(text):
+        if reminder:
+            text = f"⏰ Reminder: {text}" if text else f"⏰ Reminder: {reminder}"
+        # `always` goes past BOTH filters (2026-11-27, live: a reminder's result and a scheduled mail report with a new
+        # letter in it were dropped here as "repeats", and the owner never saw either).
+        if not always and self._recent_repeat_of(text):
             log_event("engine", "relayed_reply_suppressed_as_repeat", tab_id=self.tab_id, text=text[:300])
             return
         # `always` (2026-11-20): a reminder for the owner is delivered whatever the filter would say.
@@ -583,7 +638,11 @@ class DialogueTranscriptMixin:
             if translated:
                 break
         final_text = translated or text
-        log_event("engine", "background_reply_relayed", tab_id=self.tab_id, text_len=len(final_text))
+        # A reminder's or a report's result is spoken while continuous dialogue is on (owner, 2026-12-02).
+        if not is_voice:
+            from app.continuous_dialogue import is_enabled as continuous_dialogue_enabled
+            is_voice = continuous_dialogue_enabled(self.workspace_dir)
+        log_event("engine", "background_reply_relayed", tab_id=self.tab_id, text_len=len(final_text), voice=is_voice)
         self.last_visible_output_at = time.monotonic()
         wire = {
             "type": "assistant",

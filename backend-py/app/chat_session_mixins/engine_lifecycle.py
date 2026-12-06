@@ -471,16 +471,66 @@ class EngineLifecycleMixin:
             item = self.queue.pop(0)
             self._input_preparing = True
             self.turn_is_voice = self.turn_is_voice or item["is_voice"]
+            self._begin_turn_matter(item)
             self._rung_advice_begin(item)    # runs alongside the memory advisor; _ladder_before_yield waits for it
             if item.get("memory_advice_for"):
+                self._glue_kept_memory(item)
                 await self._glue_memory_advice(item)
                 await self._glue_library_advice(item)
             self._glue_context_recovery(item)
+            self._glue_instruction_update(item)
             self._dr_begin(item)
             await self._ladder_before_yield(item)
             self._inflight_begin()
             self._input_preparing = False
             yield item["message"]
+    def _begin_turn_matter(self, item: dict[str, Any]) -> None:
+        """Which matter what Caroline says in this turn is filed under (app/dialogue_log.py): a message of the owner waits
+        for the router (app/memory_advisor.py); a report, a digest or a reminder is its own matter (app/turn_matter.py);
+        a continuation of the turn in progress keeps the one it has."""
+        try:
+            from app import dialogue_log, turn_matter
+
+            if item.get("ladder_continuation"):
+                return
+            if item.get("memory_advice_for"):
+                dialogue_log.set_current_matter(self.tab_id)
+                return
+            text = "\n".join(str(b.get("text") or "") for b in item["message"]["message"]["content"]
+                             if isinstance(b, dict) and b.get("type") == "text" and not str(b.get("text") or "").startswith("[Sent: "))
+            dialogue_log.set_current_matter(self.tab_id, *turn_matter.of_internal(text))
+        except Exception as exc:  # noqa: BLE001 -- the record goes on without a matter
+            log_event("engine", "turn_matter_failed", tab_id=self.tab_id, error=str(exc)[:200])
+
+    def _queue_split_parts(self) -> None:
+        """A message of several tasks (app/memory_advisor.py route_block): the turn under way does the first; each other
+        part is submitted as the owner's own message, a turn of its own, already routed to its matter."""
+        try:
+            from app.memory_advisor import hint_route, take_split_parts
+
+            for part in take_split_parts(self.tab_id):
+                text = str(part.get("text") or "").strip()
+                if not text or self.ended:
+                    continue
+                hint_route(self.tab_id, text, part)
+                log_event("engine", "split_part_queued", tab_id=self.tab_id, matter=str(part.get("matter") or "")[:80],
+                          text_len=len(text))
+                self.submit(text, [], is_real_user=True, is_voice=self.turn_is_voice)
+        except Exception as exc:  # noqa: BLE001 -- the parts are lost to this turn only; logged
+            log_event("engine", "split_parts_failed", tab_id=self.tab_id, error=str(exc)[:200])
+
+    def _glue_instruction_update(self, item: dict[str, Any]) -> None:
+        """The system prompt is built when the engine connects; a standing rule stored or withdrawn after that (in
+        this tab or another) reaches the running engine as a block of the next message."""
+        current = instruction_memory_system_prompt_clause(self.workspace_dir)
+        if current == getattr(self, "_instructions_in_prompt", current):
+            return
+        self._instructions_in_prompt = current
+        block = current or "Your owner has withdrawn every standing instruction listed before."
+        item["message"]["message"]["content"].append(
+            {"type": "text", "text": _SYNTHETIC_TURN_MARKER + "The standing instructions have changed. " + block}
+        )
+
     def _result_precedes_pending_input(self) -> bool:
         """True: the ResultMessage just received ends an EARLIER CLI turn, while input of the pending turn is still
         queued or being prepared. See _input_preparing's own __init__ comment."""
@@ -490,6 +540,20 @@ class EngineLifecycleMixin:
         if stale:
             log_event("engine", "result_precedes_pending_input", tab_id=self.tab_id, queued=len(self.queue), preparing=self._input_preparing)
         return stale
+    def _late_note_must_wait(self) -> bool:
+        """True once late information has no answer to go into: a newer message of the user is waiting, or a reply
+        has gone out and no tool is still working."""
+        return bool(getattr(self, "_held_user_messages", None)) or (
+            bool(getattr(self, "real_user_turn_answered", False)) and not getattr(self, "_pending_tool_calls", None))
+
+    def _glue_kept_memory(self, item: dict[str, Any]) -> None:
+        """What memory found too late for an earlier message goes with this one."""
+        from app.memory_advisor import take_kept
+
+        block = take_kept(self.tab_id)
+        if block:
+            item["message"]["message"]["content"].append({"type": "text", "text": _SYNTHETIC_TURN_MARKER + block})
+
     async def _glue_memory_advice(self, item: dict[str, Any]) -> None:
         """The memory advisor (app/memory_advisor.py) for a real user message of the Claude/Codex engines: the
         block goes in as one more text block of the message. Never raises -- the message goes on unchanged."""
@@ -501,13 +565,47 @@ class EngineLifecycleMixin:
                 _read_recent_dialogue_lines, self.last_saved_session_id, self.tab_id, self.workspace_dir, 6,
             )
             dialogue_ms = round((time.monotonic() - started) * 1000)
-            block = await memory_block(item["memory_advice_for"], dialogue, self.tab_id)
+            question = self.last_real_user_question
+            lookup = asyncio.ensure_future(memory_block(item["memory_advice_for"], dialogue, self.tab_id))
+            done, _ = await asyncio.wait({lookup}, timeout=MEMORY_ADVICE_HOLD_S)
+            if not done:
+                # The message goes on now; what the look-up finds follows into the same turn, if it is still running.
+                log_event("engine", "memory_advisor_late", tab_id=self.tab_id, dialogue_read_ms=dialogue_ms)
+                lookup.add_done_callback(lambda task: self._deliver_late_memory(task, question))
+                return
+            block = lookup.result()
+            self._queue_split_parts()
             log_event("engine", "memory_advisor_glue_timing", tab_id=self.tab_id, dialogue_read_ms=dialogue_ms,
                       total_ms=round((time.monotonic() - started) * 1000), block_chars=len(block))
             if block:
                 item["message"]["message"]["content"].append({"type": "text", "text": _SYNTHETIC_TURN_MARKER + block})
         except Exception as exc:  # noqa: BLE001
             log_event("engine", "memory_advisor_glue_failed", tab_id=self.tab_id, error=str(exc)[:200])
+
+    def _deliver_late_memory(self, task: Any, question: str | None) -> None:
+        """A memory look-up that outlived the hold: handed to the turn still working on that very message. A turn that
+        has ended is not reopened for it (each reopening re-reads the whole context and tends to repeat the reply)."""
+        if task.cancelled() or task.exception() is not None:
+            return
+        self._queue_split_parts()
+        block = task.result()
+        if not block or self.ended:
+            log_event("engine", "memory_advisor_late_dropped", tab_id=self.tab_id, block_chars=len(block or ""))
+            return
+        if not self.turn_pending or self.last_real_user_question != question or self._late_note_must_wait():
+            # Its reply is out (or a newer message waits): handing it over now would open a second answer to an old
+            # message (2026-11-30). It goes with the next message instead.
+            from app.memory_advisor import keep_for_next
+
+            keep_for_next(self.tab_id, block)
+            log_event("engine", "memory_advisor_late_kept", tab_id=self.tab_id, block_chars=len(block))
+            return
+        self.inject_proactive(
+            "[The memory look-up for the user's latest message finished after you got it. Use it in the reply you are "
+            "working on; never answer it separately. If that reply has already gone out and this changes nothing in it, "
+            "answer with exactly [[NO_UPDATE]].]\n" + block
+        )
+
     async def _glue_library_advice(self, item: dict[str, Any]) -> None:
         """The library advisor (app/library_advisor.py), constructor deployment only: candidate library cards for the
         things the request needs, glued as one more text block. Never raises."""
@@ -526,17 +624,23 @@ class EngineLifecycleMixin:
         except Exception as exc:  # noqa: BLE001
             log_event("engine", "library_advisor_glue_failed", tab_id=self.tab_id, error=str(exc)[:200])
     # edition:end
+    def _remember_instructions_in_prompt(self) -> str:
+        self._instructions_in_prompt = instruction_memory_system_prompt_clause(self.workspace_dir)
+        return self._instructions_in_prompt
+
     async def _run_loop(self) -> None:
         set_send(lambda message: self.send(message))
         set_tab_id(self.tab_id)
         set_inject_proactive(lambda text: self.inject_proactive(text))
         register_inject_proactive(self.tab_id, lambda text: self.inject_proactive(text))
         register_permission_blocker(self.tab_id, self._on_permission_block_checked)
+        register_permission_peek(self.tab_id, lambda: self.pending_unapproved_action)
         register_send_action_guard(self.tab_id, self._check_action_before_send)
         register_file_transfer_guard(self.tab_id, self._check_file_transfer)
         register_action_closer(self.tab_id, self._on_action_send_completed)
         register_send_for_tab(self.tab_id, self.send)
         register_reply_watch(self.tab_id, self._on_outbound_message_sent)
+        self._restore_reply_watches()
         register_recent_real_user_directives(self.tab_id, self.recent_real_user_directives_text)
         # edition:cut claude cli pid
         set_cli_pid_sink(self._on_cli_process_spawned)
@@ -640,6 +744,10 @@ class EngineLifecycleMixin:
                 # reasoning as last_activity/last_visible_output_at just above.
                 self.hang_interrupt_result_pending = False
                 self.ignore_next_result_recovery = False
+                # The same for clear_tab: the old client's trailing result can only reach the old loop. Left set
+                # (an idle client leaves none), the flag discarded the new dialogue's first real reply: the turn
+                # stayed pending until the hang watchdog ended it, minutes later.
+                self.clear_tab_result_pending = False
                 self._ladder_reset()
                 self._dr_reset()
                 self._inflight_reset()
@@ -749,7 +857,7 @@ class EngineLifecycleMixin:
                     persona_system_prompt_append(get_persona(self.workspace_dir)),
                     product_role.role_clause(),  # opt-in: CAROLINE_PRODUCT_ROLE_FILE, set only by a host of one product (app/product_role.py)
                     owner_profile_system_prompt_clause(get_owner_profile(self.workspace_dir)),
-                    instruction_memory_system_prompt_clause(self.workspace_dir),
+                    self._remember_instructions_in_prompt(),
                     working_memory_system_prompt_clause(load_working_memory(self.workspace_dir)),
                     action_ledger.system_prompt_clause(self.workspace_dir),
                     memory_topics_system_prompt_clause(self.workspace_dir, self.tab_id),
@@ -809,7 +917,7 @@ class EngineLifecycleMixin:
                     "extra_args": {"strict-mcp-config": None, **({"tools": "WebSearch,WebFetch"} if os.environ.get("CAROLINE_NO_NATIVE_TOOLS") == "1" else {})},
                     # Caroline's own definition of the default agent -- carries her rules, which a subagent does
                     # NOT inherit from --append-system-prompt. See agent_definitions.py.
-                    "agents": caroline_agents(),
+                    "agents": caroline_agents(self.workspace_dir),
                     "stderr": _stderr_handler,
                     # Claude's own native auto-compaction handles context
                     # ageing now -- explicitly on, and one long-lived client
@@ -905,37 +1013,22 @@ class EngineLifecycleMixin:
                     await self._track_background_tasks(message)
 
                     # --- classifier refusal ---
-                    if isinstance(message, AssistantMessage):
+                    # The raw API text never reaches the chat. With a stronger model left, the turn is handed to it when
+                    # its result arrives (ladder._refusal_on_result); on the strongest, the user gets a plain sentence.
+                    if isinstance(message, AssistantMessage) and not message.parent_tool_use_id:
                         refusal_text = next(
-                            (b.text for b in message.content if isinstance(b, TextBlock) and CLASSIFIER_REFUSAL_PATTERN.search(b.text)),
+                            (b.text for b in message.content if isinstance(b, TextBlock)
+                             and is_classifier_refusal(b.text, message.model, message.stop_reason)),
                             None,
                         )
-                        if refusal_text:
-                            category = extract_classifier_refusal_category(refusal_text)
-                            if self.classifier_refusal_retry_count == 0:
-                                self.classifier_refusal_retry_count += 1
-                                log_event("engine", "classifier_refusal_retry", tab_id=self.tab_id, category=category)
-                                self._push_message(
-                                    "[System note: your previous reply was blocked by an Anthropic API "
-                                    "content-classifier false positive (unrelated to the actual conversation) and "
-                                    "never reached the user. Please just try answering their last message again.]",
-                                    [], False,
-                                )
+                        if refusal_text or (message.model == "<synthetic>" and message.stop_reason == "refusal"):
+                            category = extract_classifier_refusal_category(refusal_text or "")
+                            if self._refusal_can_move_up():
+                                self._refusal_pending = category or ""
+                                log_event("engine", "classifier_refusal_will_retry_higher", tab_id=self.tab_id, category=category)
                                 continue
-                            log_event("engine", "classifier_refusal_recurred", tab_id=self.tab_id, category=category)
-                            # English like every text in the code: this becomes an
-                            # assistant message, which _translate_wire_visible_text
-                            # puts into the conversation's language before sending.
-                            explanation = (
-                                "I couldn't answer the previous message: Anthropic's internal safety filter was "
-                                "triggered" + (f" (category \"{category}\")" if category else "") +
-                                ", most likely a false positive unrelated to what we were discussing. The retry "
-                                "failed too. Please rephrase the message or try again a little later."
-                            )
-                            for block in message.content:
-                                if isinstance(block, TextBlock):
-                                    block.text = explanation
-                            self.classifier_refusal_retry_count = 0
+                            log_event("engine", "classifier_refusal_on_top_model", tab_id=self.tab_id, category=category)
+                            message.content = [TextBlock(text=SAFETY_FILTER_EXPLANATION)]
 
                     # --- billing_error (structured field) ---
                     if isinstance(message, AssistantMessage) and message.error == "billing_error":
@@ -1064,6 +1157,15 @@ class EngineLifecycleMixin:
                             self._handle_rate_limit_rejected("in-stream", info_dict)
                         continue
 
+                    # --- how much is in context right now (the growth and size triggers of compaction) ---
+                    # One call's own usage: what it read and wrote is the context. The turn result's usage is the SUM over
+                    # every call of the turn -- a turn of five calls on 70 thousand tokens read as 350 thousand and the
+                    # tab was compacted again and again (2026-11-27, live: four times in half an hour).
+                    if isinstance(message, AssistantMessage) and not message.parent_tool_use_id and not self.forced_compaction_result_pending:
+                        context_tokens = context_tokens_of(message.usage)
+                        if context_tokens:
+                            self.last_known_context_tokens = context_tokens
+
                     # --- system/status (compacting progress), only logged while
                     # WE triggered it -- see FORCED_COMPACTION_HOURLY_MS. Not a
                     # `continue` -- the wire-send suppression a few lines down
@@ -1089,6 +1191,7 @@ class EngineLifecycleMixin:
                     # tokens_at_last_forced_compaction's own __init__
                     # comment for why file bytes were the wrong signal).
                     if isinstance(message, SystemMessage) and message.subtype == "compact_boundary":
+                        self._refusal_floor = 0  # what a filter objected to is summarized away: cheap models may be tried again
                         post_tokens = (message.data.get("compact_metadata") or {}).get("post_tokens")
                         log_event(
                             "engine", "compact_boundary_observed", tab_id=self.tab_id,
@@ -1161,30 +1264,6 @@ class EngineLifecycleMixin:
                         save_tab_session_id(self.workspace_dir, self.tab_id, sid, self.engine_kind)
 
                     if isinstance(message, ResultMessage):
-                        # Bug fix (2026-09-15): the live "how much is
-                        # actually in context right now" signal for the
-                        # growth trigger (see tokens_at_last_forced_
-                        # compaction's own __init__ comment) -- every real
-                        # turn's own ResultMessage.usage already reports
-                        # this, no separate query needed. Deliberately
-                        # OUTSIDE the result_is_fake check below: even a
-                        # hang-interrupted or otherwise "fake" turn's
-                        # ResultMessage still reflects a real API call
-                        # against the real current context, which is
-                        # exactly the number this is meant to track --
-                        # only the compaction command's OWN ResultMessage
-                        # would be misleading here, and that's excluded
-                        # explicitly (compaction's own token accounting
-                        # comes from compact_boundary instead, see above).
-                        usage = getattr(message, "usage", None)
-                        if isinstance(usage, dict) and not self.forced_compaction_result_pending:
-                            context_tokens = sum(
-                                v for k, v in usage.items()
-                                if k in ("input_tokens", "cache_read_input_tokens", "cache_creation_input_tokens")
-                                and isinstance(v, int)
-                            )
-                            if context_tokens:
-                                self.last_known_context_tokens = context_tokens
                         # Bug fix (2026-09-11): confirmed live -- a
                         # RateLimitEvent(rejected) sets
                         # ignore_next_result_recovery=True specifically so
@@ -1222,6 +1301,8 @@ class EngineLifecycleMixin:
                         # pending_attachments for something ELSE that got
                         # queued in the meantime.
                         self._inflight_end()
+                        if await self._refusal_on_result():
+                            continue  # stopped by a safety filter: the next model has the turn
                         if await self._ladder_on_result(message):
                             continue  # the attempt was rejected: the next model has the turn, nothing of this one is shown
                         result_is_fake = self.hang_interrupt_result_pending or self.ignore_next_result_recovery or self.forced_compaction_result_pending or self.clear_tab_result_pending
@@ -1400,7 +1481,6 @@ class EngineLifecycleMixin:
                                 self._fire_post_turn_completion_check()
                             if was_real_user_turn and not resumed_nudged:
                                 await self._check_refusal_and_maybe_retry()
-                        self.classifier_refusal_retry_count = 0
                         self.last_api_retry_error = None
                         self.consecutive_auth_retry_failures = 0
                         # Bug fix (2026-09-10): confirmed live -- a
@@ -1432,6 +1512,7 @@ class EngineLifecycleMixin:
 
                     wire = message_to_wire(message)
                     self._ladder_observe(wire)
+                    await self._ladder_stall_check()
                     self._dr_observe(wire)
                     if not isinstance(message, ResultMessage) and self._ladder_hold(wire):
                         wire = None  # kept for the verdict of the model ladder (_ladder_on_result sends it)

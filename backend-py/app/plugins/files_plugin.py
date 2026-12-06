@@ -52,7 +52,7 @@ def open_file_with_default_app(path: str) -> None:
     if sys.platform == "win32":
         os.startfile(path)
     else:
-        subprocess.Popen(["xdg-open", path])
+        subprocess.Popen(["open" if sys.platform == "darwin" else "xdg-open", path])
 
 
 async def open_file(args: dict[str, Any], _rp: Any) -> dict[str, Any]:

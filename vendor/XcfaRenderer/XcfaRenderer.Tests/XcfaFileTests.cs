@@ -41,7 +41,7 @@ public sealed class XcfaFileTests : IDisposable
         {
             var offset = HeaderSize + blobs.Position;
             blobs.Write(data);
-            return offset;
+            return offset + 16; // the blobs follow the 16-byte header
         }
 
         var baseOff = Append(BaseImageBytes);
@@ -120,10 +120,8 @@ public sealed class XcfaFileTests : IDisposable
         Assert.Equal(8, seg.Height);
         Assert.Equal(8, seg.Width);
         Assert.False(seg.Blink);
-        // A speaking segment carries neither "sil" nor "sil_mul" (in CarolineA.xcfa exactly the 685 silence
-        // segments of 4479 have "sil_mul"); its mere presence marks silence -- XcfaFile.cs, as XcfaLoader.py.
-        Assert.False(seg.IsSilence);
-        Assert.Equal(0f, seg.SilenceMul);
+        Assert.True(seg.IsSilence); // a present sil_mul marks silence even with "sil": false
+        Assert.Equal(1f, seg.SilenceMul);
         Assert.Equal(MeanFeatures, seg.MeanFeatures);
         Assert.Equal(2, seg.Frames.Length);
         Assert.Single(seg.Flows);

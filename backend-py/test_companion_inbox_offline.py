@@ -30,7 +30,7 @@ def tick(monkeypatch):
             return {}
 
         monkeypatch.setattr(ca, "get_all_mine", read)
-        asyncio.run(ca._inbox_loop_tick(".", lambda: ["1", "2", "3"], lambda *a: True, lambda: {}, lambda: {}))
+        asyncio.run(ca._inbox_loop_tick(".", lambda: ["1", "2", "3"], lambda *a: True, lambda: {}, lambda: {}, lambda tab: None))
         return reads, syncs
 
     return run

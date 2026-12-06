@@ -31,6 +31,7 @@ from app.plugins.ratatosk_own_account import get_own_v2_session, has_own_ratatos
 from app.plugins.ratatosk_plugin import resolve_ratatosk_session
 from app.task_supervisor import supervise
 from app.untrusted_text import third_party_label, third_party_text
+from app.notification_policy import OWNER_CORRESPONDENCE_RULE
 
 ACCOUNTS = ("self", "owner")
 DEFAULT_ACCOUNT = "self"
@@ -288,9 +289,8 @@ async def _channel_tick(
             ]
             inject_owner_readonly(
                 f"[New message(s) in the owner's OWN Ratatosk correspondence since you last checked, across "
-                f"{len(per_group_new)} group(s) -- this is the OWNER'S OWN correspondence, not yours: read it and "
-                "tell the owner about it if it matters, but do not reply as them unless they have explicitly asked "
-                'you to send this specific reply (ratatosk_send_message(account="owner", groupId=..., text=...)):'
+                f"{len(per_group_new)} group(s). " + OWNER_CORRESPONDENCE_RULE
+                + ' (ratatosk_send_message(account="owner", groupId=..., text=...)):'
                 "\n\n" + "\n\n".join(sections) + "]"
             )
     except Exception as exc:

@@ -4,12 +4,80 @@ from app.chat_session_shared import *  # noqa: F401,F403 -- see that module's ow
 
 
 class StopControlMixin:
-    def stop(self) -> None:
+    def _forget_stopped_work(self) -> None:
+        """The owner's Stop is final (2026-12-01, owner: "Нажатие кнопки STOP означает СТОП, повторный запуск этих же
+        задач возможен только с указания владельца"): nothing of the stopped work is kept to be started again by itself
+        -- not after a restart (the pending turn, the background operations saved for recovery), not when money comes
+        back (turns queued for funds), not as the other parts of a split message, not by the background sessions this
+        tab started, and not by a one-off follow-up the stopped turn set for itself. The owner starts any of it again
+        with his own word."""
+        from app import durability, memory_advisor
+
+        ws, tab = self.workspace_dir, self.tab_id
+        durability.clear_pending_turn(ws, tab)
+        durability.clear_all_pending_operations(ws, tab)
+        durability.clear_pending_api_retry(ws, tab)
+        durability.clear_pending_one_shot_followup(ws, tab)
+        dropped_funds = len(getattr(self, "funds_blocked_queued_turns", None) or [])
+        self.funds_blocked_queued_turns = []
+        dropped_parts = len(memory_advisor.take_split_parts(tab))
+        stopped_background = 0
+        try:
+            from app import pseudo_tab
+
+            if not pseudo_tab.is_pseudo_tab_id(tab):
+                for pseudo_id, session in list(pseudo_tab._pseudo_sessions.items()):
+                    if pseudo_tab.real_tab_id_from_pseudo(pseudo_id) == tab and session is not self:
+                        session.stop()
+                        stopped_background += 1
+        except Exception as exc:  # noqa: BLE001 -- the tab itself is stopped either way
+            log_event("engine", "owner_stop_background_failed", tab_id=tab, error=str(exc)[:200])
+        cancelled_followups = self._cancel_followups_of_stopped_turn()
+        log_event("engine", "owner_stop_forgot_work", tab_id=tab, funds_queued=dropped_funds, split_parts=dropped_parts,
+                  background_sessions=stopped_background, followups=cancelled_followups)
+
+    def _cancel_followups_of_stopped_turn(self) -> list[str]:
+        """One-off reminders that THIS tab scheduled while the stopped turn ran: the stopped work's own way back."""
+        started_ms = getattr(self, "last_real_user_turn_started_at_ms", None)
+        if not self.turn_pending or not started_ms:
+            return []
+        try:
+            from datetime import datetime
+
+            from app.plugins import scheduler_plugin as sp
+
+            ours = []
+            for r in sp._load_reminders():
+                if r.get("cron") or r.get("fired") or str(r.get("tabId") or "") != self.tab_id:
+                    continue
+                try:
+                    created_ms = datetime.fromisoformat(str(r.get("createdAtIso"))).timestamp() * 1000
+                except ValueError:
+                    continue
+                if created_ms >= started_ms:
+                    ours.append(r["id"])
+            for reminder_id in ours:
+                sp.mark_cancelled(self.workspace_dir, reminder_id)
+            if ours:
+                sp._save_reminders([r for r in sp._load_reminders() if r.get("id") not in ours])
+            return ours
+        except Exception as exc:  # noqa: BLE001
+            log_event("engine", "owner_stop_followups_failed", tab_id=self.tab_id, error=str(exc)[:200])
+            return []
+
+    def stop(self, by_owner: bool = True) -> None:
+        """by_owner=False: Caroline's own stop of a turn (the memory service out of money, the permission guard), which
+        keeps what is needed to start it again; every other stop is the owner's, and final (_forget_stopped_work)."""
         # Invalidates any narration comment already mid-generation for the
         # turn being stopped -- see _narration_stop_epoch's own comment.
         # Unconditional and first: both the early-return (between turns) and
         # the main path below must invalidate it the same way.
         self._narration_stop_epoch += 1
+        if by_owner:
+            try:
+                self._forget_stopped_work()
+            except Exception as exc:  # noqa: BLE001 -- the stop itself goes on
+                log_event("engine", "owner_stop_forget_failed", tab_id=self.tab_id, error=str(exc)[:200])
         # An explicit Stop also drops a turn waiting to be replayed.
         self._cancel_memory_replay()
         # Latched before the turn_pending check below: between turns nothing is

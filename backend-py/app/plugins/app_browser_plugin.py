@@ -6,7 +6,8 @@ and the file chooser go through that module; page-content operations (snapshot/f
 click/type/press_key/evaluate) go over a real CDP connection (app_browser_cdp.py),
 which a page's own CSP does not affect.
 
-A label can also run headless, on the same profile: the person signs in once in the
+A window stands off screen unless the person needs it (show=true). A label can also run
+headless, on the same profile: the person signs in once in the
 visible window, then Caroline works in the same session without a window (open_app_browser
 with headless=true; headless=false brings the window back).
 
@@ -43,7 +44,7 @@ async def _get_cdp_port(label: str) -> int:
 
 
 async def open_app_browser(args: dict[str, Any], _rp: Any) -> dict[str, Any]:
-    result = await browser.open_window(args["label"], args.get("url"), args.get("headless"))
+    result = await browser.open_window(args["label"], args.get("url"), args.get("headless"), args.get("show"))
     tab_id = get_tab_id()
     register_window(f"browser:{args['label']}", kind="browser", label=args["label"], purpose=args["purpose"], tab_id=tab_id,
                      topic_id=get_current_topic(WORKSPACE_DIR, tab_id))
@@ -246,11 +247,11 @@ PLUGIN = Plugin(
             "MCP tool with the exact same purpose (its own bare tool name matching one of app_browser's) is "
             "auto-detected from the live tool list and hard-blocked at the SDK level (see durability.py's "
             "compute_foreign_tool_overlap), not just discouraged by prompt. "
-            "Each label is its own persistent browser profile of the bundled Chromium: the window and the headless browser of one label share its sign-in, cookies and storage. headless=true works in the label without a window (what a person signed in to once is then handled quietly); headless=false shows the window again (sign-in, a check the site asks the person to do). Leave headless out to keep the label as it is. "
+            "Each label is its own persistent browser profile of the bundled Chromium: the window and the headless browser of one label share its sign-in, cookies and storage. Her windows stand OFF SCREEN, out of the person's way. Pass show=true only when the person has to act in the window (sign-in, a check the site asks of them, a payment) or asks to see it, and show=false to move it away again; leave it out to keep the window where it is. headless=true works with no window at all; leave headless out to keep the label as it is. "
             "purpose is a short note on why you're opening/"
             "focusing it (e.g. \"checking WhatsApp for a reply\") -- recorded so list_my_windows can later tell "
             "you (or the user) what this window is for.",
-            {"label": str, "url": str | None, "purpose": str, "headless": bool | None}, open_app_browser,
+            {"label": str, "url": str | None, "purpose": str, "headless": bool | None, "show": bool | None}, open_app_browser,
         ),
         PluginTool(
             "app_browser_navigate",

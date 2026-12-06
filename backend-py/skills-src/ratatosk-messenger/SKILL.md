@@ -41,3 +41,10 @@ window (nothing renders this conversation as a tab).
 You have access to ALL of the owner's conversations when acting `as:"owner"` (confirmed with the
 user -- not restricted to an allowlist). Use `ratatosk_list_conversations` to see what's there,
 `ratatosk_start_chat_with` to find or open a DM with a specific email.
+
+## Video conferences
+
+`ratatosk_create_conference` makes a Ratatosk video conference and returns its link: without
+`groupId` a new meeting hosted by the chosen identity (anyone with a SquirrelWisdom account joins
+by the link); with `groupId` the conference of that conversation (its members join). It sends
+nothing by itself: send the link where it was asked (`ratatosk_send_message`, email).

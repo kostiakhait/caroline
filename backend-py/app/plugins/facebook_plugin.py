@@ -118,3 +118,26 @@ PLUGIN = Plugin(
                    {"postUrl": str, "text": str, "account": str | None}, facebook_comment),
     ],
 )
+
+
+# Discovery tools (2026-11-30): search, join/follow, leave, read a post with comments -- app/plugins/messenger_discovery.py.
+from app import web_service_finding as _finding
+from app.plugins import messenger_discovery as _md
+
+_CAPS = _md.Capabilities(
+    label="Facebook",
+    accounts=lambda: [a for a in ws.ACCOUNTS if ws.is_connected(SERVICE, a)],
+    search_messages=_finding.make_search_messages(SERVICE),
+    search_public=_finding.make_search_public(SERVICE),
+    join=_finding.make_join(SERVICE),
+    leave=_finding.make_leave(SERVICE),
+    read_post=_finding.make_read_post(SERVICE),
+    errors=(ws.ServiceError,),
+    refusals={
+        "my_chats": "Facebook has no chats of its own; chats are Messenger (messenger_search)",
+        "messages": "on Facebook this searches posts, not chats; chats are Messenger (messenger_search)",
+    },
+    valid_account=ws.is_valid_account,
+    default_account=ws.DEFAULT_ACCOUNT,
+)
+PLUGIN.tools.extend(_md.make_tools(SERVICE, _CAPS))

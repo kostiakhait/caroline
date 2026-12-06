@@ -23,6 +23,7 @@ class FakeResponse:
 class FakeHttp:
     def __init__(self, answers: dict | None = None) -> None:
         self.posted: list[tuple[str, dict]] = []
+        self.got: list[tuple[str, dict | None]] = []
         self.answers = answers or {}  # url -> response data
 
     async def post(self, url: str, json: dict | None = None, **_kw) -> FakeResponse:
@@ -30,6 +31,7 @@ class FakeHttp:
         return FakeResponse(self.answers.get(url))
 
     async def get(self, url: str, params: dict | None = None, **_kw) -> FakeResponse:
+        self.got.append((url, params))
         return FakeResponse(self.answers.get(url))
 
 
@@ -64,13 +66,19 @@ def test_load_config_needs_bus_and_uid(monkeypatch):
     assert config is not None and config.bus_url == "http://bus" and config.role == "writer"
 
 
-def test_chat_mode_defaults_to_sw_and_can_be_chosen(monkeypatch):
+def test_chat_mode_defaults_to_claude_and_the_organization_chooses(monkeypatch):
+    # Owner, 2026-12-03: "stop using SW mode"; the organization's engine (its settings) wins over the env.
+    import app.akinakes_org_settings as org
+    monkeypatch.setattr(org, "_org_engine", "")
     monkeypatch.delenv("AKINAKES_CHAT_MODE", raising=False)
-    assert ch.chat_mode() == "sw"
-    monkeypatch.setenv("AKINAKES_CHAT_MODE", "Claude")
     assert ch.chat_mode() == "claude"
+    monkeypatch.setenv("AKINAKES_CHAT_MODE", "OpenAI")
+    assert ch.chat_mode() == "openai"
     monkeypatch.setenv("AKINAKES_CHAT_MODE", "gpt")
-    assert ch.chat_mode() == "sw"
+    assert ch.chat_mode() == "claude"
+    monkeypatch.setattr(org, "_org_engine", "openai")
+    monkeypatch.setenv("AKINAKES_CHAT_MODE", "claude")
+    assert ch.chat_mode() == "openai"
 
 
 def test_result_is_a_reply_in_the_same_chain(channel):
@@ -288,6 +296,13 @@ def with_registry(monkeypatch) -> FakeHttp:
     http = orchestrator(monkeypatch, {"http://registry/agents": REGISTRY})
     ch._config.registry_url = "http://registry"
     return http
+
+
+def test_registry_is_asked_for_live_agents_only(monkeypatch):
+    http = with_registry(monkeypatch)
+    agents = run(ch._registry_agents())
+    assert set(agents) == {a["uid"] for a in REGISTRY}
+    assert http.got == [("http://registry/agents", {"status": "active"})]
 
 
 def test_a_bus_task_must_be_a_task_or_query(monkeypatch):

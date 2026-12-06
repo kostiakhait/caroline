@@ -30,6 +30,7 @@ from app.plugins import _chromium_app_browser as browser
 from app.secret_store import messenger_secrets_dir
 from app.task_supervisor import supervise
 from app.untrusted_text import third_party_label, third_party_text
+from app.notification_policy import OWNER_CORRESPONDENCE_RULE
 from app.workspace_dir import WORKSPACE_DIR
 
 ACCOUNTS = ("self", "owner")
@@ -50,7 +51,6 @@ class ServiceSpec:
     title: str                    # "Facebook", "LinkedIn"
     url: str                      # where the signed-in view lives
     state_js: str                 # (page) -> 'ready' | 'login' | 'loading'
-    poll_s: float                 # how often the watch looks for news
     collect: Callable[[Any], Awaitable[list[dict[str, Any]]]]   # page -> [{key, kind, text, who, url}]
     pages: dict[str, str] = field(default_factory=dict)
 
@@ -99,6 +99,11 @@ def _state_dir(service: str) -> Path:
 
 def _marker(service: str, account: str) -> Path:
     return _state_dir(service) / f"browser_linked_{account}"
+
+
+def is_history_only(first_check: bool, told_before: bool) -> bool:
+    """Whether a check's new items are history rather than news: only on the very first check of the very first run."""
+    return first_check and not told_before
 
 
 def _seen_file(service: str, account: str) -> Path:
@@ -192,7 +197,7 @@ async def start_login(service: str, account: str) -> str:
         return f'Already connected (account="{account}").'
     _login_requested[(service, account)] = True
     _lost_notified[(service, account)] = False
-    await browser.open_window(label_of(service, account), spec.url, headless=False)
+    await browser.open_window(label_of(service, account), spec.url, headless=False, on_screen=True)
     return (
         f'A {spec.title} window is open for the "{account}" account -- log in there yourself (including any 2FA code or '
         "check the site asks for). No need to tell me anything back: once you are in, the window goes to the background "
@@ -213,9 +218,8 @@ def _note(spec: ServiceSpec, account: str, item: dict[str, Any]) -> str:
         note += f"\nThis is Caroline's own separate {spec.title} account, not the user's.]"
     else:
         note += (
-            f"\nThis is the OWNER'S OWN {spec.title} account, not yours -- read it and tell the owner about it if it "
-            "matters, but do not post, reply or accept anything as them unless they have explicitly asked for that "
-            "specific action.]"
+            f"\n({spec.title}.) " + OWNER_CORRESPONDENCE_RULE
+            + "; do not post or accept anything as them either without their explicit word for that specific action.]"
         )
     return note
 
@@ -224,7 +228,7 @@ async def _watch(spec: ServiceSpec, account: str, inject: Callable[[str], None],
     service, label = spec.key, label_of(spec.key, account)
     ident = (service, account)
     status = _status[ident]
-    await browser.open_window(label, spec.url, headless=not _login_requested[ident])
+    await browser.open_window(label, spec.url, headless=not _login_requested[ident], on_screen=True)
     loading_since = time.monotonic()
     first = True
     last_collect = 0.0
@@ -249,19 +253,23 @@ async def _watch(spec: ServiceSpec, account: str, inject: Callable[[str], None],
                 first = True
                 await asyncio.sleep(3.0)
                 continue
-            if time.monotonic() - last_collect >= spec.poll_s:
+            from app import owner_settings
+            if time.monotonic() - last_collect >= float(owner_settings.get(WORKSPACE_DIR, f"{service}.check_every_seconds")):
                 async with lock_of(service, account):
                     items = await spec.collect(page)
                 last_collect = time.monotonic()
                 seen = _load_seen(service, account)
+                ever_seen = bool(seen)
                 seen_set = set(seen)
                 fresh = [i for i in items if i["key"] not in seen_set]
                 for i in fresh:
                     seen.append(i["key"])
                     seen_set.add(i["key"])
-                if first:
-                    first = False          # what was already there at the start is not news
-                else:
+                # Only the very first run takes what is there as history. Every later start used to as well, so what
+                # came while Caroline was away was never told (2026-12-02); the kept list says what was told already.
+                history_only = is_history_only(first, ever_seen)
+                first = False
+                if not history_only:
                     for i in fresh:
                         status.last_event_at_iso = datetime.now(timezone.utc).isoformat().replace("+00:00", "Z")
                         log_event("plugin:webservice", "item_received", service=service, account=account, kind=i.get("kind"))
@@ -579,5 +587,5 @@ async def _linkedin_collect(page: Any) -> list[dict[str, Any]]:
     return items
 
 
-register(ServiceSpec("facebook", "Facebook", "https://www.facebook.com/", FACEBOOK_STATE_JS, 90.0, _facebook_collect))
-register(ServiceSpec("linkedin", "LinkedIn", "https://www.linkedin.com/feed/", LINKEDIN_STATE_JS, 120.0, _linkedin_collect))
+register(ServiceSpec("facebook", "Facebook", "https://www.facebook.com/", FACEBOOK_STATE_JS, _facebook_collect))
+register(ServiceSpec("linkedin", "LinkedIn", "https://www.linkedin.com/feed/", LINKEDIN_STATE_JS, _linkedin_collect))

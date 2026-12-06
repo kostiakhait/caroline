@@ -3,9 +3,14 @@ from __future__ import annotations
 from app.chat_session_shared import *  # noqa: F401,F403 -- see that module's own header
 
 
+def _is_pseudo(tab_id: str) -> bool:
+    from app import pseudo_tab   # late: pseudo_tab imports the session lazily too
+    return pseudo_tab.is_pseudo_tab_id(tab_id)
+
+
 class TurnSubmissionMixin:
     def submit(self, text: str, attachments: list[Any] | None = None, is_real_user: bool = True, is_voice: bool = False, pending_text: str | None = None, suppress_narration: bool = False,
-               request_text: str | None = None, relay: bool = False) -> None:
+               request_text: str | None = None, relay: bool = False, advice_for: str | None = None) -> None:
         # Per standing instruction ("ВЕЗДЕ логируем и ВСЁ"): this is the
         # single choke point EVERY turn goes through -- real user messages,
         # every proactive/internal nudge (inject_proactive already logs
@@ -40,8 +45,15 @@ class TurnSubmissionMixin:
             self._stop_note_in_next_push = True
         if is_real_user:
             # A real message begins a turn for the memory service's money rules
-            # (memory_turns.py) and supersedes a turn still waiting to be replayed.
+            # (memory_turns.py). A turn still waiting to be replayed is not dropped by it (2026-12-01: "Действуй по
+            # задаче с Давидом" was stopped for the memory service and lost to the "Делай" that followed): the waiting
+            # message goes first, with its attachments, in the same turn.
+            waiting = getattr(self, "_memory_replay", None)
             self._cancel_memory_replay()
+            if waiting and waiting.get("text") and waiting["text"] != text:
+                text = f"{waiting['text']}\n\n{text}"
+                attachments = list(waiting.get("attachments") or []) + list(attachments or [])
+                log_event("engine", "memory_replay_joined_new_message", tab_id=self.tab_id)
             memory_turns.start_turn(self.tab_id, text, attachments, is_voice)
         if self.pending_interim_notes:
             text = self._with_interim_notes(text)
@@ -75,7 +87,6 @@ class TurnSubmissionMixin:
         if is_real_user:
             self._post_turn_check_rounds = 0
             self._post_turn_checks_halted = False
-        self.classifier_refusal_retry_count = 0
         # Bug fix (2026-10-17), confirmed live -- tab 1, a real incident: this
         # used to be unconditional, same root cause as pending_is_real_user's
         # own 2026-09-15 fix just below, but for the text itself. A real user
@@ -224,7 +235,8 @@ class TurnSubmissionMixin:
             # Owner's order (2026-11-20): significant dated things he says are set as reminders at once, with one
             # line of notice (app/auto_reminders.py).
             from app import auto_reminders
-            auto_reminders.consider_in_background(text, "a message from the owner to the secretary", self.tab_id)
+            auto_reminders.consider_in_background(text, "a message from the owner to the secretary", self.tab_id,
+                                                  owners_message=True)
             # Per explicit special order (2026-10-19; reworked 2026-10-24): every
             # real user message is also scored for an emotional reaction, and the
             # score goes to the evolution as the reaction to the previous turn --
@@ -280,7 +292,7 @@ class TurnSubmissionMixin:
         # a real one structurally, without guessing from its wording -- see
         # _SYNTHETIC_TURN_MARKER's own docstring.
         wire_text = text if is_real_user else f"{_SYNTHETIC_TURN_MARKER}{text}"
-        self._push_message(wire_text, attachments, is_voice, memory_advice_for=text if is_real_user else None)
+        self._push_message(wire_text, attachments, is_voice, memory_advice_for=text if is_real_user else advice_for)
     def submit_or_try_small_model(self, text: str, attachments: list[Any] | None = None, is_voice: bool = False, is_real_user: bool = True) -> None:
         """The entry point for what the USER sends (the chat window, the
         REST /api/message, the phone). In "sw" mode submit() itself routes
@@ -308,7 +320,10 @@ class TurnSubmissionMixin:
             from app import dialogue_log
 
             dialogue_log.append(self.workspace_dir, self.tab_id, dialogue_log.USER,
-                                text + (f"\n[{len(attachments)} attachment(s)]" if attachments else ""), voice=is_voice)
+                                text + attachments_line(attachments), voice=is_voice)
+        # A lasting rule in what the user says is stored by code, not left to the model (app/instruction_capture.py).
+        # Here, and not in submit(): each message passes once, replays and queued turns do not.
+        asyncio.ensure_future(self._capture_instructions(text))
         # Bug fix (2026-10-26), found by closing the window while a message was still held: submit()
         # is what saves the pending turn, and it only runs when the merge window ends -- a session
         # disposed before that took the user's request with it, and nothing was resumed. Saved now,
@@ -323,6 +338,24 @@ class TurnSubmissionMixin:
         log_event("engine", "user_message_held", tab_id=self.tab_id, held=len(self._held_user_messages), text_len=len(text))
         self._start_memory_ahead()
         self._start_fast_lane_ahead()
+    async def _capture_instructions(self, text: str) -> None:
+        """Stored silently: the user is not told about their rules unless they ask (Settings lists them)."""
+        from app import instruction_capture, instruction_memory
+
+        before = {i.id for i in instruction_memory.load_instructions(self.workspace_dir)}
+        kept, _pushed_out, _gone = await instruction_capture.capture(self.workspace_dir, self.tab_id, text)
+        new = [rule for rule in kept if rule.id not in before]  # a rule said again was checked when it was new
+        if new:
+            await self.check_reminders_against(new)
+
+    async def check_reminders_against(self, rules: list[Any]) -> None:
+        """A recurring reminder that says otherwise is put to the user (app/reminder_rule_check.py)."""
+        from app import reminder_rule_check
+
+        note = await reminder_rule_check.check([r.text for r in rules])
+        if note and not getattr(self, "headless", False):
+            self.inject_proactive(note)
+
     def _with_interim_notes(self, text: str) -> str:
         """`text` as submit() hands it on: led by the narration remarks of the previous
         request, when there were any."""
@@ -524,7 +557,7 @@ class TurnSubmissionMixin:
             return
         self._start_small_model_turn(text, attachments, is_real_user, is_voice, suppress_narration, request_text, relay)
     def inject_proactive(self, text: str, attachments: list[Any] | None = None, is_voice: bool = False, pending_text: str | None = None, suppress_narration: bool = True,
-                         request_text: str | None = None, relay: bool = False) -> bool:
+                         request_text: str | None = None, relay: bool = False, advice_for: str | None = None) -> bool:
         """Bug fix (2026-09-11), per explicit instruction: no more
         silent/silent_turn parameter -- whether a proactive reply is worth
         showing is now decided ENTIRELY by the model's own reply content
@@ -559,6 +592,14 @@ class TurnSubmissionMixin:
         A caller that genuinely wants narration during a proactive turn
         must now opt in explicitly with suppress_narration=False -- none
         currently do, and none are expected to."""
+        from app.plugins.memory_plugin import LATE_FACTS_HEADER
+
+        if text.startswith(LATE_FACTS_HEADER) and not self.headless and self._late_note_must_wait():
+            # Late facts of a memory request whose reply is out do not open a turn; they go with the next message.
+            from app.memory_advisor import keep_for_next
+
+            keep_for_next(self.tab_id, text)
+            return True
         if self.ended:
             return False
         attachments = attachments or []
@@ -566,7 +607,8 @@ class TurnSubmissionMixin:
         asyncio.create_task(self.send({"type": "proactive_turn_queued"}))
         if text.startswith("[New "):   # an incoming messenger note: a date in it may deserve a reminder (2026-11-20)
             from app import auto_reminders
-            auto_reminders.consider_in_background(text, "an incoming messenger note", self.tab_id)
+            auto_reminders.consider_in_background(
+                auto_reminders.correspondence_of_note(text), "an incoming message from a correspondent", self.tab_id)
         # Per explicit instruction (2026-10-11): a proactive note is often exactly
         # the thing that says whose account/identity a reply would go out under
         # (e.g. "your own Telegram account" vs "the owner's own correspondence,
@@ -583,6 +625,12 @@ class TurnSubmissionMixin:
         # request_text: the requester's own words when `text` wraps them in instructions (an akinakes turn); the
         # formalizer and the checks read it, the model gets `text` (small_model_engine.run_small_model_turn).
         # relay: the turn reports finished work and is not a request (akinakes): no formalizer, no start-rung advice.
+        # Continuous dialogue speaks what she says on her own too (owner, 2026-12-02): a reminder, a report, an
+        # important letter or a calendar note told in the owner's window is spoken like an answer to his voice. Not in
+        # a background session: there nobody hears it, and its result is spoken where it is relayed.
+        if not is_voice and not self.headless and not _is_pseudo(self.tab_id):
+            from app.continuous_dialogue import is_enabled as continuous_dialogue_enabled
+            is_voice = continuous_dialogue_enabled(self.workspace_dir)
         self.submit(text, attachments, False, is_voice, pending_text=pending_text, suppress_narration=suppress_narration,
-                    request_text=request_text, relay=relay)
+                    request_text=request_text, relay=relay, advice_for=advice_for)
         return True

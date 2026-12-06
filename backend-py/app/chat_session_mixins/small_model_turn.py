@@ -21,6 +21,8 @@ class SmallModelTurnMixin:
         # out with isVoice=False and was never spoken or animated, voice turn or not.
         self.turn_is_voice = is_voice
         log_event("engine", "small_model_turn_attempting", tab_id=self.tab_id, text_len=len(text), is_real_user=is_real_user)
+        self._begin_turn_matter({"memory_advice_for": text if is_real_user else None,
+                                 "message": {"message": {"content": [{"type": "text", "text": text}]}}})
         model_text = text
         if attachments:
             # Saved to workspace/uploads/ like the SDK path does, so tools can open the file by path.
@@ -35,7 +37,6 @@ class SmallModelTurnMixin:
         # Mirrors submit()'s own is_real_user bookkeeping (see its comments for
         # why each field exists). Real-user-only state (silent-wait nudge, crash
         # recovery of a pending question) is skipped for internal turns.
-        self.classifier_refusal_retry_count = 0
         self.pending_user_text = text
         self.pending_is_real_user = is_real_user
         self._turn_last_visible_text = None
@@ -186,6 +187,7 @@ class SmallModelTurnMixin:
                 block, memory_task = await self._memory_block_for_turn(text, recent_dialogue_lines[-MEMORY_ADVISOR_DIALOGUE_LINES:])
                 if block:
                     text = f"{text}\n\n{block}"
+                self._queue_split_parts()
             fast = None
             start_tier = None
             # Fast lane (2026-10-10 prototype, see small_model_engine.try_fast_answer):
@@ -376,9 +378,13 @@ class SmallModelTurnMixin:
                 text = translated
         # Same rule as the SDK path (_translate_wire_visible_text): a reply to an internal message (a finished background
         # task, a check) that only repeats what the user was told a moment ago is not shown.
-        if not silent and not self.small_model_turn_is_real_user and self._recent_repeat_of(text):
+        if not silent and not self.small_model_turn_is_real_user and (self._recent_repeat_of(text) or await self._says_nothing_new(text)):
             silent = True
             log_event("engine", "repeat_reply_suppressed", tab_id=self.tab_id, text=text[:300], engine="sw")
+        if not silent:
+            left = await self._without_repeated_reminders(text, self.small_model_turn_is_real_user)
+            silent = not left
+            text = left or text
         # Per explicit instruction (2026-10-11): re-evaluate the permission
         # guard on every outbound message -- see _check_permission_guard's
         # own docstring for why this runs here too, not just in submit().

@@ -16,12 +16,33 @@ from __future__ import annotations
 
 import asyncio
 import time
+from typing import Any
 
 from app.logging_setup import log_event
 
 # The whole advisor must never hold a message for long.
 TOTAL_TIMEOUT_S = 25.0
 SEARCH_TIMEOUT_S = 20.0
+# A search hands over what it has by then and goes on; it must be well inside SEARCH_TIMEOUT_S, or everything found
+# is thrown away with the cancelled call (2026-11-30: the tool's own 30 s lay beyond the advisor's 20 s).
+SEARCH_SOFT_S = 12.0
+KEPT_MAX_CHARS = 6000
+
+# What was found after a message had gone on: it goes with the next message of that tab, it does not open a turn.
+_kept: dict[str, list[str]] = {}
+_retries: set[asyncio.Task] = set()
+
+
+def keep_for_next(tab_id: str | None, text: str) -> None:
+    _kept.setdefault(tab_id or "1", []).append(text)
+
+
+def take_kept(tab_id: str | None) -> str:
+    texts = _kept.pop(tab_id or "1", [])
+    if not texts:
+        return ""
+    return ("[Found by memory after your earlier reply. Use it if it bears on what the user says now; do not answer it "
+            "by itself.]\n" + "\n".join(texts)[-KEPT_MAX_CHARS:])
 MAX_BLOCK_CHARS = 6000
 
 BLOCK_HEADER = "[Memory look-up done for this message"
@@ -69,15 +90,33 @@ async def _decide(message: str, dialogue: list[str], tab_id: str | None) -> tupl
     return output["needs_memory"], queries, str(output.get("why") or ""), kind if isinstance(kind, str) else "do"
 
 
-async def _search(query: str) -> str | None:
+async def _retry_later(query: str, tab_id: str | None) -> None:
+    """A look-up that failed is made once more, out of the message's way; its result goes with the next message."""
+    from app.plugins.memory_plugin import _run_memory_query
+
+    try:
+        reply = await _run_memory_query(query, expand=False, on_late=lambda text: keep_for_next(tab_id, text))
+    except Exception as exc:  # noqa: BLE001
+        log_event("engine", "memory_advisor_retry_failed", tab_id=tab_id, error=f"{type(exc).__name__}: {exc}"[:200])
+        return
+    if not reply.get("is_error") and reply.get("text"):
+        keep_for_next(tab_id, f'[Memory, query "{query}": {str(reply["text"])[:KEPT_MAX_CHARS]}]')
+
+
+async def _search(query: str, tab_id: str | None = None) -> str | None:
     from app.plugins.memory_plugin import _run_memory_query
 
     started = time.monotonic()
     try:
-        reply = await asyncio.wait_for(_run_memory_query(query), SEARCH_TIMEOUT_S)
+        reply = await asyncio.wait_for(
+            _run_memory_query(query, expand=False, soft_timeout_s=SEARCH_SOFT_S, on_late=lambda text: keep_for_next(tab_id, text)),
+            SEARCH_TIMEOUT_S)
     except Exception as exc:  # noqa: BLE001 -- timeouts included
         log_event("engine", "memory_advisor_search_failed", error=str(exc)[:200], error_type=type(exc).__name__,
                   ms=round((time.monotonic() - started) * 1000), query=query[:80])
+        retry = asyncio.ensure_future(_retry_later(query, tab_id))
+        _retries.add(retry)
+        retry.add_done_callback(_retries.discard)
         return None
     log_event("engine", "memory_advisor_search_timing", ms=round((time.monotonic() - started) * 1000), query=query[:80],
               chars=len(str(reply.get("text") or "")), is_error=bool(reply.get("is_error")))
@@ -110,13 +149,77 @@ DETAIL_TEXT = {
 }
 
 
+OWNER_MESSAGES = 8
+OWNER_MESSAGE_CHARS = 400
+EARLIER_MESSAGE_CHARS = 1500
+DIALOGUE_LINES = 8
+
+# Parts of a message that are done as turns of their own (2026-12-01, owner: "В запросе пользователя может быть больше
+# одной задачи. Тогда их надо разделить и пустить разными ходами"): the session queues them after the turn of part 1.
+_split_parts: dict[str, list[dict[str, Any]]] = {}
+# A part queued as its own turn is not routed again: its matter is already known.
+_route_hints: dict[tuple[str, str], dict[str, Any]] = {}
+
+
+def take_split_parts(tab_id: str | None) -> list[dict[str, Any]]:
+    return _split_parts.pop(tab_id or "1", [])
+
+
+def hint_route(tab_id: str | None, text: str, part: dict[str, Any]) -> None:
+    _route_hints[(tab_id or "1", text.strip())] = part
+
+
+def labeled_dialogue(tab_id: str | None, fallback: list[str], limit: int = DIALOGUE_LINES) -> list[str]:
+    """The last lines of the dialogue as the user saw them, each with the matter it belongs to (app/dialogue_log.py), so
+    a judge tells the owner's request from a report on an incoming message; the transcript lines when there is no log."""
+    from app import dialogue_log
+    from app.workspace_dir import WORKSPACE_DIR
+
+    try:
+        return dialogue_log.recent_lines(WORKSPACE_DIR, tab_id or "1", limit) or list(fallback or [])
+    except Exception:  # noqa: BLE001
+        return list(fallback or [])
+
+
+def _earlier_owner_entries(workspace_dir: str, tab_id: str | None) -> list[dict[str, Any]]:
+    """The owner's latest messages before the one being routed, oldest first. The router's last dialogue lines can be
+    nothing but reports about incoming messages (2026-11-27: "Делаем" was filed under such a report and not under the
+    letter the owner had asked for)."""
+    from app import dialogue_log
+
+    tab = tab_id or "1"
+    current = set(dialogue_log._untagged_user_ms.get(tab, []))
+    entries = [e for e in dialogue_log.read_entries(workspace_dir, tab)
+               if e.get("role") == dialogue_log.USER and int(e.get("ms") or 0) not in current]
+    return entries[-OWNER_MESSAGES:]
+
+
+def _owner_messages(workspace_dir: str, tab_id: str | None) -> list[str]:
+    return [f"{e.get('ts', '')}: {str(e.get('text'))[:OWNER_MESSAGE_CHARS]}" for e in _earlier_owner_entries(workspace_dir, tab_id)]
+
+
+def _track_key(part: dict[str, Any]) -> str:
+    return str(part.get("track_id") or "") or "new:" + " ".join(str(part.get("matter") or "").casefold().split())
+
+
+def _earlier_block(entries: list[dict[str, Any]]) -> str:
+    if not entries:
+        return ""
+    lines = [f"- ({e.get('ts', '')}) {str(e.get('text'))[:EARLIER_MESSAGE_CHARS]}" for e in entries]
+    return ("The owner's own earlier messages about this matter, oldest first -- this is the task as he gave it, with the "
+            "files he attached for it (open them by the path given):\n" + "\n".join(lines) + "\n")
+
+
 async def route_block(message: str, dialogue: list[str], tab_id: str | None) -> str:
     """Track routing (2026-11-20): which matter the message belongs to; the matter's importance is raised by the
     mention (strongly by an explicit instruction); the block tells the engine to answer about THIS matter only and to
-    give news on other matters as separate messages with a human lead-in. "" on any failure (fail-open)."""
-    from app import track_importance as ti
+    give news on other matters as separate messages with a human lead-in. A message of several tasks (2026-12-01) is
+    split: this turn does the first, the others wait in take_split_parts for turns of their own. The owner's messages
+    are filed under their matter (app/dialogue_log.py), and the earlier ones about the same matter are named to the
+    engine. "" on any failure (fail-open)."""
+    from app import dialogue_log, track_importance as ti
     from app.memory_topics import get_current_topic, recent_topics, set_current_topic
-    from app.microagents.track_route import TRACK_ROUTE
+    from app.microagents.track_route import TRACK_ROUTE, parts_of
     from app.plugins.voice_api import _run_local_microagent
     from app.workspace_dir import WORKSPACE_DIR
 
@@ -124,14 +227,30 @@ async def route_block(message: str, dialogue: list[str], tab_id: str | None) -> 
         today, week = recent_topics(WORKSPACE_DIR)
         tracks = [{"id": t["id"], "description": (t.get("description") or "")[:160], "closed": t.get("status") == "closed",
                    "importance": ti.get(WORKSPACE_DIR, t["id"])} for t in today + week if t.get("id")]
-        current = get_current_topic(WORKSPACE_DIR, tab_id)
-        result = await _run_local_microagent(TRACK_ROUTE, "app.microagents.track_route", {
-            "message": message, "dialogue": dialogue[-8:], "tracks": tracks, "current_id": current or ""})
-        output = (result or {}).get("output") if (result or {}).get("status") == "ok" else None
-        if not isinstance(output, dict) or not isinstance(output.get("matter"), str):
-            log_event("engine", "track_route_undecided", tab_id=tab_id, error=(result or {}).get("error"))
-            return ""
-        track_id, matter, explicit = output.get("track_id") or "", output["matter"].strip(), bool(output.get("explicit"))
+        earlier = _earlier_owner_entries(WORKSPACE_DIR, tab_id)
+        hinted = _route_hints.pop((tab_id or "1", (message or "").strip()), None)
+        if hinted is not None:
+            parts = [hinted]
+        else:
+            current = get_current_topic(WORKSPACE_DIR, tab_id)
+            result = await _run_local_microagent(TRACK_ROUTE, "app.microagents.track_route", {
+                "message": message, "dialogue": labeled_dialogue(tab_id, dialogue), "tracks": tracks,
+                "current_id": current or "", "owner_messages": _owner_messages(WORKSPACE_DIR, tab_id)})
+            output = (result or {}).get("output") if (result or {}).get("status") == "ok" else None
+            parts = parts_of(output)
+            if not parts or not isinstance(parts[0].get("matter"), str):
+                log_event("engine", "track_route_undecided", tab_id=tab_id, error=(result or {}).get("error"))
+                return ""
+        part = parts[0]
+        track_id, matter, explicit = str(part.get("track_id") or ""), str(part["matter"]).strip(), bool(part.get("explicit"))
+        key = _track_key(part)
+        same = part.get("earlier_entries")
+        if same is None:
+            same = [earlier[n - 1] for n in part.get("earlier") or [] if isinstance(n, int) and 1 <= n <= len(earlier)]
+        for entry in same:
+            if entry.get("track") != key:
+                dialogue_log.tag_matter(WORKSPACE_DIR, tab_id or "1", entry.get("ms"), key, matter)
+        dialogue_log.tag_new_user_messages(WORKSPACE_DIR, tab_id or "1", key, matter)
         if track_id:
             importance = ti.bump(WORKSPACE_DIR, track_id, explicit)
             if tab_id:
@@ -139,21 +258,39 @@ async def route_block(message: str, dialogue: list[str], tab_id: str | None) -> 
             description = next((t["description"] for t in tracks if t["id"] == track_id), matter)
             what = f'an existing track ("{description}")'
         else:
-            importance = ti.clamp(output.get("importance"))
+            importance = ti.clamp(part.get("importance"))
             if explicit:
                 importance = max(importance, ti.EXPLICIT_FLOOR)
             if tab_id:
                 ti.pending_new[tab_id] = importance
             what = "a NEW matter (no open track covers it; save_info will open one)"
         level = ti.detail_level(importance)
+        rest = parts[1:]
+        if rest:
+            _split_parts[tab_id or "1"] = [
+                {**p, "earlier_entries": [earlier[n - 1] for n in p.get("earlier") or [] if isinstance(n, int) and 1 <= n <= len(earlier)]}
+                for p in rest
+            ]
         log_event("engine", "track_routed", tab_id=tab_id, track_id=track_id or None, matter=matter, explicit=explicit,
-                  importance=round(importance, 2), detail=level)
+                  importance=round(importance, 2), detail=level, parts=len(parts), earlier=len(same), hinted=hinted is not None)
+        split = ""
+        if rest:
+            split = (f"This message holds {len(parts)} separate tasks. This turn does ONLY this one: \"{part.get('text') or message}\". "
+                     "Each of the others is taken up as its own turn right after this one: do not work on them now and do "
+                     "not mention them. ")
         return (
             f'[Track routing: this message is about "{matter}" -- {what}, importance {importance:.2f}: {DETAIL_TEXT[level]}. '
-            "Answer ONLY about this matter. If you have news on other matters, never weave it into this reply: give each "
-            "as its own separate message that opens with a natural lead-in naming the matter, in the owner's language "
-            "(for example \"Относительно вакансии…\", \"По переписке с Линет Дикерсон…\"). A short message of the "
-            "owner (\"check that it went out\", \"yes\") refers to this matter, not to another one.]"
+            + split + _earlier_block(same) +
+            "Answer ONLY about this matter. Lines of the conversation that belong to other matters -- reports on incoming "
+            "messages, reminders, your own background work, other tasks -- are not part of this task: take nothing from "
+            "them into it (no person, file or step) unless the owner names it here. If you have news on other matters, "
+            "never weave it into this reply: give each as its own separate message that opens with a natural lead-in "
+            "naming the matter, in the owner's language (for example \"Относительно вакансии…\", \"По переписке с Линет "
+            "Дикерсон…\"). A short message of the owner (\"check that it went out\", \"yes\") refers to this matter, not to "
+            "another one. A bare go-ahead (\"do it\", \"go on\", \"Делаем\") means the owner's OWN latest request that is "
+            "not carried out yet, or the question or draft you put to him just before in answer to him -- never an offer "
+            "you made in a report about an incoming letter or message that he did not answer. If you cannot tell which he "
+            "means, ask in one line and do nothing.]"
         )
     except Exception as exc:  # noqa: BLE001 -- fail-open
         log_event("engine", "track_route_failed", tab_id=tab_id, error=str(exc)[:200], error_type=type(exc).__name__)
@@ -163,7 +300,7 @@ async def route_block(message: str, dialogue: list[str], tab_id: str | None) -> 
 async def _block(message: str, dialogue: list[str], tab_id: str | None) -> str:
     route_task = asyncio.ensure_future(route_block(message, dialogue, tab_id))
     try:
-        text = await _block_memory(message, dialogue, tab_id)
+        text = await _block_memory(message, labeled_dialogue(tab_id, dialogue, 6), tab_id)
     finally:
         route = await route_task
     return "\n".join(part for part in (route, text) if part)
@@ -182,7 +319,7 @@ async def _block_memory(message: str, dialogue: list[str], tab_id: str | None) -
         log_event("engine", "memory_advisor_not_needed", tab_id=tab_id, why=why, ms=int((time.monotonic() - started) * 1000))
         return kind_text
     search_started = time.monotonic()
-    replies = await asyncio.gather(*(_search(q) for q in queries))
+    replies = await asyncio.gather(*(_search(q, tab_id) for q in queries))
     found = [(q, r) for q, r in zip(queries, replies) if r]
     log_event("engine", "memory_advisor_searched", tab_id=tab_id, why=why, queries=queries,
               answered=len(found), ms=int((time.monotonic() - started) * 1000),

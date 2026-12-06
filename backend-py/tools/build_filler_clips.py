@@ -11,7 +11,8 @@ pack too. Output: <out>/<ModelName>-clips.tar, one per model.
 
     python tools/build_filler_clips.py --bridge <XcfaBridge.dll> --models <dir with *.xcfa> --out <dir>
                                        [--only CarolineB] [--height 480]
-Needs `dotnet` and ffmpeg on the machine, and the .xcfa files. Takes ~1-2 s of CPU per clip."""
+On a Mac the clips are .mov (HEVC with alpha, VideoToolbox) and the pack is <ModelName>-clips-mac.tar, so the macOS packs
+are built on a Mac. Needs `dotnet` (or a self-contained bridge) and ffmpeg on the machine, and the .fxa (or .xcfa) files. Takes ~1-2 s of CPU per clip."""
 
 from __future__ import annotations
 
@@ -31,7 +32,7 @@ MODELS = ("CarolineA", "CarolineB", "PeterA", "PeterB")
 def build_one(bridge: str, model_path: Path, fillers: list[str], cache_dir: Path, height: int, ffmpeg: str) -> tuple[int, float]:
     cache_dir.mkdir(parents=True, exist_ok=True)
     env = dict(os.environ, XCFA_CLIP_CACHE=str(cache_dir))
-    proc = subprocess.Popen(["dotnet", bridge], stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, text=True, bufsize=1, env=env)
+    proc = subprocess.Popen((["dotnet", bridge] if bridge.lower().endswith(".dll") else [bridge]), stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, text=True, bufsize=1, env=env)
 
     def send(payload: dict) -> None:
         assert proc.stdin
@@ -54,14 +55,14 @@ def build_one(bridge: str, model_path: Path, fillers: list[str], cache_dir: Path
             print("  bridge error:", event.get("message"), flush=True)
     send({"cmd": "quit"})
     proc.wait(timeout=60)
-    clips = len(list(cache_dir.glob("*.webm")))
+    clips = len(list(cache_dir.glob("*.mov" if sys.platform == "darwin" else "*.webm")))
     return clips, time.monotonic() - started
 
 
 def main() -> int:
     parser = argparse.ArgumentParser()
-    parser.add_argument("--bridge", required=True, help="path of XcfaBridge.dll")
-    parser.add_argument("--models", required=True, help="folder with CarolineA.xcfa ... PeterB.xcfa")
+    parser.add_argument("--bridge", required=True, help="path of XcfaBridge.dll (run with dotnet) or of a self-contained XcfaBridge executable")
+    parser.add_argument("--models", required=True, help="folder with CarolineA.fxa ... PeterB.fxa (or .xcfa)")
     parser.add_argument("--out", required=True)
     parser.add_argument("--only", help="a single model name")
     parser.add_argument("--height", type=int, default=480)
@@ -75,17 +76,17 @@ def main() -> int:
     out = Path(args.out)
     out.mkdir(parents=True, exist_ok=True)
     for name in ([args.only] if args.only else MODELS):
-        model = Path(args.models) / f"{name}.xcfa"
+        model = next((m for m in (Path(args.models) / f"{name}.fxa", Path(args.models) / f"{name}.xcfa") if m.exists()), Path(args.models) / f"{name}.fxa")
         if not model.exists():
             print(f"{name}: {model} is missing, skipped")
             continue
         print(f"{name}: {len(fillers)} filler audio files", flush=True)
         cache = out / f"{name}-cache"
         clips, seconds = build_one(args.bridge, model, fillers, cache, args.height, args.ffmpeg)
-        tar_path = out / f"{name}-clips.tar"
+        tar_path = out / (f"{name}-clips-mac.tar" if sys.platform == "darwin" else f"{name}-clips.tar")
         with tarfile.open(tar_path, "w") as tar:
             for item in sorted(cache.iterdir()):
-                if item.suffix in (".webm", ".png"):
+                if item.suffix in (".webm", ".mov", ".png"):
                     tar.add(item, arcname=item.name)
         print(f"{name}: {clips} clips in {seconds:.0f} s -> {tar_path} ({tar_path.stat().st_size / 1048576:.1f} MB)", flush=True)
     return 0

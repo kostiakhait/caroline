@@ -1,7 +1,22 @@
 :root {
-  --brand: #5066C9;
-  --brand-light: #88AADD;
-  --bg: #f3f4fb;
+  /* the palette and forms of apps.navlink.net (owner, 2026-12-02): near-black navy, amber, capitals, 4px corners */
+  --brand: #DC9518;
+  --brand-light: #DF9717;
+  --on-brand: #070B0F;
+  --bg: #0D1720;
+  --panel: #070B0F;
+  --raised: #14222E;
+  --text: #E6E1DA;
+  --muted: #9E948B;
+  --line: #333232;
+  --line-strong: #625C59;
+  --danger: #EF6B4D;
+  --danger-soft: rgba(239, 107, 77, 0.16);
+  --sans: "IBM Plex Sans Condensed", "Arial Narrow", "Liberation Sans Narrow", Arial, sans-serif;
+  --head: "Oswald", "Arial Narrow", "Liberation Sans Narrow", Arial, sans-serif;
+  --mono: "IBM Plex Mono", Consolas, "Courier New", monospace;
+  color-scheme: dark;
+  accent-color: #DC9518;
 }
 
 * { box-sizing: border-box; }
@@ -9,7 +24,9 @@
 html, body {
   margin: 0;
   height: 100%;
-  font-family: "Segoe UI", Helvetica, Arial, sans-serif;
+  font-family: var(--sans);
+  font-size: 16px;
+  color: var(--text);
   background: var(--bg);
   display: flex;
   flex-direction: column;
@@ -20,15 +37,17 @@ html, body {
   align-items: center;
   justify-content: space-between;
   padding: 14px 18px;
-  background: var(--brand);
-  color: white;
-  border-bottom: 3px solid var(--brand-light);
+  background: var(--panel);
+  color: var(--text);
+  border-bottom: 3px solid var(--brand);
   flex: none;
 }
 
 .header-title {
-  font-size: 18px;
-  font-weight: 600;
+  font-family: var(--head);
+  text-transform: uppercase;
+  font-size: 20px;
+  font-weight: 700;
 }
 
 .header-right {
@@ -40,7 +59,7 @@ html, body {
 .icon-btn {
   background: transparent;
   border: none;
-  color: white;
+  color: var(--text);
   font-size: 17px;
   cursor: pointer;
   opacity: 0.9;
@@ -62,9 +81,9 @@ html, body {
 .bubble {
   max-width: 82%;
   padding: 10px 13px;
-  border-radius: 14px;
-  line-height: 1.4;
-  font-size: 14px;
+  border-radius: 4px;
+  line-height: 1.45;
+  font-size: 16px;
   white-space: pre-wrap;
   word-wrap: break-word;
 }
@@ -72,15 +91,15 @@ html, body {
 .bubble.user {
   align-self: flex-end;
   background: var(--brand);
-  color: white;
+  color: var(--on-brand);
   border-bottom-right-radius: 4px;
 }
 
 .bubble.assistant {
   align-self: flex-start;
-  background: white;
-  color: #222;
-  border: 1px solid #e2e4f0;
+  background: var(--panel);
+  color: var(--text);
+  border: 1px solid var(--line);
   border-bottom-left-radius: 4px;
 }
 
@@ -102,18 +121,18 @@ html, body {
 }
 
 .bubble-time {
-  font-size: 10px;
+  font-size: 12px;
   margin-top: 4px;
   opacity: 0.6;
 }
 
 .bubble.user .bubble-time {
-  color: white;
+  color: var(--on-brand);
   text-align: right;
 }
 
 .bubble.assistant .bubble-time {
-  color: #6b7290;
+  color: var(--muted);
 }
 
 .bubble.assistant ul {
@@ -133,16 +152,16 @@ html, body {
 }
 
 .bubble.assistant code {
-  background: #f0f1fa;
+  background: var(--raised);
   border-radius: 4px;
   padding: 1px 5px;
-  font-family: Consolas, "Courier New", monospace;
-  font-size: 13px;
+  font-family: var(--mono);
+  font-size: 14px;
 }
 
 .bubble.assistant pre {
-  background: #f0f1fa;
-  border-radius: 8px;
+  background: var(--raised);
+  border-radius: 4px;
   padding: 8px 10px;
   overflow-x: auto;
   margin: 6px 0;
@@ -158,32 +177,32 @@ html, body {
   overflow-x: auto;
   border-collapse: collapse;
   margin: 6px 0;
-  font-size: 13px;
+  font-size: 14px;
   white-space: normal;
   max-width: 100%;
 }
 
 .bubble.assistant table.md-table th,
 .bubble.assistant table.md-table td {
-  border: 1px solid #e2e4f0;
+  border: 1px solid var(--line);
   padding: 4px 8px;
   text-align: left;
 }
 
 .bubble.assistant table.md-table th {
-  background: #f0f1fa;
+  background: var(--raised);
   font-weight: 600;
 }
 
 .bubble.assistant table.md-table tbody tr:nth-child(even) {
-  background: #f8f9fd;
+  background: var(--bg);
 }
 
 .chat-photo {
   display: block;
   max-width: 100%;
   max-height: 320px;
-  border-radius: 10px;
+  border-radius: 4px;
   margin: 6px 0;
 }
 
@@ -206,8 +225,8 @@ a.attachment-chip {
 
 .status-line {
   align-self: flex-start;
-  font-size: 12px;
-  color: #6b7290;
+  font-size: 14px;
+  color: var(--muted);
   padding: 2px 4px;
   font-style: italic;
 }
@@ -222,10 +241,10 @@ a.attachment-chip {
   justify-content: space-between;
   gap: 8px;
   padding: 4px 14px;
-  font-size: 12px;
-  color: #6b7290;
+  font-size: 14px;
+  color: var(--muted);
   background: var(--bg);
-  border-top: 1px solid #e2e4f0;
+  border-top: 1px solid var(--line);
 }
 
 .statusbar-text {
@@ -233,6 +252,73 @@ a.attachment-chip {
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
+}
+
+.agents-chip {
+  border: 1px solid var(--line-strong);
+  background: var(--panel);
+  color: var(--text);
+  border-radius: 4px;
+  padding: 1px 8px;
+  font-size: 13px;
+  cursor: pointer;
+}
+
+.agents-chip.stopped {
+  border-color: var(--danger);
+  color: var(--danger);
+  font-weight: 600;
+}
+
+.agents-list {
+  font-size: 14px;
+  color: var(--text);
+}
+
+.agents-row {
+  border: 1px solid var(--line);
+  border-radius: 4px;
+  padding: 6px 8px;
+  margin-bottom: 6px;
+  background: var(--panel);
+  border-top: 3px solid var(--brand);
+}
+
+.agents-row .agents-title { font-weight: 600; }
+
+.agents-row .agents-meta {
+  color: var(--muted);
+  font-size: 13px;
+  margin: 2px 0 4px;
+}
+
+.agents-row .agents-actions {
+  display: flex;
+  gap: 6px;
+  align-items: center;
+}
+
+.agents-row .agents-actions input {
+  flex: 1;
+  min-width: 0;
+  padding: 4px 6px;
+  border-radius: 4px;
+  border: 1px solid var(--line-strong);
+  background: var(--bg);
+  color: var(--text);
+  font-size: 14px;
+  font-family: inherit;
+}
+
+.settings-section .agents-row button {
+  padding: 3px 9px;
+  font-size: 14px;
+}
+
+.agents-total {
+  color: var(--muted);
+  font-size: 13px;
+  margin-top: 4px;
 }
 
 .statusbar-lamps {
@@ -276,10 +362,10 @@ a.attachment-chip {
   align-items: center;
   gap: 8px;
   padding: 4px 14px;
-  font-size: 12px;
-  color: #3A3F8F;
-  background: #eef0fb;
-  border-top: 1px solid #e2e4f0;
+  font-size: 14px;
+  color: var(--brand);
+  background: var(--panel);
+  border-top: 1px solid var(--line);
 }
 
 .voice-controls[hidden] { display: none; }
@@ -294,22 +380,22 @@ a.attachment-chip {
 
 .voice-controls button {
   border: none;
-  background: white;
-  border-radius: 6px;
+  background: var(--panel);
+  border-radius: 4px;
   padding: 2px 8px;
-  font-size: 13px;
+  font-size: 14px;
   cursor: pointer;
-  color: #3A3F8F;
+  color: var(--brand);
 }
 
-.voice-controls button:hover { background: #dde0f7; }
+.voice-controls button:hover { background: var(--raised); }
 
 .attachments {
   display: flex;
   flex-wrap: wrap;
   gap: 6px;
   padding: 0 10px;
-  background: white;
+  background: var(--panel);
 }
 
 .attachments:empty { display: none; }
@@ -319,11 +405,11 @@ a.attachment-chip {
   align-items: center;
   gap: 6px;
   background: var(--bg);
-  border: 1px solid #d3d6ea;
-  border-radius: 8px;
+  border: 1px solid var(--line-strong);
+  border-radius: 4px;
   padding: 4px 8px;
-  font-size: 12px;
-  color: #333;
+  font-size: 14px;
+  color: var(--text);
   max-width: 220px;
 }
 
@@ -336,22 +422,22 @@ a.attachment-chip {
 .attachment-chip button {
   background: none;
   border: none;
-  color: #999;
+  color: var(--muted);
   cursor: pointer;
-  font-size: 13px;
+  font-size: 14px;
   padding: 0;
 }
 
 .bubble .attachment-chip {
-  background: rgba(255,255,255,0.15);
-  border-color: rgba(255,255,255,0.3);
+  background: rgba(7, 11, 15, 0.12);
+  border-color: rgba(7, 11, 15, 0.4);
   color: inherit;
   margin-bottom: 4px;
 }
 
 .bubble.assistant .attachment-chip {
   background: var(--bg);
-  border-color: #d3d6ea;
+  border-color: var(--line-strong);
 }
 
 .attachment-chip-recoverable {
@@ -369,8 +455,8 @@ a.attachment-chip {
   align-items: flex-end;
   gap: 8px;
   padding: 10px;
-  background: white;
-  border-top: 1px solid #e2e4f0;
+  background: var(--panel);
+  border-top: 1px solid var(--line);
   flex: none;
 }
 
@@ -382,13 +468,13 @@ a.attachment-chip {
   cursor: pointer;
   flex: none;
   padding: 6px;
-  color: #6b7290;
-  border-radius: 8px;
+  color: var(--muted);
+  border-radius: 4px;
 }
 
 .composer #micBtn.recording {
-  color: #d92c2c;
-  background: #ffe9e9;
+  color: var(--danger);
+  background: var(--danger-soft);
   animation: mic-pulse 1s steps(1, end) infinite;
 }
 
@@ -398,8 +484,8 @@ a.attachment-chip {
      plain brand color at reduced opacity, which read as barely different
      from idle -- confirmed live the user couldn't tell STT was in
      progress at all. */
-  color: #d92c2c;
-  background: #ffe9e9;
+  color: var(--danger);
+  background: var(--danger-soft);
 }
 
 @keyframes mic-pulse {
@@ -415,7 +501,7 @@ a.attachment-chip {
   background: none;
   border: none;
   cursor: pointer;
-  font-size: 13px;
+  font-size: 14px;
   padding: 0;
   margin-top: 6px;
   opacity: 0.7;
@@ -433,7 +519,7 @@ a.attachment-chip {
   color: var(--brand);
   text-decoration: underline;
   cursor: pointer;
-  font-size: 12px;
+  font-size: 14px;
 }
 
 .expand-dehydrated-link:disabled {
@@ -449,7 +535,7 @@ a.attachment-chip {
 .archived-image {
   display: block;
   max-width: 60%;
-  border-radius: 10px;
+  border-radius: 4px;
   margin: 4px 0;
   align-self: flex-start;
 }
@@ -463,14 +549,17 @@ a.attachment-chip {
   box-sizing: border-box;
   max-height: 120px;
   padding: 9px 12px;
-  border-radius: 10px;
-  border: 1px solid #d3d6ea;
+  border-radius: 4px;
+  border: 1px solid var(--line-strong);
   font-family: inherit;
-  font-size: 14px;
+  font-size: 16px;
   outline: none;
+  background: var(--bg);
+  color: var(--text);
 }
 
 .composer textarea::placeholder {
+  color: var(--muted);
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
@@ -482,9 +571,9 @@ a.attachment-chip {
 
 .composer button {
   background: var(--brand);
-  color: white;
+  color: var(--on-brand);
   border: none;
-  border-radius: 10px;
+  border-radius: 4px;
   width: 38px;
   height: 38px;
   font-size: 16px;
@@ -493,12 +582,12 @@ a.attachment-chip {
 }
 
 .composer button:disabled {
-  background: #b7bfe6;
+  background: var(--line-strong);
   cursor: default;
 }
 
 .composer #stopBtn {
-  background: #d92c2c;
+  background: var(--danger);
 }
 
 /* --- Confirm modal (2026-09-17) -- centered, distinct from the
@@ -507,7 +596,7 @@ a.attachment-chip {
 .confirm-overlay {
   position: fixed;
   inset: 0;
-  background: rgba(20, 24, 50, 0.5);
+  background: rgba(7, 11, 15, 0.72);
   display: none;
   align-items: center;
   justify-content: center;
@@ -519,23 +608,27 @@ a.attachment-chip {
 
 .confirm-modal {
   background: var(--bg);
-  border-radius: 12px;
+  border-radius: 4px;
   width: 100%;
   max-width: 340px;
   padding: 20px;
   box-shadow: 0 8px 28px rgba(0,0,0,0.25);
+  border: 1px solid var(--line);
+  border-top: 3px solid var(--brand);
 }
 
 .confirm-title {
   font-size: 16px;
   font-weight: 600;
-  color: #222;
+  color: var(--text);
   margin-bottom: 10px;
+  font-family: var(--head);
+  text-transform: uppercase;
 }
 
 .confirm-body {
-  font-size: 13px;
-  color: #444;
+  font-size: 14px;
+  color: var(--text);
   line-height: 1.4;
   margin-bottom: 18px;
 }
@@ -548,20 +641,25 @@ a.attachment-chip {
 
 .confirm-actions button {
   border: none;
-  border-radius: 8px;
+  border-radius: 4px;
   padding: 8px 16px;
-  font-size: 13px;
+  font-family: inherit;
+  font-weight: 700;
+  text-transform: uppercase;
+  letter-spacing: 0.03em;
+  font-size: 14px;
   cursor: pointer;
 }
 
 .confirm-actions button.secondary {
-  background: #e2e4f0;
-  color: #333;
+  background: transparent;
+  border: 1px solid var(--muted);
+  color: var(--text);
 }
 
 .confirm-actions button.danger {
-  background: #d92c2c;
-  color: white;
+  background: var(--danger);
+  color: var(--on-brand);
   font-weight: 600;
 }
 
@@ -570,7 +668,7 @@ a.attachment-chip {
 .settings-overlay {
   position: fixed;
   inset: 0;
-  background: rgba(20, 24, 50, 0.45);
+  background: rgba(7, 11, 15, 0.72);
   display: none;
   align-items: stretch;
   justify-content: flex-end;
@@ -595,36 +693,40 @@ a.attachment-chip {
   align-items: center;
   justify-content: space-between;
   padding: 14px 16px;
-  background: var(--brand);
-  color: white;
-  font-weight: 600;
-  font-size: 15px;
+  background: var(--panel);
+  color: var(--text);
+  border-bottom: 3px solid var(--brand);
+  font-family: var(--head);
+  text-transform: uppercase;
+  font-weight: 700;
+  font-size: 17px;
 }
 
 .settings-header .icon-btn { font-size: 15px; }
 
 .settings-section {
   padding: 14px 16px;
-  border-bottom: 1px solid #e2e4f0;
+  border-bottom: 1px solid var(--line);
 }
 
 .settings-section h4 {
   margin: 0 0 8px;
-  font-size: 13px;
-  color: #444;
+  font-size: 14px;
+  color: var(--brand);
   text-transform: uppercase;
-  letter-spacing: 0.03em;
+  letter-spacing: 0.08em;
+  font-weight: 700;
 }
 
 .settings-status {
-  font-size: 13px;
-  color: #333;
+  font-size: 14px;
+  color: var(--text);
   margin-bottom: 8px;
 }
 
 .settings-hint {
-  font-size: 12px;
-  color: #777;
+  font-size: 14px;
+  color: var(--muted);
   margin: 0 0 10px;
   line-height: 1.4;
 }
@@ -635,18 +737,21 @@ a.attachment-chip {
 
 .settings-field label {
   display: block;
-  font-size: 11px;
-  color: #777;
+  font-size: 13px;
+  color: var(--muted);
   margin-bottom: 2px;
 }
 
 .settings-field input,
+.settings-field select,
 .settings-field textarea {
   width: 100%;
   padding: 7px 9px;
-  border-radius: 6px;
-  border: 1px solid #d3d6ea;
-  font-size: 13px;
+  border-radius: 4px;
+  border: 1px solid var(--line-strong);
+  background: var(--panel);
+  color: var(--text);
+  font-size: 14px;
   font-family: inherit;
   resize: vertical;
 }
@@ -662,8 +767,8 @@ a.attachment-chip {
   display: flex;
   align-items: flex-start;
   gap: 8px;
-  font-size: 13px;
-  color: #333;
+  font-size: 14px;
+  color: var(--text);
   line-height: 1.4;
   cursor: pointer;
 }
@@ -678,27 +783,31 @@ a.attachment-chip {
 
 .settings-section button {
   background: var(--brand);
-  color: white;
+  color: var(--on-brand);
   border: none;
-  border-radius: 8px;
+  border-radius: 4px;
   padding: 7px 12px;
-  font-size: 13px;
+  font-family: inherit;
+  font-weight: 700;
+  text-transform: uppercase;
+  letter-spacing: 0.03em;
+  font-size: 14px;
   cursor: pointer;
 }
 
 .settings-section button.secondary {
-  background: white;
-  color: var(--brand);
-  border: 1px solid var(--brand);
+  background: transparent;
+  color: var(--text);
+  border: 1px solid var(--muted);
 }
 
 .settings-log {
-  background: white;
-  border: 1px solid #e2e4f0;
-  border-radius: 8px;
+  background: var(--panel);
+  border: 1px solid var(--line);
+  border-radius: 4px;
   padding: 8px;
-  font-size: 11px;
-  font-family: Consolas, "Courier New", monospace;
+  font-size: 13px;
+  font-family: var(--mono);
   white-space: pre-wrap;
   word-break: break-word;
   max-height: 180px;
@@ -716,7 +825,48 @@ a.attachment-chip {
   flex: 1;
   min-width: 0;
   padding: 6px 8px;
-  border-radius: 6px;
-  border: 1px solid #d3d6ea;
-  font-size: 12px;
+  border-radius: 4px;
+  border: 1px solid var(--line-strong);
+  font-size: 14px;
+  background: var(--panel);
+  color: var(--text);
 }
+
+button:focus-visible,
+input:focus,
+select:focus,
+textarea:focus {
+  outline: none;
+  border-color: var(--brand);
+}
+
+.icon-btn:hover,
+.composer #attachBtn:hover,
+.composer #micBtn:hover { color: var(--brand); }
+
+.composer button:hover:not(:disabled),
+.settings-section button:hover { filter: brightness(1.08); }
+
+.settings-section button.secondary:hover,
+.confirm-actions button.secondary:hover {
+  border-color: var(--brand);
+  color: var(--brand);
+}
+
+::selection {
+  background: var(--brand);
+  color: var(--on-brand);
+}
+
+::-webkit-scrollbar { width: 10px; height: 10px; }
+::-webkit-scrollbar-track { background: var(--panel); }
+::-webkit-scrollbar-thumb { background: var(--line-strong); border-radius: 4px; }
+
+.copyable-link {
+  color: var(--accent, #4aa3ff);
+  text-decoration: underline;
+  cursor: pointer;
+  user-select: text;
+  word-break: break-all;
+}
+.settings-log, #openaiPendingBox { user-select: text; }

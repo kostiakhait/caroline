@@ -105,6 +105,61 @@ def is_pseudo_tab_id(tab_id: str) -> bool:
     return _PSEUDO_MARKER in tab_id
 
 
+# The one gate every background activity passes (2026-11-29, the reliable stop of PLAN-CAROLINE-QA part C): a function
+# standing_agents installs, True for an activity that must not run (a deleted or stopped agent, a cancelled reminder,
+# everything while "stop everything" holds). Checked before a session is kept, and on every event of a running one,
+# so nothing started a moment before the stop goes on spending.
+_activity_blocked: Callable[[str], bool] | None = None
+
+
+def set_activity_blocked(fn: Callable[[str], bool] | None) -> None:
+    global _activity_blocked
+    _activity_blocked = fn
+
+
+def _blocked(activity_id: str) -> bool:
+    try:
+        return bool(_activity_blocked and _activity_blocked(activity_id))
+    except Exception as exc:  # noqa: BLE001 -- a broken gate must not take the chore down with it
+        log_event("engine", "activity_gate_failed", activity_id=activity_id, error=str(exc)[:200])
+        return False
+
+
+def _pseudo_ids_of(activity_id: str) -> list[str]:
+    return [p for p in {*_pseudo_sessions, *_pseudo_sessions_starting} if activity_id_from_pseudo(p) == activity_id]
+
+
+def has_activity_session(activity_id: str) -> bool:
+    """A session of this activity is alive or starting (any real tab)."""
+    return bool(_pseudo_ids_of(activity_id))
+
+
+def live_activity_ids() -> list[str]:
+    return sorted({activity_id_from_pseudo(p) for p in {*_pseudo_sessions, *_pseudo_sessions_starting}})
+
+
+def kill_activity(activity_id: str) -> int:
+    """Cuts off everything this activity is doing, now: its running turn, its retry after a usage cap, what it
+    had queued. Returns how many sessions went. The caller decides what the activity's record becomes."""
+    gone = 0
+    for pseudo_id in _pseudo_ids_of(activity_id):
+        session = _pseudo_sessions.get(pseudo_id)
+        if session is not None:
+            try:
+                session.stop()
+            except Exception as exc:  # noqa: BLE001 -- the dispose below still ends it
+                log_event("engine", "kill_activity_stop_failed", pseudo_id=pseudo_id, error=str(exc)[:200])
+        _pseudo_turn_last_visible_text.pop(pseudo_id, None)
+        _pseudo_turn_task.pop(pseudo_id, None)
+        _pseudo_turn_always_relay.discard(pseudo_id)
+        _pseudo_turn_reminder.pop(pseudo_id, None)
+        _dispose_pseudo_session(pseudo_id)
+        _mark_awaiting_retry(pseudo_id, False)   # cut off on purpose: not run again after a restart
+        gone += 1
+        log_event("engine", "activity_killed", pseudo_id=pseudo_id)
+    return gone
+
+
 def sync_pseudo_tab_engine(workspace_dir: str, real_tab_id: str, pseudo_id: str) -> None:
     """Per explicit instruction (2026-10-15): a pseudo-session must always run
     on the SAME engine/chat_mode as its own real tab, never its own separate
@@ -146,6 +201,15 @@ def set_pseudo_turn_always_relay(pseudo_id: str) -> None:
     _pseudo_turn_always_relay.add(pseudo_id)
 
 
+# The note of the one-off reminder a pseudo turn runs (2026-11-27): its result reaches the owner marked as a reminder,
+# and the note itself does when the turn says nothing.
+_pseudo_turn_reminder: dict[str, str] = {}
+
+
+def set_pseudo_turn_reminder(pseudo_id: str, note: str) -> None:
+    _pseudo_turn_reminder[pseudo_id] = note
+
+
 _pseudo_sessions: "dict[str, ChatSession]" = {}
 _pseudo_sessions_starting: set[str] = set()
 # Per pseudo tab_id -- the in-progress pseudo-turn's own latest real visible
@@ -172,6 +236,24 @@ def _make_pseudo_session_send(real_tab_id: str, pseudo_id: str, get_target_sessi
     either way: its one turn is already over."""
 
     async def _send(event: dict[str, Any]) -> None:
+        activity_id = activity_id_from_pseudo(pseudo_id)
+        if _blocked(activity_id):
+            # Deleted, stopped, cancelled: whatever this late event says is dropped, and the session goes.
+            if pseudo_id in _pseudo_sessions:
+                kill_activity(activity_id)
+            return
+        await _send_event(event)
+        message = event.get("message") or {}
+        if (_activity_blocked is not None and event.get("type") == "sdk_message" and message.get("type") == "result"
+                and pseudo_id not in _pseudo_sessions):
+            # The round is over (the session was disposed, not kept for a retry): standing_agents settles its record.
+            try:
+                from app import standing_agents  # local: standing_agents imports this module
+                standing_agents.on_round_result(activity_id, message)
+            except Exception as exc:  # noqa: BLE001 -- bookkeeping must not lose the chore's reply
+                log_event("engine", "standing_agent_round_result_failed", pseudo_id=pseudo_id, error=str(exc)[:200])
+
+    async def _send_event(event: dict[str, Any]) -> None:
         if event.get("type") != "sdk_message":
             return
         message = event.get("message") or {}
@@ -207,16 +289,22 @@ def _make_pseudo_session_send(real_tab_id: str, pseudo_id: str, get_target_sessi
             task = pop_pseudo_turn_task(pseudo_id)
             always_relay = pseudo_id in _pseudo_turn_always_relay
             _pseudo_turn_always_relay.discard(pseudo_id)
+            reminder = _pseudo_turn_reminder.pop(pseudo_id, None)
             _dispose_pseudo_session(pseudo_id)
-            if not text:
+            if not text and not reminder:
                 return
-            _remember_last_report(pseudo_id, text)
+            if text:
+                _remember_last_report(pseudo_id, text)
             target = get_target_session(real_tab_id)
+            if target is None and reminder:
+                target = get_target_session("1")  # its tab is closed: the first one still tells him
             if target is None:
-                log_event("engine", "pseudo_reply_dropped_no_real_tab", real_tab_id=real_tab_id, pseudo_id=pseudo_id, text_len=len(text))
+                log_event("engine", "pseudo_reply_dropped_no_real_tab", real_tab_id=real_tab_id, pseudo_id=pseudo_id, text_len=len(text or ""))
                 return
-            extra = {"always": True} if always_relay else {}
-            asyncio.create_task(target.deliver_relayed_reply(text, task=task, is_voice=bool(event.get("isVoice")), **extra))
+            extra: dict[str, Any] = {"always": True} if always_relay else {}
+            if reminder:
+                extra["reminder"] = reminder
+            asyncio.create_task(target.deliver_relayed_reply(text or "", task=task, is_voice=bool(event.get("isVoice")), **extra))
 
     return _send
 
@@ -309,6 +397,8 @@ def get_or_create_pseudo_session_sync(real_tab_id: str, activity_id: str, get_ta
     session is created; a session that already exists (waiting out a usage
     cap) is returned as it is."""
     pseudo_id = pseudo_tab_id(real_tab_id, activity_id)
+    if _blocked(activity_id):
+        return None
     sync_pseudo_tab_engine(WORKSPACE_DIR, real_tab_id, pseudo_id)
     existing = _pseudo_sessions.get(pseudo_id)
     if existing is not None:
@@ -321,6 +411,10 @@ def get_or_create_pseudo_session_sync(real_tab_id: str, activity_id: str, get_ta
 
         async def _create() -> None:
             session = await _start_pseudo_session(real_tab_id, pseudo_id, get_target_session)
+            if _blocked(activity_id):  # deleted or stopped while it was starting
+                _pseudo_sessions_starting.discard(pseudo_id)
+                session.dispose()
+                return
             _pseudo_sessions[pseudo_id] = session
             _pseudo_sessions_starting.discard(pseudo_id)
 

@@ -45,14 +45,8 @@ _SW_GOOD_FOR = (
     "strong; reading documents and correspondence, careful answers",
     "strongest; high-stakes judgement, long documents, legal/medical/financial reasoning",
 )
-# Codex runs one model; its ladder is the reasoning effort. Step 0 is what a turn
-# runs with today (Codex's own default, "medium"). An effort set on turn/start
-# stays for the thread's later turns, so a turn back on step 0 sends it again.
-CODEX_EFFORTS: tuple[tuple[str, str], ...] = (
-    ("medium", "the default effort; most conversation and routine work"),
-    ("high", "more careful reasoning; documents, correspondence, answers the user relies on"),
-    ("xhigh", "the most thorough reasoning; high-stakes judgement, legal/medical/financial matters"),
-)
+# Codex climbs a ladder of its own models (2026-11-28), chosen from Codex's model list by app/codex_rungs.py and shown
+# to the advice with the same words as CLAUDE_LADDER (codex_rungs.ladder); every rung runs with one explicit effort.
 
 
 def sw_ladder(tiers: list[str]) -> list[tuple[str, str]]:

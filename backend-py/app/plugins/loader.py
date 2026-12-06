@@ -212,6 +212,18 @@ def to_openai_tool_def(plugin_tool: PluginTool) -> dict[str, Any]:
     }
 
 
+def _with_account_rule(tool: PluginTool) -> PluginTool:
+    """A send tool that lets the model pick the account says on itself which one to pick."""
+    if "send" not in tool.name or not isinstance(tool.input_schema, dict):
+        return tool
+    schema = tool.input_schema.get("properties", tool.input_schema)
+    if "account" not in schema:
+        return tool
+    from app.permission_policy import SENDING_ACCOUNT_RULE
+
+    return dataclasses.replace(tool, description=f"{tool.description} {SENDING_ACCOUNT_RULE}")
+
+
 def discover_plugins() -> list[Plugin]:
     """Imports every module directly under app/plugins/ (except this loader
     and any module starting with "_") and collects their PLUGIN object.
@@ -255,6 +267,7 @@ def discover_plugins() -> list[Plugin]:
             continue
         if left_out_tools:
             plugin = dataclasses.replace(plugin, tools=[t for t in plugin.tools if t.name not in left_out_tools])
+        plugin = dataclasses.replace(plugin, tools=[_with_account_rule(t) for t in plugin.tools])
         plugins.append(plugin)
         log_event("engine", "plugin_loaded", plugin=plugin.name, tool_count=len(plugin.tools))
     return plugins

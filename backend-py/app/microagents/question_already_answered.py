@@ -31,6 +31,7 @@ from typing import Any, List, Optional
 from app.microagent_client import Microagent as M
 
 ALREADY_ANSWERED = "turn.question.already_answered"
+CAREFUL = True   # a wrong match cuts her question and tells her to go ahead
 
 _STRING = {"type": "string"}
 
@@ -60,6 +61,9 @@ _PROMPT = (
     "content (\"tell her X\", \"I will take the child\"). It is answered only by the user explicitly approving that "
     "action or text AFTER it was shown to them (\"send it\", \"yes\", \"да\", \"отсылай\" in reply to that very "
     "draft) and only while it has not been acted on yet. Without such an approval, set already_answered=false.\n\n"
+    "Always say in `kind` what the question wants: \"approval\" (whether the assistant may or should act: send, "
+    "resend, publish, pay, delete, change, go ahead) or \"information\" (a fact or a choice it lacks). A question "
+    "that offers an action and asks whether to do it is \"approval\".\n\n"
     "If the message is not really a question needing the user's input at all (a status update, a finished "
     "report, small talk), or it is a genuinely new question never answered before in this dialogue, set "
     "already_answered=false and leave answer empty.\n\n"
@@ -96,6 +100,8 @@ def unconfirmed_reason(output: dict, final_text: str, recent_dialogue: str) -> O
     dialogue -- Caroline's own lines too, her earlier asking of the same question among them: a quote of her own
     words confirmed a match, and a question still open was hidden from the user. The question now needs two
     words, the answer a word, and the answer is looked for outside Caroline's own lines."""
+    if output.get("kind") == "approval":
+        return "it asks for approval, which only the user's own reply to it gives"
     question = _norm(output.get("question") or "")
     user_answer = _norm(output.get("user_answer") or "")
     if "?" not in question or len(re.findall(r"\w+", question)) < 2:
@@ -116,6 +122,8 @@ def verify_already_answered(input: Any, output: Any) -> Optional[str]:
         return '"already_answered" must be a boolean'
     if output["already_answered"] and not (output.get("answer") or "").strip():
         return '"answer" must be a non-empty string when already_answered is true'
+    if output["already_answered"] and output.get("kind") not in ("approval", "information"):
+        return '"kind" must be "approval" or "information" when already_answered is true'
     return None
 
 
@@ -128,7 +136,8 @@ def llm_agents() -> List["M.Agent"]:
             "the model the answer instead of asking again.",
             input_schema=_object({"recent_dialogue": _STRING, "final_text": _STRING}, required=["final_text"]),
             output_schema=_object(
-                {"already_answered": {"type": "boolean"}, "answer": _STRING, "question": _STRING, "user_answer": _STRING},
+                {"already_answered": {"type": "boolean"}, "answer": _STRING, "question": _STRING, "user_answer": _STRING,
+                 "kind": _STRING},
                 required=["already_answered", "answer"],
             ),
             build_prompt=prompt_already_answered, verify=verify_already_answered,

@@ -4,11 +4,18 @@ import asyncio
 import re
 
 from app.chat_session_shared import *  # noqa: F401,F403 -- see that module's own header
+from app.operations import WAITS_FOR
 from app.plugins.voice_api import _ASKS_USER
 
 # Calls that say nothing about the task itself: waiting on an operation, looking up the tool catalogue. A remark built from
 # them reads as "a check timed out" or "I am reading the tool list".
 _BOOKKEEPING_CALLS = frozenset({"check_operation_status", "stop_operation", "describe_tool", "list_tools", "list_groups", "get_tool_instructions"})
+
+
+def _awaited(name: str) -> str:
+    """" -- awaited: ..." for a running call whose plugin said what a person waits for, else nothing."""
+    what = WAITS_FOR.get(name.rsplit("__", 1)[-1])
+    return f" -- awaited: {what}" if what else ""
 
 
 def _is_bookkeeping_call(name: str) -> bool:
@@ -60,9 +67,12 @@ class TextNarrationMixin:
             result = "ERROR: " + result_preview if is_error else result_preview
             lines.append(f"Tool call {name} (arguments: {args_preview}); result: {result}")
         for name, args_preview in running_calls:
-            lines.append(f"Tool call {name} started (arguments: {args_preview}).")
+            lines.append(f"Tool call {name} started (arguments: {args_preview}){_awaited(name)}.")
         for op in running_agents:
-            lines.append(f"Tool call {op.tool_name} is still running in the background.")
+            args = f" (arguments: {op.args_preview})" if op.args_preview else ""
+            lines.append(
+                f"Tool call {op.tool_name}{args} is still running, for {int(time.monotonic() - op.started_at)} s now{_awaited(op.tool_name)}."
+            )
         # Her last reply may end in a question or a request to the user; handed over as it is, the narrator copies that
         # shape and starts giving the user tasks. Only the sentences that state something are passed on.
         said = " ".join(
@@ -212,7 +222,9 @@ class TextNarrationMixin:
         # nothing happening, for as long as the work actually takes, not just the
         # first few minutes of it.
         now = time.monotonic()
-        if self.last_visible_output_at is not None and now - self.last_visible_output_at < PROGRESS_NARRATION_INTERVAL_MS / 1000:
+        from app import owner_settings
+        interval_s = float(owner_settings.get(self.workspace_dir, "narration.progress_every_seconds"))
+        if self.last_visible_output_at is not None and now - self.last_visible_output_at < interval_s:
             return
         # Bug fix (2026-09-22): a fully-failed attempt (see below) gets
         # its own short cooldown instead of re-passing the main 60s gate
@@ -386,6 +398,14 @@ class TextNarrationMixin:
                     original_text=comment, translated_text=translated,
                 )
                 comment = translated
+        # The words that refer to the speaker take the persona's grammatical gender (2026-11-27, the owner's command): the
+        # narrator wrote "Я получил" for a woman. Fail-open, short timeout (see voice_api.fix_gender).
+        try:
+            from app.plugins.voice_api import fix_gender
+
+            comment = await fix_gender(comment, get_persona_gender(self.workspace_dir), timeout=12.0)
+        except Exception as exc:
+            log_event("engine", "gender_fix_error", tab_id=self.tab_id, error=str(exc))
         # Per explicit instruction (2026-10-13): review_reply can itself decide
         # this remark is pure internal-mechanics (or off-task) and rewrite it
         # down to the [[NO_UPDATE]] sentinel or a known silent-reply paraphrase

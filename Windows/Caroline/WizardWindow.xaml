@@ -6,8 +6,8 @@
         Width="560" Height="420"
         MinWidth="420" MinHeight="300"
         Topmost="True"
-        Background="White"
+        Background="#0D1720"
         WindowStartupLocation="CenterScreen">
     <!-- The WebView2 control is added here in code-behind (InitAsync), like DocumentViewerWindow does for its pages. -->
-    <Grid x:Name="Host" Background="White" />
+    <Grid x:Name="Host" Background="#0D1720" />
 </Window>

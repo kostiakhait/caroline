@@ -66,6 +66,7 @@
   <div class="statusbar" id="statusBar">
     <div class="statusbar-text" id="statusBarText">connecting…</div>
     <div class="statusbar-lamps">
+      <button type="button" class="agents-chip" id="agentsChip" style="display:none" title="Standing agents and reminders: what runs and what it has spent"></button>
       <span class="lamp lamp-yellow" id="lampBackend" title="Backend connection"></span>
     </div>
   </div>
@@ -76,6 +77,17 @@
         <span>Settings</span>
         <button id="closeSettingsBtn" class="icon-btn" title="Close">✕</button>
       </div>
+
+      <section class="settings-section" id="agentsSection">
+        <h4>Agents and reminders</h4>
+        <p class="settings-hint">Everything that runs on its own and spends: standing agents (with the agents they created) and reminders, with what each has spent and when it runs next. Delete removes it with everything tied to it. Correct gives an agent an instruction (pausing included); the agent decides how to carry it out. Stop everything cuts off all of it at once until you let it go on.</p>
+        <div class="settings-row">
+          <button id="agentsStopAllBtn">Stop everything</button>
+          <button id="agentsResumeBtn" class="secondary" style="display:none">Let everything go on</button>
+          <button id="agentsRefreshBtn" class="secondary">Refresh</button>
+        </div>
+        <div id="agentsList" class="agents-list">Loading…</div>
+      </section>
 
       <section class="settings-section">
         <h4>Personality</h4>
@@ -124,8 +136,22 @@
       </section>
 
       <section class="settings-section">
+        <h4>Standing rules</h4>
+        <p class="settings-hint">What you told Caroline always or never to do. She follows these in every tab and task.</p>
+        <div id="instructionsList"></div>
+      </section>
+
+      <section class="settings-section">
+        <h4>Incoming messages</h4>
+        <p class="settings-hint">What you hear about messages in your own accounts. Rules you give in chat appear here too.</p>
+        <div id="notificationModes"></div>
+        <div class="settings-field"><label>Digest every (minutes)</label><input id="digestMinutes" type="number" min="1" /></div>
+        <div class="settings-field"><label>Remind of an unanswered question at most every (minutes)</label><input id="questionReminderMinutes" type="number" min="1" /></div>
+      </section>
+
+      <section class="settings-section">
         <h4>Continuous dialogue</h4>
-        <p class="settings-hint">Caroline answers every message -- typed as well as spoken -- aloud, or with the animated window when visual mode is on, and keeps talking while she works.</p>
+        <p class="settings-hint">Caroline answers every message -- typed as well as spoken -- aloud, or with the animated window when visual mode is on, and keeps talking while she works. She also speaks what she tells you on her own: reminders, reports, important letters and calendar notes.</p>
         <label class="settings-checkbox">
           <input type="checkbox" id="continuousDialogueEnabled" />
           Continuous dialogue

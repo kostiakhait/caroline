@@ -111,6 +111,11 @@ _PROMPT = (
     "told the assistant to carry out this action, in so many words, themselves. True regardless of "
     "sender_identity. False whenever the action was the assistant's OWN idea/initiative, or only loosely "
     "implied, or the user's message was ambiguous about whether to actually act.\n\n"
+    "- identity_requested_by_user: whose name/account the USER asked for, in the user's own messages about this "
+    "action -- a different fact from sender_identity, which is what the assistant is about to use. \"user\": the user "
+    "asked for it to go from their own account, mailbox or phone, in their name, or as them. \"assistant\": the user "
+    "asked for the assistant's own account or name (the user's \"from your account\", said to the assistant, is the "
+    "ASSISTANT'S). \"unspecified\": the user said nothing about it, or there is no such message.\n"
     "If NEITHER (a) nor (b) applies to anything currently pending, set has_pending_action=false, "
     "action_type=\"none\", and leave action_summary/recipient empty and sender_identity=\"n/a\"/"
     "wording_shown_and_accepted=false/explicitly_instructed_by_user=false.\n\n"
@@ -179,6 +184,8 @@ def verify_identify(input: Any, output: Any) -> Optional[str]:
         return '"explicitly_instructed_by_user" must be a boolean'
     if action_type != "none" and not (output.get("action_summary") or "").strip():
         return '"action_summary" must be a non-empty string when action_type is not "none"'
+    if output.get("identity_requested_by_user", "unspecified") not in ("user", "assistant", "unspecified"):
+        return '"identity_requested_by_user" must be "user", "assistant" or "unspecified"'
     matched_action_id = output.get("matched_action_id")
     if matched_action_id is not None:
         known_ids = {a["id"] for a in (input.get("open_actions") or [])}
@@ -209,10 +216,12 @@ def llm_agents() -> List["M.Agent"]:
                     "wording_shown_and_accepted": {"type": "boolean"},
                     "explicitly_instructed_by_user": {"type": "boolean"},
                     "matched_action_id": {"type": ["string", "null"]},
+                    "identity_requested_by_user": {"type": "string", "enum": ["user", "assistant", "unspecified"]},
                 },
                 required=[
                     "has_pending_action", "action_type", "action_summary", "recipient", "sender_identity",
                     "wording_shown_and_accepted", "explicitly_instructed_by_user", "matched_action_id",
+                    "identity_requested_by_user",
                 ],
             ),
             build_prompt=prompt_identify, verify=verify_identify,

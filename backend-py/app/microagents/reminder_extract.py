@@ -28,22 +28,41 @@ _PROMPT = (
     "text below contains SIGNIFICANT dated things the owner must not miss, and for each give a reminder.\n"
     "Significant: an appointment or session (doctor, therapist, court, school meeting), a meeting or call with a time, "
     "a deadline (a form, a payment, a filing, a visa or biometrics date), a delivery or flight, something the owner "
-    "promised to do by a date, something he told the secretary to remind him of. NOT significant: newsletters, "
+    "promised to do by a date, something he told the secretary to remind him of, and anything AGREED in a "
+    "correspondence about who takes, brings, collects or meets whom, where and when (a child handed over, a pickup, a "
+    "visit) -- also when the agreement is spread over several letters. In a correspondence the newest letters win: remind "
+    "only of what stands now, once per event, and say in the note what is still unanswered. A question that asks or "
+    "checks a date (\"is the birthday on Sunday?\") is not an event by itself. NOT significant: newsletters, "
     "marketing, receipts, security codes, job alerts, general chatter, anything without a concrete date or time, "
-    "anything already in the past.\n"
+    "anything already in the past; text the owner dictates as the content of a letter or message to somebody else, "
+    "or lists as questions to put to them (it is to be sent, not to be reminded of, unless he also asks for a reminder).\n"
+    "When the SOURCE is the owner's own message to the secretary, give a reminder ONLY when he asks to be reminded, or "
+    "tells of his own future appointment, deadline or promise that the dialogue does not already settle. Never for: an "
+    "order to do or check something now (urgently or not) -- she does it at once; words he quotes from the secretary's "
+    "report or from the dialogue in order to answer them; a matter he says is done, sent, uploaded, paid, closed, "
+    "cancelled or of no interest.\n"
+    "NEVER significant, however short their term: one-time codes, sign-in, verification, confirmation or password-reset "
+    "links, and anything else used within minutes or hours of arriving. If you still list such a thing, set "
+    "\"one_time_credential\" to true.\n"
     "For each item give: \"note\" -- what to remind the owner of, in one clear sentence in the language of the text, "
-    "with who/where/the link or phone if the text has it; \"remind_at_iso\" -- when to remind him, with the UTC offset "
+    "with who/where/the link or phone if the text has it, understandable by itself weeks later (names, not \"the "
+    "birthday\" or \"the letter\"). The note is read by the OWNER: it names the event or what is due, and is never an "
+    "order or request to the secretary (no \"check the status of ...\", \"inform the owner ...\"); \"remind_at_iso\" -- when to remind him, with the UTC offset "
     "of the owner's time zone: for a timed event 45 minutes before it, for a deadline on a date the morning of the "
     "previous day at 09:00, for a flight 3 hours before; it must be in the future; \"event\" -- the event's own date "
     "and time in plain words.\n"
     "At most " + str(MAX_ITEMS) + " items; an empty list when nothing is significant (the usual case).\n\n"
-    "NOW (the owner's local time): {now}\nSOURCE: {source}\n\nTEXT:\n---\n{text}\n---\n\n"
-    'Reply with a JSON object: {{"reminders": [{{"note": "...", "remind_at_iso": "...", "event": "..."}}]}}'
+    "NOW (the owner's local time): {now}\nSOURCE: {source}\n\n"
+    "DIALOGUE BEFORE THE TEXT (only to understand it; never a source of reminders):\n---\n{context}\n---\n\n"
+    "TEXT:\n---\n{text}\n---\n\n"
+    'Reply with a JSON object: {{"reminders": [{{"note": "...", "remind_at_iso": "...", "event": "...", '
+    '"one_time_credential": false}}]}}'
 )
 
 
 def prompt_reminder_extract(input: Any, context: Any) -> str:
-    return _PROMPT.format(now=input.get("now") or "", source=input.get("source") or "", text=(input.get("text") or "")[:6000])
+    return _PROMPT.format(now=input.get("now") or "", source=input.get("source") or "", text=(input.get("text") or "")[:6000],
+                          context=(input.get("context") or "(none)")[-6000:])
 
 
 def verify_reminder_extract(input: Any, output: Any) -> Optional[str]:
@@ -72,9 +91,9 @@ def verify_reminder_extract(input: Any, output: Any) -> Optional[str]:
 def llm_agents() -> List["M.Agent"]:
     return [
         M.Agent(
-            REMINDER_EXTRACT, "1",
+            REMINDER_EXTRACT, "3",
             "Finds significant dated events and deadlines in a message or letter and proposes reminders for them.",
-            input_schema=_object({"text": _STRING, "source": _STRING, "now": _STRING}, required=["text"]),
+            input_schema=_object({"text": _STRING, "source": _STRING, "now": _STRING, "context": _STRING}, required=["text"]),
             output_schema=_object({"reminders": {"type": "array", "items": {"type": "object"}}}),
             build_prompt=prompt_reminder_extract, verify=verify_reminder_extract,
         ),

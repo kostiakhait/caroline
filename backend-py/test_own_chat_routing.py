@@ -17,7 +17,9 @@ def test_own_account_notes_are_recognised():
     assert not main.is_own_account_note(OWNER)
 
 
-def test_own_chat_goes_to_a_background_session_and_the_owners_chat_stays_in_the_primary(monkeypatch):
+def test_own_chat_goes_to_a_background_session_and_the_owners_chat_stays_in_the_primary(monkeypatch, tmp_path):
+    monkeypatch.setattr(main, "WORKSPACE_DIR", str(tmp_path))    # not the real notification policy
+    monkeypatch.setattr(main.notification_policy, "BATCH_WINDOW_S", 0.01)    # the owner's notes are batched per chat
     calls = []
 
     class Primary:

@@ -23,6 +23,7 @@ or cancel it.
 from __future__ import annotations
 
 import asyncio
+import json
 import time
 import uuid
 from dataclasses import dataclass, field
@@ -34,7 +35,8 @@ from app import memory_nudge
 from app.durability import clear_pending_operation, save_pending_operation
 from app.logging_setup import log_event
 from app.file_facts import file_transfers_in
-from app.session_context import check_file_transfer, check_send_action, get_action_closer, get_inject_proactive, get_permission_block, get_reply_watch, get_tab_id
+from app.session_context import (check_file_transfer, check_send_action, get_action_closer, get_inject_proactive, get_permission_block,
+                                 get_reply_watch, get_tab_id, has_permission_block, note_send_identity, send_was_own)
 from app.workspace_dir import WORKSPACE_DIR
 
 # How long dispatch() waits before giving up on returning a "done" result
@@ -60,6 +62,22 @@ from app.workspace_dir import WORKSPACE_DIR
 _SEND_TOOL_NAME_MARKER = "send"
 # The money actions the guard also covers, beside the send-type calls above.
 _FINANCIAL_TOOLS = frozenset({"purchase_visual_model"})
+# Publishing tools whose names do not say "send" (2026-12-02: a post or a comment in the owner's name went out with no
+# check at all, while every message needed his yes to the final text). They are checked as sends.
+_PUBLISHING_TOOLS = frozenset({"facebook_post", "facebook_comment"})
+
+
+def _is_send(tool_name: str) -> bool:
+    return _SEND_TOOL_NAME_MARKER in tool_name.lower() or tool_name in _PUBLISHING_TOOLS
+
+
+def _standing_agent_of(tab_id: str | None) -> str | None:
+    """The standing agent whose round this call is made in (app/standing_agents.py), or None."""
+    from app import pseudo_tab, standing_agents  # local: both import this module's neighbours
+    if not tab_id or not pseudo_tab.is_pseudo_tab_id(tab_id):
+        return None
+    activity = pseudo_tab.activity_id_from_pseudo(tab_id)
+    return activity if standing_agents.is_agent_activity(activity) else None
 
 
 def _guarded_action(tool_name: str) -> bool:
@@ -69,7 +87,7 @@ def _guarded_action(tool_name: str) -> bool:
     instruction: "Должно останавливаться только ДЕЙСТВИЕ, но не рассуждение";
     seen on the test box: a pending block stopped the whole turn at its first
     request_info, before anything was drafted, and the user got nothing)."""
-    return _SEND_TOOL_NAME_MARKER in tool_name.lower() or tool_name in _FINANCIAL_TOOLS
+    return _is_send(tool_name) or tool_name in _FINANCIAL_TOOLS
 
 # Per explicit instruction (2026-10-30): a call waits this long for its own result before answering "running".
 # It was 0.5 s, so every tool that took a little longer cost a second model call (check_operation_status) that
@@ -119,6 +137,8 @@ class Operation:
     result: Any | None = None
     error: str | None = None
     started_at: float = field(default_factory=time.monotonic)
+    # What the call was given, shortened: the progress narrator says from it WHAT is being waited for (2026-11-27).
+    args_preview: str = ""
     task: "asyncio.Task[Any] | None" = None
     # Per explicit instruction (2026-09-10): which tab's turn started this
     # operation (session_context.py's get_tab_id(), sampled once at
@@ -199,6 +219,9 @@ class OperationRegistry:
 
 
 REGISTRY = OperationRegistry()
+
+# tool name -> what a person waits for while it runs, in plain words; a plugin adds its slow tools (the progress narrator reads it)
+WAITS_FOR: dict[str, str] = {}
 
 
 def _notify_unless_collected(plugin_name: str, op: Operation) -> None:
@@ -282,7 +305,24 @@ async def dispatch(
     Only a guarded action (see _guarded_action) consults that check: anything
     else runs, and the pending block stays armed for the action itself."""
     tab_id = get_tab_id()
-    blocked_reason = get_permission_block(tab_id, tool_name, args) if _guarded_action(tool_name) else None
+    agent = _standing_agent_of(tab_id)
+    if agent and tool_name in _FINANCIAL_TOOLS:
+        # A standing agent takes no financial decision, whatever its brief says (PLAN-CAROLINE-QA part C, 2026-11-29).
+        log_event(f"plugin:{plugin_name}", "operation_blocked_standing_agent_money", tool=tool_name, agent=agent)
+        return {"operation_id": "", "status": "error", "error": (
+            f"Blocked: {tool_name} spends the owner's money and a standing agent takes no financial decision. Hand the "
+            "question to the owner with agent_ask_owner, note it in your notebook, and go on with what does not depend on it.")}
+    # An unanswered question holds back sends under the user's name and spending, not her own correspondence
+    # (2026-11-30): so a send is first checked for whose it is. The pending block is read before that check, which
+    # may arm a new one for the next attempt.
+    is_send = _is_send(tool_name)
+    pending_before = _guarded_action(tool_name) and has_permission_block(tab_id)
+    send_blocked_reason = None
+    if is_send:
+        note_send_identity(tab_id, False)
+        send_blocked_reason = await check_send_action(tab_id, tool_name, args)
+    own_send = is_send and not send_blocked_reason and send_was_own(tab_id)
+    blocked_reason = get_permission_block(tab_id, tool_name, args) if pending_before and not own_send else None
     if blocked_reason:
         log_event(f"plugin:{plugin_name}", "operation_blocked_unapproved", tool=tool_name, reason=blocked_reason)
         return {"operation_id": "", "status": "error", "error": f"Blocked: {blocked_reason} Ask the user explicitly and wait for a real answer before trying this again."}
@@ -294,11 +334,13 @@ async def dispatch(
     # since a risky identity/recipient choice can be made silently inside a
     # single tool call's own arguments with nothing said about it in the visible
     # dialogue beforehand.
-    if _SEND_TOOL_NAME_MARKER in tool_name.lower():
-        send_blocked_reason = await check_send_action(tab_id, tool_name, args)
-        if send_blocked_reason:
-            log_event(f"plugin:{plugin_name}", "operation_blocked_unapproved_send", tool=tool_name, reason=send_blocked_reason)
-            return {"operation_id": "", "status": "error", "error": f"Blocked: {send_blocked_reason} Ask the user explicitly and wait for a real answer before trying this again."}
+    if send_blocked_reason:
+        log_event(f"plugin:{plugin_name}", "operation_blocked_unapproved_send", tool=tool_name, reason=send_blocked_reason)
+        if agent:
+            return {"operation_id": "", "status": "error", "error": f"Blocked: {send_blocked_reason} Do not try it again."}
+        if "your own account" in send_blocked_reason:
+            return {"operation_id": "", "status": "error", "error": f"Blocked: {send_blocked_reason}"}
+        return {"operation_id": "", "status": "error", "error": f"Blocked: {send_blocked_reason} Ask the user explicitly and wait for a real answer before trying this again."}
     # A local file leaving the machine (2026-10-22; saving received files is not checked, 2026-11-10):
     # the session's turn.file.transfer microagent decides, from what is known about
     # the path (app/file_facts.py) and the conversation.
@@ -308,6 +350,7 @@ async def dispatch(
             log_event(f"plugin:{plugin_name}", "operation_blocked_file_transfer", tool=tool_name, reason=file_blocked_reason)
             return {"operation_id": "", "status": "error", "error": f"Blocked: {file_blocked_reason}"}
     op = REGISTRY.create(tool_name, tab_id=tab_id)
+    op.args_preview = json.dumps(args, ensure_ascii=False, default=str)[:200] if args else ""
     memory_note = memory_nudge.note_tool_call(op.tab_id, tool_name)
 
     def report_progress(data: Any) -> None:

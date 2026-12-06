@@ -289,6 +289,16 @@ async def calendar_add_event(args: dict[str, Any], _rp: Any) -> dict[str, Any]:
     return {"text": f"Added \"{args['title']}\" to the calendar (uid {made.get('uid')})."}
 
 
+async def calendar_set_digest_time(args: dict[str, Any], _rp: Any) -> dict[str, Any]:
+    from app import calendar_watch
+    try:
+        value = calendar_watch.set_digest_time(WORKSPACE_DIR, str(args.get("time") or ""))
+    except (ValueError, TypeError):
+        return {"text": 'calendar_set_digest_time needs "time" as HH:MM (24-hour, local time).', "is_error": True}
+    log_event("plugin:calendar", "digest_time_set", time=value)
+    return {"text": f"The morning digest of the day's events now comes at {value} every day."}
+
+
 async def calendar_delete_event(args: dict[str, Any], _rp: Any) -> dict[str, Any]:
     uid = str(args.get("uid") or "").strip()
     if not uid:
@@ -344,6 +354,9 @@ PLUGIN = Plugin(
                    "server sends the invitations). `calendar`: its name when there are several. `account`: \"self\" "
                    "(default) or \"owner\" -- add to the owner's calendar only when the user asked for it. " + _EVENT_HELP,
                    {**_EVENT_ARGS, "calendar": str | None, "account": str | None}, calendar_add_event),
+        PluginTool("calendar_set_digest_time",
+                   "Sets the time of the morning digest of the day's events (owner's word; default 08:00). Caroline also reminds of every connected calendar's events by itself: at the event's own reminders, or an hour and fifteen minutes before when it has none, and tells when events are added, moved or cancelled.",
+                   {"time": str}, calendar_set_digest_time),
         PluginTool("calendar_delete_event",
                    "Deletes an event, by its `uid` (from calendar_events). `calendar`: its name when there are several. "
                    "`account`: \"self\" (default) or \"owner\" -- delete from the owner's calendar only when the user asked.",

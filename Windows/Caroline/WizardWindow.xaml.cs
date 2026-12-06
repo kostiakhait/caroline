@@ -44,7 +44,7 @@ public partial class WizardWindow : Window
             Host.Children.Add(browser);
             var env = await CoreWebView2Environment.CreateAsync(userDataFolder: dataDir);
             await browser.EnsureCoreWebView2Async(env);
-            browser.DefaultBackgroundColor = System.Drawing.Color.White;
+            browser.DefaultBackgroundColor = System.Drawing.Color.FromArgb(0x0D, 0x17, 0x20);
             var core = browser.CoreWebView2;
             core.DocumentTitleChanged += (_, _) =>
             {

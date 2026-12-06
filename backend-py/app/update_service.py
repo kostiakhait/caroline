@@ -7,7 +7,7 @@ The rule (docs, "The rule"): `action(busy)` is "install" when Caroline is inacti
 the owner's yes (`confirm()`) turns "ask" into "install". A ready update therefore installs by itself at the first inactive moment, answered or not.
 
 Her own version is `backend-py/VERSION`: every platform ships backend-py, so every platform knows its version. The manifest is read from
-`<base>/release.json` and `<base>/release.json.sig`; nothing of it is trusted before the signature checks (app/release_manifest.py). Retries are flat
+`<base>/release.json` and `<base>/release.json.sig` (a Mac: `release-mac.json` and its `.sig`); nothing of it is trusted before the signature checks (app/release_manifest.py). Retries are flat
 (5 minutes), never growing.
 """
 
@@ -16,6 +16,7 @@ from __future__ import annotations
 import asyncio
 import json
 import os
+import platform as platform_module
 import sys
 import tempfile
 import threading
@@ -58,6 +59,8 @@ def detect_platform() -> str:
         return forced
     if sys.platform.startswith("win"):
         return "windows"
+    if sys.platform == "darwin":
+        return "macos-arm64" if platform_module.machine() == "arm64" else "macos-x86_64"
     try:
         if (APP_ROOT.parent / "EDITION").read_text(encoding="utf-8").strip() == "intellicat":
             return "beroun"
@@ -202,8 +205,9 @@ class UpdateService:
     # ---- check and download (blocking: run them in a thread) ----------------------------------------------------------------
     def check(self) -> dict[str, Any]:
         try:
-            manifest_bytes = _fetch(f"{self.base_url}/release.json")
-            signature = _fetch(f"{self.base_url}/release.json.sig").decode("ascii").strip()
+            name = rm.manifest_name(self.platform)
+            manifest_bytes = _fetch(f"{self.base_url}/{name}")
+            signature = _fetch(f"{self.base_url}/{name}.sig").decode("ascii").strip()
             manifest = rm.verify_manifest(manifest_bytes, signature, self.public_key)
         except urllib.error.HTTPError as exc:
             if exc.code == 404:  # no release published yet: nothing to do, and nothing to retry every five minutes

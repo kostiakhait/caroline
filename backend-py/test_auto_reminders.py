@@ -13,11 +13,11 @@ def test_an_unanswered_extraction_is_tried_again_then_given_up(tmp_path, monkeyp
     """2026-11-23: the text's hash was remembered before the extraction, so one failed call lost its reminders."""
     calls = []
 
-    async def no_answer(text, source):
+    async def no_answer(text, source, context=""):
         calls.append(text)
         return None
 
-    async def answered(text, source):
+    async def answered(text, source, context=""):
         calls.append(text)
         return []
 
@@ -58,7 +58,7 @@ def test_verify_wants_future_times_with_offsets():
 def test_consider_sets_the_reminder_and_notifies_once(tmp_path, monkeypatch):
     scheduled, noticed = [], []
 
-    async def fake_extract(text, source):
+    async def fake_extract(text, source, context=""):
         return [{"note": "Session with Anita at 1 PM", "remind_at_iso": "2026-11-20T12:15:00-05:00", "event": "Fri 1 PM"}]
 
     async def fake_schedule(args, _rp):
@@ -73,13 +73,13 @@ def test_consider_sets_the_reminder_and_notifies_once(tmp_path, monkeypatch):
     monkeypatch.setattr("app.plugins.scheduler_plugin.schedule_reminder", fake_schedule)
     assert asyncio.run(ar.consider(TEXT, "a letter", "1", workspace_dir=str(tmp_path))) == 1
     assert scheduled[0]["event_type"] == "user" and scheduled[0]["due_at_iso"].startswith("2026-11-20T12:15")
-    assert noticed and "Session with Anita" in noticed[0][0]
+    assert noticed and "Session with Anita" in noticed[0][0] and "I will remind you on 2026-11-20 12:15" in noticed[0][0]
     assert asyncio.run(ar.consider(TEXT, "a letter", "1", workspace_dir=str(tmp_path))) == 0     # the same text is not judged twice
     assert len(scheduled) == 1
 
 
 def test_a_refused_duplicate_is_not_announced(tmp_path, monkeypatch):
-    async def fake_extract(text, source):
+    async def fake_extract(text, source, context=""):
         return [{"note": "n", "remind_at_iso": "2026-11-20T12:15:00-05:00", "event": "e"}]
 
     async def fake_schedule(args, _rp):
@@ -95,3 +95,60 @@ def test_a_refused_duplicate_is_not_announced(tmp_path, monkeypatch):
     monkeypatch.setattr("app.plugins.scheduler_plugin.schedule_reminder", fake_schedule)
     assert asyncio.run(ar.consider(TEXT, "a letter", "1", workspace_dir=str(tmp_path))) == 0
     assert not noticed
+
+
+def test_only_the_correspondents_words_are_judged():
+    from app.untrusted_text import third_party_text
+
+    nl = chr(10)
+    note = ("[New Telegram DM in the owner's Telegram account, from Anna (chat_id=1):" + nl
+            + third_party_text("See you Friday at 1 PM", "Anna") + nl + "Caroline considers this important: tell the owner now, remind him.]")
+    only = ar.correspondence_of_note(note)
+    assert "See you Friday at 1 PM" in only and "Caroline considers" not in only and "Anna" in only
+    assert ar.correspondence_of_note("[New Slack DM: hello at 5 PM]") == "[New Slack DM: hello at 5 PM]"
+
+
+def test_one_time_codes_and_sign_in_links_are_never_reminders():
+    assert ar.is_credential({"note": "x", "one_time_credential": True})
+    assert ar.is_credential({"note": "Reset the password at https://accounts.example.com/password/reset/123 before 3 AM"})
+    assert ar.is_credential({"note": "Verify at https://x.example/verify?t=1"})
+    assert not ar.is_credential({"note": "Court hearing on Tuesday, see https://court.example/case/5", "one_time_credential": False})
+
+
+def test_a_credential_is_not_scheduled(tmp_path, monkeypatch):
+    async def fake_extract(text, source, context=""):
+        return [{"note": "Code 123456 expires in 5 minutes", "remind_at_iso": "2026-11-20T12:15:00-05:00", "event": "e", "one_time_credential": True}]
+
+    scheduled = []
+
+    async def fake_schedule(args, _rp):
+        scheduled.append(args)
+        return {"text": "Scheduled (id x)"}
+
+    monkeypatch.setattr(ar, "_extract", fake_extract)
+    monkeypatch.setattr("app.plugins.scheduler_plugin.schedule_reminder", fake_schedule)
+    assert asyncio.run(ar.consider(TEXT, "a letter", "1", workspace_dir=str(tmp_path))) == 0
+    assert not scheduled
+
+
+def test_the_owners_message_goes_with_the_dialogue_before_it(tmp_path, monkeypatch):
+    from app import dialogue_log
+
+    dialogue_log.append(str(tmp_path), "1", dialogue_log.ASSISTANT, "Report: the policy upload question is still open, deadline 5 December.")
+    dialogue_log.append(str(tmp_path), "1", dialogue_log.USER, "Uploaded already. Check urgently, deadline 5 December.")
+    seen = {}
+
+    async def fake_extract(text, source, context=""):
+        seen["context"] = context
+        return []
+
+    monkeypatch.setattr(ar, "_extract", fake_extract)
+    assert asyncio.run(ar.consider("Uploaded already. Check urgently, deadline 5 December.", "owner", "1",
+                                   workspace_dir=str(tmp_path), owners_message=True)) == 0
+    assert "SECRETARY: Report: the policy upload question" in seen["context"]
+    assert "Check urgently" not in seen["context"]   # the message itself is the TEXT, not its own context
+
+
+def test_the_prompt_carries_the_rules_and_the_context():
+    prompt = rx.prompt_reminder_extract({"text": "T", "source": "S", "now": NOW, "context": "OWNER: hi"}, None)
+    assert "OWNER: hi" in prompt and "one_time_credential" in prompt and "order to do or check something now" in prompt

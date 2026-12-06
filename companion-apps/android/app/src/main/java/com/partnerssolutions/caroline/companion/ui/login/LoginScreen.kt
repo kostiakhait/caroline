@@ -43,7 +43,7 @@ fun LoginScreen(onLoginSuccess: () -> Unit, viewModel: LoginViewModel = viewMode
         verticalArrangement = Arrangement.Center,
         horizontalAlignment = Alignment.CenterHorizontally,
     ) {
-        Text("Caroline Companion", style = MaterialTheme.typography.headlineMedium)
+        Text("CAROLINE COMPANION", style = MaterialTheme.typography.headlineMedium)
         Text(
             "Log in with the same SquirrelWisdom account your desktop Caroline uses.",
             style = MaterialTheme.typography.bodyMedium,
@@ -84,7 +84,7 @@ fun LoginScreen(onLoginSuccess: () -> Unit, viewModel: LoginViewModel = viewMode
             if (viewModel.isLoading) {
                 CircularProgressIndicator(modifier = Modifier.size(20.dp), strokeWidth = 2.dp)
             } else {
-                Text("Log in")
+                Text("LOG IN")
             }
         }
     }

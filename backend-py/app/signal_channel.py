@@ -70,6 +70,7 @@ from app.secret_store import messenger_secrets_dir
 from app.session_context import get_send_for_tab, get_tab_id
 from app.task_supervisor import supervise
 from app.workspace_dir import WORKSPACE_DIR
+from app.notification_policy import OWNER_CORRESPONDENCE_RULE
 
 ACCOUNTS = ("self", "owner")
 DEFAULT_ACCOUNT = "self"
@@ -135,6 +136,17 @@ def _env_for_subprocess() -> dict[str, str]:
     return env
 
 
+def _signal_cli_command() -> list[str]:
+    """How signal-cli is started. The Java distribution (Windows, macOS: a lib/ folder beside bin/) is run by the
+    bundled java itself, not by its launcher script: signal-cli.bat dies with "The input line is too long" once the
+    install path is expanded into its class path (found 2026-12-02). Linux ships a self-contained native binary."""
+    lib = Path(SIGNAL_CLI_BAT).parent.parent / "lib"
+    if not JAVA_HOME or not lib.is_dir():
+        return [SIGNAL_CLI_BAT]
+    java = Path(JAVA_HOME) / "bin" / ("java.exe" if sys.platform == "win32" else "java")
+    return [str(java), "--enable-native-access=ALL-UNNAMED", "-classpath", str(lib / "*"), "org.asamk.signal.Main"]
+
+
 def _require_tooling() -> None:
     # Linux parity pass (2026-10-21): the Linux build provisions signal-cli's
     # own "-Linux-native" (GraalVM native-image) release -- self-contained,
@@ -142,7 +154,7 @@ def _require_tooling() -> None:
     # supervisor.py's _child_env and linux-shell/provision_runtime.sh).
     if not SIGNAL_CLI_BAT or not Path(SIGNAL_CLI_BAT).exists():
         raise SignalError("Signal isn't set up in this build yet -- signal-cli wasn't provisioned. Reinstall Caroline.")
-    if sys.platform == "win32" and (not JAVA_HOME or not Path(JAVA_HOME).exists()):
+    if sys.platform in ("win32", "darwin") and (not JAVA_HOME or not Path(JAVA_HOME).exists()):
         raise SignalError("Signal isn't set up in this build yet -- Java wasn't provisioned. Reinstall Caroline.")
 
 
@@ -163,7 +175,7 @@ async def start_login(workspace_dir: str, account: str) -> str:
     _login_requested_tab_id[account] = get_tab_id()
     config_dir = _config_dir(workspace_dir, account)
     proc = await asyncio.create_subprocess_exec(
-        SIGNAL_CLI_BAT, "--config", str(config_dir), "link", "-n", "Caroline",
+        *_signal_cli_command(), "--config", str(config_dir), "link", "-n", "Caroline",
         stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE,
         env=_env_for_subprocess(), creationflags=_NO_WINDOW,
     )
@@ -229,7 +241,7 @@ async def _record_linked_number(workspace_dir: str, account: str, config_dir: Pa
     number, so the first (only) result is the number that account's
     daemon should bind to."""
     proc = await asyncio.create_subprocess_exec(
-        SIGNAL_CLI_BAT, "--config", str(config_dir), "listAccounts",
+        *_signal_cli_command(), "--config", str(config_dir), "listAccounts",
         stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.DEVNULL,
         env=_env_for_subprocess(), creationflags=_NO_WINDOW,
     )
@@ -480,7 +492,7 @@ async def _spawn_daemon(workspace_dir: str, account: str) -> subprocess.Popen[by
     config_dir = _config_dir(workspace_dir, account)
     port = DAEMON_PORT_BY_ACCOUNT[account]
     return subprocess.Popen(
-        [SIGNAL_CLI_BAT, "--config", str(config_dir), "-a", number, "daemon", "--tcp", f"127.0.0.1:{port}"],
+        [*_signal_cli_command(), "--config", str(config_dir), "-a", number, "daemon", "--tcp", f"127.0.0.1:{port}"],
         stdout=subprocess.DEVNULL, stderr=subprocess.PIPE, env=_env_for_subprocess(), creationflags=_NO_WINDOW,
     )
 
@@ -581,6 +593,9 @@ def _dispatch_rpc_line(account: str, msg: dict[str, Any], inject_proactive: Call
         source = envelope.get("sourceNumber") or envelope.get("source") or "unknown"
         name = third_party_label(envelope.get("sourceName") or source)
         target = (group_info or {}).get("groupId") or source
+        from app import signal_history
+
+        signal_history.record(account, target, (group_info or {}).get("groupName") or "", envelope.get("sourceName") or source, text)
         kind = f'group "{third_party_label(group_info.get("groupName") or target)}"' if group_info else "DM"
         _status[account].last_event_at_iso = datetime.now(timezone.utc).isoformat().replace("+00:00", "Z")
         log_event("plugin:signal", "message_received", account=account, source=source, kind=kind, has_media=bool(attachments))
@@ -603,9 +618,8 @@ def _dispatch_rpc_line(account: str, msg: dict[str, Any], inject_proactive: Call
             )
         else:
             note += (
-                "\nThis is the OWNER'S OWN correspondence, not yours -- read it and tell the owner about it if "
-                "it matters, but do not reply as them unless they have explicitly asked you to send this "
-                f'specific reply (signal_send_message(to="{target}", text=..., account="owner")).]'
+                "\n" + OWNER_CORRESPONDENCE_RULE
+                + f' (signal_send_message(to="{target}", text=..., account="owner")).]'
             )
         inject_proactive(note)
 

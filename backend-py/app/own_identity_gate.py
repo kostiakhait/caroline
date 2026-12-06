@@ -1,4 +1,5 @@
-"""The final-text gate for sends under the owner's own identity (2026-11-20, explicit order).
+"""The final-text gate for sends under the owner's own identity (2026-11-20, explicit order; relaxed 2026-12-02: a soft
+permission the owner gave in advance -- app/send_permissions.py -- lets the sends it covers go without the showing).
 
 The owner's rule: whatever goes out under HIS name (his mailboxes, his messengers) goes out only after the FINAL
 exact text was shown to him on the screen and he said yes AFTER seeing it. A direct order does not approve it; an edit
@@ -26,6 +27,7 @@ _TAGS = re.compile(r"<[^>]+>")
 _MD = re.compile(r"[*_`#]+")
 _QUOTE_MARK = re.compile(r"(?m)^\s*>+ ?")
 _SPACE = re.compile(r"\s+")
+SAME_TEXT_WINDOW_MS = 24 * 3600 * 1000
 
 
 def normalize(text: str) -> str:
@@ -51,6 +53,21 @@ def split_quoted(text: str) -> list[tuple[bool, str]]:
     return [(q, "".join(lines)) for q, lines in runs]
 
 
+# A blank left in a draft: [вариант], [your name], {date}, ____ (2026-11-27, tab 1: a letter under the owner's name was
+# shown to him with "[вариант]" in it, among points he had not asked for). A markdown link and a bare number are not blanks.
+_PLACEHOLDER = re.compile(r"\[(?!\d+\])[^\[\]\n]{1,80}\](?!\()|\{[^{}\n]{1,60}\}|_{3,}")
+
+
+def placeholders_in(text: str) -> list[str]:
+    """The blanks left in a text that is about to go out, in the order they stand."""
+    return _PLACEHOLDER.findall(_TAGS.sub(" ", text or ""))
+
+
+def draft_placeholders(reply: str) -> list[str]:
+    """The blanks inside the quoted draft(s) of a reply."""
+    return [blank for quoted, chunk in split_quoted(reply) if quoted for blank in placeholders_in(chunk)]
+
+
 def body_of(args: dict[str, Any] | None) -> str:
     """The message body of a send call's arguments (the first body-like argument that is a non-empty string)."""
     for key in BODY_KEYS:
@@ -58,6 +75,28 @@ def body_of(args: dict[str, Any] | None) -> str:
         if isinstance(value, str) and value.strip():
             return value
     return ""
+
+
+def call_text(tool_name: str, args: dict[str, Any] | None) -> str:
+    """A send call as the approval judges read it: the tool and every argument, long values cut."""
+    lines = [f"tool: {tool_name}"]
+    for key, value in (args or {}).items():
+        lines.append(f"{key}: {str(value)[:1500]}")
+    return "\n".join(lines)
+
+
+def unanswered_questions(entries: list[dict[str, Any]]) -> list[str]:
+    """The assistant's messages on the screen since the user last typed that ask something (the last three)."""
+    asking: list[str] = []
+    for entry in reversed(entries):
+        if entry.get("role") == dialogue_log.USER and not dialogue_log.is_incoming(entry):
+            break
+        if entry.get("role") != dialogue_log.ASSISTANT or entry.get("kind") not in (dialogue_log.SHOWN, dialogue_log.REPORT):
+            continue
+        text = entry.get("text") or ""
+        if "?" in text or "\uff1f" in text or _has_quote(text):
+            asking.append(text)
+    return asking[:3][::-1]
 
 
 def shown_entry(entries: list[dict[str, Any]], body: str) -> Optional[dict[str, Any]]:
@@ -78,10 +117,46 @@ def messages_after(entries: list[dict[str, Any]], shown_ms: int) -> list[str]:
     return [e["text"] for e in entries if e.get("role") == dialogue_log.USER and int(e.get("ms") or 0) > shown_ms]
 
 
+def _has_quote(text: str) -> bool:
+    return any(quoted and chunk.strip() for quoted, chunk in split_quoted(text))
+
+
+def approval_window(entries: list[dict[str, Any]], body: str, sent_ms: int = 0) -> tuple[Optional[dict[str, Any]], list[str]]:
+    """(the latest showing of the body, the user's messages that may answer it).
+
+    A repeat of the SAME text does not take back a yes given to it (2026-11-27, live: the draft was shown, the owner said
+    "Да", the same draft was shown again, and the gate counted only what came after the repeat -- twice in a row). So the
+    answers count from the earliest showing of this body in the last 24 hours that no OTHER quoted draft came after, and
+    never from before the last time this body was actually sent (`sent_ms`): one yes is one send."""
+    shown = shown_entry(entries, body)
+    if shown is None:
+        return None, []
+    wanted = normalize(body)
+    latest = int(shown.get("ms") or 0)
+    first = latest
+    position = next(i for i, e in enumerate(entries) if e is shown)
+    for entry in reversed(entries[:position]):
+        if entry.get("role") != dialogue_log.ASSISTANT or entry.get("kind") not in (dialogue_log.SHOWN, dialogue_log.REPORT):
+            continue
+        ms = int(entry.get("ms") or 0)
+        if ms <= sent_ms or latest - ms > SAME_TEXT_WINDOW_MS:
+            break
+        text = entry.get("text") or ""
+        if wanted in normalize(text):
+            first = ms
+        elif _has_quote(text):
+            break  # another draft stood on the screen: what was said then answered that one
+    return shown, messages_after(entries, max(first, sent_ms))
+
+
 def missing_reason(body: str, shown: Optional[dict[str, Any]], answers: list[str], approved: bool) -> Optional[str]:
     """None when the send may go. Otherwise one sentence for the model, saying exactly what is missing."""
     if not body:
         return None  # nothing textual to compare (a file-only send is the file-transfer guard's business)
+    if blanks := placeholders_in(body):
+        return (f"the text still has blanks in it ({', '.join(blanks[:5])}). A letter with blanks never goes out: fill each "
+                "one with what the user actually said, or ask the user for it in one question, then show the complete final "
+                "text and wait for a yes.")
     if shown is None:
         return ("this goes out under the user's own identity and its exact final text has not been shown to the user yet. "
                 "Show the user the complete final text (recipient, subject, body) as a markdown blockquote (every line "

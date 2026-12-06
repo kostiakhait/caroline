@@ -59,7 +59,34 @@ def describe(tool: str, args: dict[str, Any]) -> dict[str, Any]:
         entry["subject"] = _as_text(subject)
     if text is not None:
         entry["text"] = _as_text(text)[:MAX_TEXT_CHARS]
+    # Whose name it went out under (2026-12-02): a reply in a conversation the owner had her hold in HIS name is told
+    # to him (app/notification_policy.py), while the rest of his own accounts' traffic is not.
+    if not tool.startswith("email"):
+        from app import send_identity
+        if identity := send_identity.resolve(tool, args, ""):
+            entry["identity"] = identity
     return entry
+
+
+def owner_conversation_with(workspace_dir: str, header: str) -> bool:
+    """Whether a messenger note's header names someone she wrote to in the OWNER's name (not by e-mail) in the last
+    days (the owner's setting conversations.follow_days): his answer belongs to a conversation the owner asked for."""
+    from app import owner_settings
+    days = float(owner_settings.get(workspace_dir, "conversations.follow_days"))
+    head = header.casefold()
+    head_digits = "".join(ch for ch in head if ch.isdigit())
+    for entry in recent(workspace_dir, hours=days * 24):
+        to = str(entry.get("to") or "").strip().casefold()
+        if entry.get("identity") != "user_own" or len(to) < 3:
+            continue
+        if to in head:
+            return True
+        # A phone number is written differently by the phone and by the send ("+1 (555) 010-2030" / "15550102030").
+        digits = "".join(ch for ch in to if ch.isdigit())
+        if len(digits) >= 7 and to.lstrip("+").replace(" ", "").replace("-", "").replace("(", "").replace(")", "").isdigit() \
+                and digits[-10:] in head_digits:
+            return True
+    return False
 
 
 def fact_text(entry: dict[str, Any]) -> str:
@@ -124,6 +151,22 @@ def checker_note(workspace_dir: str, hours: float = 24.0, limit: int = 8) -> str
         "ACTIONS ALREADY DONE (from the system's action log). A message about one of these reports a finished matter: "
         "it never lacks a 'draft to send', and nothing about it is waiting for approval:\n" + "\n".join(lines)
     )
+
+
+def last_sent_ms(workspace_dir: str, body: str, normalize: Any) -> int:
+    """When exactly this text last went out (0: never, as far as the log goes). The log keeps the start of a text, so the
+    comparison is on that start. Never raises."""
+    try:
+        wanted = normalize(body)
+        found = 0
+        for e in recent(workspace_dir, 24.0):
+            logged = normalize(str(e.get("text") or ""))
+            if logged and wanted.startswith(logged):
+                found = max(found, int(e.get("ms") or 0))
+        return found
+    except Exception as exc:  # noqa: BLE001
+        log_event("engine", "action_ledger_last_sent_failed", error=str(exc)[:200])
+        return 0
 
 
 _ADDRESS = re.compile(r"[\w.+-]+@[\w-]+(?:\.[\w-]+)+")

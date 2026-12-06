@@ -477,3 +477,36 @@ PLUGIN = Plugin(
         ),
     ],
 )
+
+
+# Discovery tools (2026-11-30): search, join, leave, read a post -- see app/plugins/messenger_discovery.py.
+from app import whatsapp_discovery as _discovery
+from app.whatsapp_channel import is_connected
+from app.plugins import messenger_discovery as _md
+
+
+async def _wa_find_my_chats(account: str, query: str, limit: int) -> Any:
+    matches = await find_by_name(query, await list_chats(account))
+    return cap_count(matches)[0]
+
+
+_CAPS = _md.Capabilities(
+    label="WhatsApp",
+    accounts=lambda: [a for a in ACCOUNTS if is_connected(a)],
+    find_my_chats=_wa_find_my_chats,
+    search_messages=_discovery.search_messages,
+    search_public=_discovery.search_public,
+    join=_discovery.join,
+    leave=_discovery.leave,
+    read_post=_discovery.read_post,
+    errors=(WhatsAppError,),
+    refusals={
+        "public": "it has a directory of channels only; people and groups outside this account's chats cannot be searched "
+                  "(the channel directory was searched)",
+        "join": "a group is joined by its invite link (chat.whatsapp.com/...) and a channel by its link (whatsapp.com/channel/...), not by name",
+        "comments": "WhatsApp channels have no comments, only the posts below",
+    },
+    valid_account=is_valid_account,
+    default_account=DEFAULT_ACCOUNT,
+)
+PLUGIN.tools.extend(_md.make_tools("whatsapp", _CAPS))

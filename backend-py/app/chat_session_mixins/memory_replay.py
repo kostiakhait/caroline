@@ -28,7 +28,7 @@ class MemoryReplayMixin:
         def _stop_and_wait() -> None:
             if self.ended:
                 return
-            self.stop()                      # also clears any earlier replay
+            self.stop(by_owner=False)        # also clears any earlier replay; keeps the turn to start again
             self._memory_replay = replay
             if replay:
                 self._arm_memory_replay_timer()

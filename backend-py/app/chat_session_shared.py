@@ -131,6 +131,7 @@ from app.failure_classification import (
     TOOL_CONCURRENCY_ERROR_PATTERN,
     detect_balance_exhaustion,
     extract_classifier_refusal_category,
+    is_classifier_refusal,
 )
 from app.logging_setup import log_event
 from app.login_api import is_logged_in
@@ -157,7 +158,7 @@ from app.operations import REGISTRY
 from app.pdf_pages import extract_pdf_page_texts
 from app.process_activity import ProcessActivityMonitor
 from app import memory_nudge
-from app.session_context import get_action_closer, get_recent_real_user_directives, get_sessions_getter, register_action_closer, register_inject_proactive, register_permission_blocker, register_recent_real_user_directives, register_reply_watch, register_file_transfer_guard, register_send_action_guard, register_send_for_tab, register_sessions_getter, set_cli_pid_sink, set_inject_proactive, set_send, set_tab_id
+from app.session_context import get_action_closer, get_recent_real_user_directives, get_sessions_getter, register_action_closer, register_inject_proactive, register_permission_blocker, register_permission_peek, register_recent_real_user_directives, register_reply_watch, register_file_transfer_guard, register_send_action_guard, register_send_for_tab, register_sessions_getter, set_cli_pid_sink, set_inject_proactive, set_send, set_tab_id
 from app.plugins.sw_api import get_funds_exhausted_reason, mark_funds_exhausted
 from app import memory_turns
 from app.process_kill import kill_process_tree
@@ -300,10 +301,22 @@ SILENT_USER_WAIT_NUDGE_MS = 90_000
 # own doc comment for why this can't be done by injecting into her own live
 # session mid-turn, and generate_progress_comment (voice_api.py) for the
 # actual cosmetic-comment mechanism this drives.
-PROGRESS_NARRATION_INTERVAL_MS = 60_000
+# The interval itself is the owner's setting narration.progress_every_seconds (app/owner_settings.py).
+
+# How long a user's message waits for the memory advisor before it goes to the model without its block, which then follows
+# (2026-11-27, live: a turn stood still for the advisor's whole 25 seconds).
+MEMORY_ADVICE_HOLD_S = 8.0
+
+# What the user gets when a safety filter stopped the turn and no other model is left to take it (English like every
+# text in the code: it goes out through _translate_wire_visible_text).
+SAFETY_FILTER_EXPLANATION = (
+    "I couldn't answer the previous message: the AI provider's safety filter stopped every model I could try, most "
+    "likely a false positive unrelated to what we were discussing. Please rephrase the message or try again a little later."
+)
 
 # How submit() opens the interim-notes prefix -- _narration_task strips it back off.
 _INTERIM_NOTES_HEADER = "[Interim messages you already showed the user "
+_INTERIM_NOTES_BLOCK_PATTERN = re.compile(re.escape(_INTERIM_NOTES_HEADER) + r".*?\]\n\n", re.DOTALL)
 
 # Bug fix (2026-09-14): see consecutive_narration_count's own __init__
 # comment for the incident this caps -- a turn genuinely stuck for many
@@ -519,7 +532,7 @@ PERMISSION_GUARD_DIALOGUE_WINDOW = 60
 # (push connection, or Ratatosk's tight global poll) -- see
 # _on_outbound_message_sent's own docstring for why there is nothing to
 # schedule there.
-REPLY_WATCH_SCHEDULE = ((300.0, 12), (900.0, 24))
+# The schedule itself is the owner's setting mail.reply_watch (app/owner_settings.py).
 
 # Hard break for the post-turn completion check (2026-10-03): it re-arms itself
 # after any reply with visible text, so a check whose own replies keep producing
@@ -1064,21 +1077,7 @@ def _last_language_path(tab_id: str) -> Path:
 # _save_persisted_language refreshes it.
 _LANGUAGE_TTL_S = 15.0
 _language_cache: dict[str, tuple[float, str | None]] = {}
-# The guess from the dialogue also remembers the dialogue record it was made from (size, mtime): a tick
-# that asked before the user's first message cached "English", and for the next 15 s a Russian first
-# message was answered in English -- the 2026-10-26 incident test_dialogue_log guards against (2026-11-22).
-_language_guess_cache: dict[str, tuple[float, str, tuple[int, int] | None]] = {}
-
-
-def _dialogue_stamp(tab_id: str) -> tuple[int, int] | None:
-    """Size and mtime of the tab's dialogue record -- a stat, not a read."""
-    try:
-        from app import dialogue_log
-
-        stat = dialogue_log.log_path(WORKSPACE_DIR, tab_id).stat()
-        return stat.st_size, stat.st_mtime_ns
-    except OSError:
-        return None
+_language_guess_cache: dict[str, tuple[tuple[str, int], str]] = {}
 
 
 def _load_persisted_language(tab_id: str) -> str | None:
@@ -1135,11 +1134,34 @@ def _uploads_dir() -> Path:
 
 
 def _save_attachment_to_uploads(attachment: dict[str, Any]) -> str:
+    """Saved once: an attachment that already has its file (savedPath, set when the user's message was recorded) keeps
+    it, so the dialogue record, the model and a resumed turn all name the same file."""
+    known = attachment.get("savedPath")
+    if isinstance(known, str) and known and Path(known).is_file():
+        return known
     directory = _uploads_dir()
     directory.mkdir(parents=True, exist_ok=True)
     saved_path = directory / f"{uuid_mod.uuid4()}-{attachment.get('name', 'attachment')}"
     saved_path.write_bytes(base64.b64decode(attachment["dataBase64"]))
+    attachment["savedPath"] = str(saved_path)
     return str(saved_path)
+
+
+def attachments_line(attachments: list[Any] | None) -> str:
+    """The attachments of a user's message as the dialogue record keeps them: each saved to uploads/ and named by its
+    path, so the matter it belongs to still has its files after a restart (2026-12-01: a screenshot of a letter was the
+    whole task, and the resumed turn had only the words "Сделай ему приглашение")."""
+    if not attachments:
+        return ""
+    names = []
+    for a in attachments:
+        try:
+            names.append(_save_attachment_to_uploads(a) if isinstance(a, dict) and a.get("dataBase64") else
+                         str(a.get("name") if isinstance(a, dict) else a))
+        except Exception as exc:  # noqa: BLE001 -- the record names it without a file
+            log_event("engine", "attachment_save_failed", error=str(exc)[:200])
+            names.append(str(a.get("name") if isinstance(a, dict) else a))
+    return "\n[attached files: " + "; ".join(names) + "]"
 
 
 def _attachment_to_blocks(attachment: dict[str, Any]) -> list[dict[str, Any]]:
@@ -1224,6 +1246,8 @@ def _usable_dialogue_lines(entries: list[dict[str, Any]], min_ts_ms: float | Non
         # never something to lose, just not something to re-inline into a
         # LATER window's own read of this same turn.
         clean_text = _INLINE_HOUR_CONTEXT_BLOCK_PATTERN.sub("", _HISTORY_STAMP_PATTERN.sub("", raw_text)).strip()
+        # The remarks submit() puts before a message are Caroline's own words, not the user's.
+        clean_text = _INTERIM_NOTES_BLOCK_PATTERN.sub("", clean_text).strip()
         if not clean_text or _is_synthetic_history_text(raw_text):
             continue
         if clean_text.startswith("[") and clean_text.endswith("]") and "\n" not in clean_text:
@@ -1412,6 +1436,34 @@ def _write_system_prompt_file(workspace_dir: str, tab_id: str, text: str) -> str
     return str(path)
 
 
+def context_tokens_of(usage: Any) -> int:
+    """The tokens in context according to ONE model call's usage (0: it does not say, e.g. a synthetic message)."""
+    if not isinstance(usage, dict):
+        return 0
+    return sum(
+        v for k, v in usage.items()
+        if k in ("input_tokens", "cache_read_input_tokens", "cache_creation_input_tokens") and isinstance(v, int)
+    )
+
+
+def _shown_dialogue_lines(tab_id: str, workspace_dir: str, cutoff_ms: float) -> list[str]:
+    """The recent dialogue from the exact record (app/dialogue_log.py): what the user typed and what reached the window.
+    The engine's transcript also holds replies that were held back or rewritten and Caroline's own service notes inside
+    the user's messages; read back after a compaction they passed for things the user saw or said (2026-11-27). [] for a
+    session that keeps no record (a headless one): the transcript is read then."""
+    try:
+        from app import dialogue_log
+
+        entries = dialogue_log.read_entries(workspace_dir, tab_id)
+    except Exception as exc:  # noqa: BLE001
+        log_event("engine", "recent_24h_dialogue_log_failed", tab_id=tab_id, error=str(exc)[:200])
+        return []
+    return [
+        f"{'User' if e.get('role') == dialogue_log.USER else 'Caroline'}: {e['text']}"
+        for e in entries if e.get("ms", 0) >= cutoff_ms and e.get("kind") != dialogue_log.WITHHELD
+    ]
+
+
 def _write_recent_24h_dialogue_file(session_id: str | None, tab_id: str, workspace_dir: str) -> str:
     """Per explicit instruction (2026-09-14): see recent_dialogue_history_
     instruction's own docstring (policies.py) for the full feature this
@@ -1438,7 +1490,7 @@ def _write_recent_24h_dialogue_file(session_id: str | None, tab_id: str, workspa
     model can never read a half-written one while a refresh is in flight."""
     out_path = _recent_24h_dialogue_path(workspace_dir, tab_id)
     cutoff_ms = (time.time() - RECENT_HISTORY_FILE_WINDOW_HOURS * 3600) * 1000
-    lines = _gather_recent_usable_lines(session_id, tab_id, workspace_dir, cutoff_ms)
+    lines = _shown_dialogue_lines(tab_id, workspace_dir, cutoff_ms) or _gather_recent_usable_lines(session_id, tab_id, workspace_dir, cutoff_ms)
     try:
         out_path.parent.mkdir(parents=True, exist_ok=True)
         body = "\n".join(lines) if lines else "(No real messages between you and this user in the last 24 hours.)"
@@ -1570,14 +1622,26 @@ def current_language_name(tab_id: str) -> str:
     persisted = _load_persisted_language(tab_id)
     if persisted:
         return persisted
-    hit = _language_guess_cache.get(tab_id)
-    now = time.monotonic()
+    # A guess holds while the dialogue record stands unchanged: kept by time, the "English" guessed before a new tab's
+    # first message outlived that message and its reply was translated into English.
     stamp = _dialogue_stamp(tab_id)
-    if hit is not None and now - hit[0] < _LANGUAGE_TTL_S and hit[2] == stamp:
+    hit = _language_guess_cache.get(tab_id)
+    if hit is not None and hit[0] == stamp:
         return hit[1]
     guess = _language_from_recent_user_messages(tab_id) or "English"
-    _language_guess_cache[tab_id] = (now, guess, stamp)
+    _language_guess_cache[tab_id] = (stamp, guess)
     return guess
+
+
+def _dialogue_stamp(tab_id: str) -> tuple[str, int]:
+    """Which dialogue record and how long it is (-1: none yet) -- one stat, no read."""
+    try:
+        from app import dialogue_log
+
+        path = dialogue_log.log_path(WORKSPACE_DIR, tab_id)
+        return str(path), path.stat().st_size
+    except OSError:
+        return "", -1
 
 
 def _language_from_recent_user_messages(tab_id: str) -> str | None:
@@ -1877,6 +1941,7 @@ __all__ = [
     'TOOL_CONCURRENCY_ERROR_PATTERN',
     'detect_balance_exhaustion',
     'extract_classifier_refusal_category',
+    'is_classifier_refusal',
     'log_event',
     'is_logged_in',
     'build_mcp_servers',
@@ -1912,6 +1977,7 @@ __all__ = [
     'get_recent_real_user_directives',
     'register_inject_proactive',
     'register_permission_blocker',
+    'register_permission_peek',
     'register_recent_real_user_directives',
     'register_reply_watch',
     'register_send_action_guard',
@@ -1954,8 +2020,10 @@ __all__ = [
     'ONE_SHOT_FOLLOWUP_CHECK_DELAY_MS',
     'MCP_RECONNECT_INTERVAL_MS',
     'SILENT_USER_WAIT_NUDGE_MS',
-    'PROGRESS_NARRATION_INTERVAL_MS',
     '_INTERIM_NOTES_HEADER',
+    'SAFETY_FILTER_EXPLANATION',
+    'context_tokens_of',
+    'MEMORY_ADVICE_HOLD_S',
     'MAX_CONSECUTIVE_NARRATION_COMMENTS',
     'NARRATION_GENERATION_RETRY_ATTEMPTS',
     'NARRATION_NETWORK_TIMEOUT_S',
@@ -1985,7 +2053,6 @@ __all__ = [
     'SW_HISTORY_WAIT_S',
     'sw_history',
     'PERMISSION_GUARD_DIALOGUE_WINDOW',
-    'REPLY_WATCH_SCHEDULE',
     'POST_TURN_CHECK_MAX_ROUNDS',
     'LANGUAGE_DETECTION_USER_LINE_COUNT',
     'RECENT_HISTORY_FILE_WINDOW_HOURS',
@@ -2032,6 +2099,7 @@ __all__ = [
     '_ATTACHMENT_PDF_INLINE_CHAR_BUDGET',
     '_uploads_dir',
     '_save_attachment_to_uploads',
+    'attachments_line',
     '_attachment_to_blocks',
     '_usable_dialogue_lines',
     '_recent_usable_lines',

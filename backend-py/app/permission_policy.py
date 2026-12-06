@@ -28,6 +28,14 @@ order is not enough, nor is an edit he dictated; the final text is shown and ans
 
 A communication whose identity could not be classified ("n/a") is treated as
 the user's own -- the side where a wrong guess costs nothing but a question.
+
+A standing agent's session (app/standing_agents.py; PLAN-CAROLINE-QA part C, 2026-11-29) has two more lines, and
+they win over everything above, the brief included (a brief is not the user's order for a send or a spend):
+
+    communication under the user's own identity             blocked, except what a soft permission the owner gave in
+                                                            advance covers (app/send_permissions.py; owner, 2026-12-02)
+    money                                                   blocked always; the reason tells the agent to hand
+                                                            the question to the owner (agent_ask_owner)
 """
 
 from __future__ import annotations
@@ -40,6 +48,13 @@ COMMUNICATION = "communication"
 MONEY = "money"
 NONE = "none"
 
+# One rule for every channel (2026-11-30); also shown to the model (policies.py) and on every send tool (loader.py).
+SENDING_ACCOUNT_RULE = (
+    "Unless the user says the message is to go from THEIR account or in their name, send it from your OWN account, "
+    "and never ask which account to use. Read possessives as the speaker means them: \"from your account\" said to "
+    "you is yours, \"from my account\" is the user's."
+)
+
 
 def is_own_identity_communication(facts: Optional[dict]) -> bool:
     """A communication that goes out under the user's own name (an unclassified identity counts as his)."""
@@ -49,25 +64,37 @@ def is_own_identity_communication(facts: Optional[dict]) -> bool:
 
 def send_block_reason(
     facts: Optional[dict], approved: bool, final_text_reason: Optional[str] = None, final_text_checked: bool = False,
+    standing_agent: bool = False,
 ) -> Optional[str]:
     """None when the call may run; otherwise one sentence for the model,
     saying what needs the user's word. `facts` are turn.permission.identify's;
     `approved` is whether the open action this call belongs to is approved.
     `final_text_reason` / `final_text_checked`: the result of the final-text gate
     (app/own_identity_gate.py), which decides alone for own-identity communication;
-    unchecked means blocked."""
+    unchecked means blocked. `standing_agent`: the call is made in a standing agent's round (the two lines above)."""
     action_type = (facts or {}).get("action_type") or NONE
     if action_type == NONE:
         return None
     identity = facts.get("sender_identity")
     if action_type == COMMUNICATION and identity in (ASSISTANT_OWN, PERSONA):
         return None
+    if standing_agent:
+        summary = (facts.get("action_summary") or "this action").strip().rstrip(".")
+        if action_type == MONEY:
+            return (f"{summary}: a standing agent takes no financial decision. Hand the question to the owner with "
+                    "agent_ask_owner, note it in your notebook, and go on with what does not depend on it.")
+        return f"{summary}: a standing agent never sends anything in the owner's name. Send as Caroline, or leave it."
     summary = (facts.get("action_summary") or "this action").strip().rstrip(".")
     if is_own_identity_communication(facts):
         summary = (facts.get("action_summary") or "this message").strip().rstrip(".")
         if not final_text_checked:
             return f"{summary}: it goes out under the user's own identity and its final text could not be checked against what the user was shown."
-        return f"{summary}: {final_text_reason}" if final_text_reason else None
+        if not final_text_reason:
+            return None
+        if facts.get("identity_requested_by_user") in ("assistant", "unspecified"):
+            return (f"{summary}: the user did not ask for this to go from their account or in their name. Send it from "
+                    "your own account, and do not ask which account to use.")
+        return f"{summary}: {final_text_reason}"
     if facts.get("explicitly_instructed_by_user") or approved:
         return None
     if action_type == MONEY:

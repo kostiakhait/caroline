@@ -42,3 +42,31 @@ def test_money_needs_an_order_or_an_approval_whoever_pays():
     assert send_block_reason(facts(action_type="money", identity="assistant_own"), approved=False)
     assert send_block_reason(facts(action_type="money", ordered=True), approved=False) is None
     assert send_block_reason(facts(action_type="money"), approved=True) is None
+
+
+@pytest.mark.parametrize("requested", ["assistant", "unspecified"])
+def test_a_send_as_the_user_that_he_did_not_ask_for_goes_back_to_her_own_account(requested):
+    given = {**facts(), "identity_requested_by_user": requested}
+    reason = send_block_reason(given, approved=False, final_text_reason="not shown yet.", final_text_checked=True)
+    assert "your own account" in reason and "not shown yet" not in reason
+    # shown to him and answered yes: it is his send now
+    assert send_block_reason(given, approved=False, final_text_reason=None, final_text_checked=True) is None
+
+
+def test_a_send_he_asked_to_come_from_him_waits_for_the_final_text():
+    given = {**facts(), "identity_requested_by_user": "user"}
+    reason = send_block_reason(given, approved=False, final_text_reason="not shown yet.", final_text_checked=True)
+    assert reason.endswith("not shown yet.")
+
+
+def test_send_tools_with_an_account_argument_carry_the_rule():
+    from app.permission_policy import SENDING_ACCOUNT_RULE
+    from app.plugins.loader import PluginTool, _with_account_rule
+
+    async def handler(args, rp):
+        return {}
+
+    send = PluginTool("x_send_message", "Sends.", {"account": str, "text": str}, handler)
+    read = PluginTool("x_read", "Reads.", {"account": str}, handler)
+    assert SENDING_ACCOUNT_RULE in _with_account_rule(send).description
+    assert _with_account_rule(read).description == "Reads."

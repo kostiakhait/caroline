@@ -167,14 +167,33 @@ CHAT_MODES = ("sw", "claude", "openai")
 
 
 def chat_mode() -> str:
-    """The engine a chain's session runs on: AKINAKES_CHAT_MODE, else sw. main.py writes it into a new chain tab before
-    the session starts, because the session's own default-to-sw rule runs later, in its run loop: the task injected
-    right after start() was read in the "claude" default and went to a Claude CLI that a container cannot run (the
-    silent turn of the 2026-10-31 run). An unknown value falls back to sw."""
-    mode = (os.environ.get("AKINAKES_CHAT_MODE") or "").strip().lower()
+    """The engine a chain's session runs on: the organization's engine (its settings in auth_svc, akinakes_org_settings),
+    else AKINAKES_CHAT_MODE, else claude. main.py writes it into a new chain tab before the session starts, because the
+    session's own default-to-sw rule runs later, in its run loop. The default is claude, not sw (owner, 2026-12-03:
+    "stop using SW mode"; on the SW path the small model skipped the named tool and published a made-up result). An
+    unknown value falls back to claude."""
+    from app.akinakes_org_settings import org_engine
+    mode = org_engine() or (os.environ.get("AKINAKES_CHAT_MODE") or "").strip().lower()
     if mode and mode not in CHAT_MODES:
         log_event("engine", "akinakes_chat_mode_unknown", value=mode)
-    return mode if mode in CHAT_MODES else "sw"
+    return mode if mode in CHAT_MODES else "claude"
+
+
+async def refuse_if_engine_unready(chain_id: str) -> bool:
+    """True when the task was answered as blocked because the organization's engine cannot run (no Claude sign-in, no
+    Codex): the person is told what to do instead of waiting for a turn that cannot start."""
+    from app.akinakes_org_settings import engine_unready_reason
+    from app.workspace_dir import WORKSPACE_DIR
+    mode = chat_mode()
+    reason = engine_unready_reason(WORKSPACE_DIR, mode)
+    if reason is None:
+        return False
+    log_event("plugin:akinakes-channel", "engine_unready", chain_id=chain_id, mode=mode)
+    try:
+        await publish_blocked(chain_id, reason)
+    except Exception as exc:  # noqa: BLE001 -- the task is dropped either way; the log keeps why
+        log_event("plugin:akinakes-channel", "engine_unready_reply_failed", chain_id=chain_id, error=str(exc))
+    return True
 
 
 # --- envelope builders, ported from agent_lib/builders.py -------------------------------------------------------------
@@ -550,7 +569,10 @@ async def _registry_agents() -> dict[str, dict[str, Any]]:
     if not _config.registry_url:
         return {}
     try:
-        reg = await _http.get(f"{_config.registry_url}/agents", timeout=10)
+        # Only live agents (2026-12-03): the Registry reports an agent inactive when its heartbeats stop, and a task or a
+        # catalog entry for a dead agent is never answered (2026-11-03, live: the OOM-killed old agents stayed in the
+        # bus catalog and the coordinator offered them).
+        reg = await _http.get(f"{_config.registry_url}/agents", params={"status": "active"}, timeout=10)
         reg.raise_for_status()
         return {a.get("uid"): a for a in reg.json()}
     except Exception as exc:  # noqa: BLE001 -- the caller still has what it read elsewhere
@@ -950,6 +972,9 @@ async def _consider_level_request(msg: dict[str, Any], config: ChannelConfig, in
         except Exception as exc:  # noqa: BLE001
             log_event("plugin:akinakes-channel", "before_task_failed", error=str(exc))
     log_event("plugin:akinakes-channel", "task_received", chain_id=chain_id, task_type=LEVEL_REQUEST)
+    if await refuse_if_engine_unready(chain_id):
+        _level.pop(chain_id, None)
+        return
     inject(chain_id, render_level_text(msg, config.level, room, origin, why), requester_words(msg))
 
 
@@ -1336,6 +1361,8 @@ async def _poll_forever(client: httpx.AsyncClient, config: ChannelConfig, inject
                     except Exception as exc:  # noqa: BLE001 -- stale settings must not drop the task
                         log_event("plugin:akinakes-channel", "before_task_failed", error=str(exc))
                 log_event("plugin:akinakes-channel", "task_received", chain_id=chain_id, task_type=pending_task_type(chain_id))
+                if await refuse_if_engine_unready(chain_id):
+                    continue
                 catalog = ""
                 if config.orchestrator and reply_spec(msg_type).get("chat"):
                     catalog = render_bus_catalog([a for uid, a in (await _registry_agents()).items()

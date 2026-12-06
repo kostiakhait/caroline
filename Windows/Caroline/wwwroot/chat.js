@@ -63,6 +63,11 @@
   const messagesEl = document.getElementById("messages");
   const statusBarText = document.getElementById("statusBarText");
   const lampBackend = document.getElementById("lampBackend");
+  const agentsChip = document.getElementById("agentsChip");
+  const agentsList = document.getElementById("agentsList");
+  const agentsStopAllBtn = document.getElementById("agentsStopAllBtn");
+  const agentsResumeBtn = document.getElementById("agentsResumeBtn");
+  const agentsRefreshBtn = document.getElementById("agentsRefreshBtn");
   const inputEl = document.getElementById("input");
   const sendBtn = document.getElementById("sendBtn");
   const stopBtn = document.getElementById("stopBtn");
@@ -178,6 +183,52 @@
   alwaysOnTop.addEventListener("change", () => {
     if (window.chrome?.webview) window.chrome.webview.postMessage({ type: "set_always_on_top", value: alwaysOnTop.checked });
   });
+  function renderInstructions(items) {
+    const list = document.getElementById("instructionsList");
+    if (!list) return;
+    list.textContent = items.length ? "" : "None yet.";
+    for (const item of items) {
+      const row = document.createElement("div");
+      row.style.cssText = "display:flex;gap:8px;align-items:flex-start;margin:4px 0";
+      const text = document.createElement("span");
+      text.style.flex = "1";
+      text.textContent = item.text;
+      const remove = document.createElement("button");
+      remove.className = "secondary";
+      remove.textContent = "Remove";
+      remove.addEventListener("click", () => sendControl("instructions_forget", { id: item.id }));
+      row.append(text, remove);
+      list.append(row);
+    }
+  }
+  function renderNotificationModes(policy) {
+    const box = document.getElementById("notificationModes");
+    const minutes = document.getElementById("digestMinutes");
+    if (!box || !minutes) return;
+    minutes.value = policy.digest_minutes;
+    minutes.onchange = () => sendControl("notification_policy_set", { digestMinutes: Number(minutes.value) });
+    const remind = document.getElementById("questionReminderMinutes");
+    if (remind) {
+      remind.value = policy.question_reminder_minutes;
+      remind.onchange = () => sendControl("notification_policy_set", { questionReminderMinutes: Number(remind.value) });
+    }
+    box.textContent = "";
+    for (const service of policy.services || []) {
+      const entry = (policy.entries || []).find((e) => e.service === service && !e.chat && e.account !== "self");
+      const row = document.createElement("div");
+      row.className = "settings-field";
+      const label = document.createElement("label");
+      label.textContent = service;
+      const select = document.createElement("select");
+      for (const [value, text] of [["report", "Tell me as they come"], ["digest", "Collect into a digest"], ["important", "Tell only what is important"], ["silent", "Do not tell me"]]) {
+        select.add(new Option(text, value));
+      }
+      select.value = entry ? entry.mode : "report";
+      select.addEventListener("change", () => sendControl("notification_policy_set", { service, mode: select.value }));
+      row.append(label, select);
+      box.append(row);
+    }
+  }
   const voiceAutoSend = document.getElementById("voiceAutoSend");
   const continuousDialogueEnabled = document.getElementById("continuousDialogueEnabled");
   continuousDialogueEnabled.addEventListener("change", () => {
@@ -1750,12 +1801,40 @@
     ws.send(JSON.stringify({ type: "control_request", op, ...extra }));
   }
 
+  // Shows text with its http(s) links as real anchors: clickable (opened by the backend in the user's browser,
+  // which works in every shell) and still plain selectable text, so the link can be copied.
+  function setLinkedText(el, text) {
+    el.dataset.raw = text;
+    el.textContent = "";
+    const re = /https?:\/\/[^\s"'<>]+/g;
+    let last = 0, m;
+    while ((m = re.exec(text)) !== null) {
+      if (m.index > last) el.appendChild(document.createTextNode(text.slice(last, m.index)));
+      const a = document.createElement("a");
+      a.href = m[0];
+      a.textContent = m[0];
+      a.rel = "noopener";
+      a.className = "copyable-link";
+      a.addEventListener("click", (ev) => {
+        ev.preventDefault();
+        sendControl("open_url", { url: a.href });
+      });
+      el.appendChild(a);
+      last = m.index + m[0].length;
+    }
+    if (last < text.length) el.appendChild(document.createTextNode(text.slice(last)));
+  }
+
+  function appendLinkedText(el, text) {
+    setLinkedText(el, (el.dataset.raw || "") + text);
+  }
+
   function handleEvent(evt) {
     if (evt.type === "control_stream") {
       // edition:cut claude-openai answer source (control responses)
       if (evt.op === "auth_login") {
         authLoginOutput.style.display = "block";
-        authLoginOutput.textContent += evt.chunk;
+        appendLinkedText(authLoginOutput, evt.chunk);
       }
       // edition:end
       return;
@@ -1802,6 +1881,10 @@
       return;
     }
 
+    if (evt.type === "visual_model_download_refused") {
+      setStatusBarText(evt.message, 15000);
+      return;
+    }
     if (evt.type === "visual_model_download_start") {
       // Pushed right after a purchase (or flushed at startup for one that
       // couldn't start immediately -- see main.py's own pending-downloads
@@ -1814,6 +1897,11 @@
 
     if (evt.type === "play_speech") {
       speakPrefetched(evt);
+      return;
+    }
+
+    if (evt.type === "companion_stop") {
+      onCompanionStop();
       return;
     }
 
@@ -2031,7 +2119,7 @@
         authStatusText.textContent = evt.ok ? "Status unavailable." : (evt.stderr || "Error checking status.");
       }
     } else if (evt.op === "auth_login") {
-      authLoginOutput.textContent += evt.ok ? "\n[done]\n" : "\n[failed]\n";
+      appendLinkedText(authLoginOutput, evt.ok ? "\n[done]\n" : "\n[failed]\n");
       sendControl("auth_status");
       sendControl("mode_get");
       sendControl("chat_mode_get");
@@ -2229,6 +2317,10 @@
     } else if (evt.op === "persona_reset") {
       if (!evt.ok) addBanner(`Could not reset profile: ${evt.stderr || "unknown error"}`);
       else sendControl("persona_get");
+    } else if (evt.op === "instructions_list" || evt.op === "instructions_forget") {
+      try { renderInstructions(JSON.parse(evt.stdout || "[]")); } catch { /* leave as-is */ }
+    } else if (evt.op === "notification_policy_get" || evt.op === "notification_policy_set") {
+      try { renderNotificationModes(JSON.parse(evt.stdout || "{}")); } catch { /* leave as-is */ }
     } else if (evt.op === "continuous_dialogue_get" || evt.op === "continuous_dialogue_set") {
       try {
         continuousDialogueEnabled.checked = !!JSON.parse(evt.stdout || "{}").enabled;
@@ -2242,6 +2334,9 @@
         visualModeEnabled.disabled = !v.available;
         visualModeUnavailableHint.style.display = v.available ? "none" : "block";
       } catch { /* leave as-is */ }
+    } else if (["agents_get", "agent_delete", "agent_correct", "stop_everything", "resume_everything"].includes(evt.op)) {
+      if (!evt.ok) addBanner(`Agents: ${evt.stderr || "unknown error"}`);
+      try { renderAgents(JSON.parse(evt.stdout || "null")); } catch { /* leave as-is */ }
     } else if (evt.op === "local_stt_get") {
       try {
         const v = JSON.parse(evt.stdout || "{}");
@@ -2380,9 +2475,12 @@
     sendControl("mcp_list");
     // edition:end
     sendControl("persona_get");
+    sendControl("instructions_list");
+    sendControl("notification_policy_get");
     sendControl("visual_mode_get");
       sendControl("continuous_dialogue_get");
     sendControl("local_stt_get");
+    sendControl("agents_get");
     // edition:cut claude-openai answer source (settings)
     sendControl("mode_get");
     // edition:end
@@ -2436,9 +2534,13 @@
     } else openaiStatusText.textContent = "Not signed in with ChatGPT.";
     if (pending) {
       openaiPendingBox.style.display = "";
-      openaiPendingBox.textContent = login.userCode
-        ? `Open ${login.url} and enter the code ${login.userCode}. Waiting for you to finish…`
-        : "Finish signing in in the browser window that opened. Waiting…";
+      if (login.url) {
+        setLinkedText(openaiPendingBox, login.userCode
+          ? `Open ${login.url} and enter the code ${login.userCode}. Waiting for you to finish…`
+          : `The sign-in page is opening in your browser. If it did not, open ${login.url} . Waiting for you to finish…`);
+      } else {
+        openaiPendingBox.textContent = "Finish signing in in the browser window that opened. Waiting…";
+      }
       openaiPollTimer = setTimeout(() => sendControl("openai_status"), 2000);
     } else if (login && login.state === "error") {
       openaiPendingBox.style.display = "";
@@ -2469,7 +2571,7 @@
     sendControl("openai_status");
     sendControl("openai_key_get");
     sendControl("model_override_get");
-    authLoginOutput.textContent = "";
+    setLinkedText(authLoginOutput, "");
     authLoginOutput.style.display = "none";
     // edition:end
     refreshSettingsPanel();
@@ -2481,6 +2583,94 @@
       if (heading) heading.scrollIntoView({ block: "start" });
     }
   }
+
+  // Standing agents and reminders (backend app/standing_agents.py): the list with spend, Delete, Correct, Stop everything.
+  function agentsWhen(row) {
+    const parts = [];
+    if (row.state === "round") parts.push("running now");
+    if (row.mode === "cron") parts.push(`every ${row.cron}, next ${(row.next || "").replace("T", " ").slice(0, 16)}`);
+    else if (row.mode === "once") parts.push(`once at ${(row.next || "").replace("T", " ").slice(0, 16)}`);
+    else if (row.mode === "until_finished") parts.push("works until finished");
+    else if (row.mode === "watch") parts.push("wakes on a change");
+    if (row.pausedUntil) parts.push(`paused until ${row.pausedUntil.replace("T", " ").slice(0, 16)}`);
+    return parts.join(" · ");
+  }
+
+  function agentsSpend(s) {
+    return `${s.rounds} round${s.rounds === 1 ? "" : "s"} · ${Math.round(s.pia)} PIA ($${s.usd.toFixed(2)})`;
+  }
+
+  function renderAgents(data) {
+    if (!data) return;
+    const rows = data.rows || [];
+    agentsStopAllBtn.style.display = data.stopped ? "none" : "";
+    agentsResumeBtn.style.display = data.stopped ? "" : "none";
+    if (rows.length || data.stopped) {
+      agentsChip.style.display = "";
+      agentsChip.classList.toggle("stopped", !!data.stopped);
+      const agents = rows.filter((r) => r.kind === "agent").length;
+      const reminders = rows.length - agents;
+      agentsChip.textContent = data.stopped
+        ? "All stopped"
+        : `${agents} agent${agents === 1 ? "" : "s"} · ${reminders} reminder${reminders === 1 ? "" : "s"} · ${Math.round(data.total.pia)} PIA`;
+    } else {
+      agentsChip.style.display = "none";
+    }
+    agentsList.textContent = "";
+    if (!rows.length) {
+      agentsList.textContent = "Nothing runs on its own.";
+      return;
+    }
+    for (const row of rows) {
+      const box = document.createElement("div");
+      box.className = "agents-row";
+      box.style.marginLeft = `${(row.depth || 0) * 16}px`;
+      const title = document.createElement("div");
+      title.className = "agents-title";
+      title.textContent = `${row.kind === "agent" ? "Agent" : "Reminder"}: ${row.title}`;
+      const meta = document.createElement("div");
+      meta.className = "agents-meta";
+      meta.textContent = [agentsWhen(row), `spent ${agentsSpend(row.spend)}`, row.step ? `at: ${row.step}` : ""].filter(Boolean).join(" · ");
+      const actions = document.createElement("div");
+      actions.className = "agents-actions";
+      if (row.kind === "agent") {
+        const input = document.createElement("input");
+        input.placeholder = "Correction, e.g. pause until Monday";
+        const correctBtn = document.createElement("button");
+        correctBtn.className = "secondary";
+        correctBtn.textContent = "Correct";
+        correctBtn.addEventListener("click", () => {
+          const text = input.value.trim();
+          if (text) sendControl("agent_correct", { id: row.id, instruction: text });
+        });
+        actions.append(input, correctBtn);
+      }
+      const deleteBtn = document.createElement("button");
+      deleteBtn.textContent = "Delete";
+      deleteBtn.title = row.kind === "agent" ? "Delete the agent with everything tied to it, the agents it created too" : "Cancel the reminder";
+      deleteBtn.addEventListener("click", () => {
+        const what = row.kind === "agent" ? `the agent "${row.title}" and the agents it created` : `the reminder "${row.title}"`;
+        if (confirm(`Delete ${what}?`)) sendControl("agent_delete", { id: row.id });
+      });
+      actions.append(deleteBtn);
+      box.append(title, meta, actions);
+      agentsList.append(box);
+    }
+    const total = document.createElement("div");
+    total.className = "agents-total";
+    total.textContent = `Spent in all: ${Math.round(data.total.pia)} PIA ($${data.total.usd.toFixed(2)})`;
+    agentsList.append(total);
+  }
+
+  agentsStopAllBtn.addEventListener("click", () => sendControl("stop_everything"));
+  agentsResumeBtn.addEventListener("click", () => sendControl("resume_everything"));
+  agentsRefreshBtn.addEventListener("click", () => sendControl("agents_get"));
+  // A host that does not use her settings panel (the Ferret constructor) shows the list itself.
+  agentsChip.addEventListener("click", () => (window.carolineAgentsHost ? window.carolineAgentsHost() : openSettings("agents")));
+  // The status bar's chip stays current without the panel open.
+  setInterval(() => {
+    if (ws && ws.readyState === WebSocket.OPEN) sendControl("agents_get");
+  }, 30000);
 
   ratatoskRegisterBtn.addEventListener("click", () => {
     ratatoskRegisterBtn.disabled = true;
@@ -2582,7 +2772,7 @@
 
   // edition:cut claude-openai answer source (settings)
   loginBtn.addEventListener("click", () => {
-    authLoginOutput.textContent = "";
+    setLinkedText(authLoginOutput, "");
     authLoginOutput.style.display = "block";
     sendControl("auth_login");
   });
@@ -2714,7 +2904,7 @@
     // already on its way back over this same (localhost) connection.
   }
 
-  function stopCurrentTurn() {
+  function stopCurrentTurn(tellBackend = true) {
     if (!ws || ws.readyState !== WebSocket.OPEN) return;
     // Bug fix (2026-09-15), reported three times live ("не реагирует на
     // нажатие, через несколько секунд происходит остановка"): this used to
@@ -2728,7 +2918,7 @@
     // click happens, until the real status update lands and naturally
     // overwrites or clears it (stopHeartbeat()/updateHeartbeatText()).
     setToolStatus("Stopping…");
-    ws.send(JSON.stringify({ type: "interrupt" }));
+    if (tellBackend) ws.send(JSON.stringify({ type: "interrupt" }));
     // The interrupted turn never gets a "result" of its own; the backend
     // immediately submits a new synthetic turn telling Caroline she was
     // stopped, which WILL get a real result soon (see chat_session.py's
@@ -3055,6 +3245,13 @@
   // running while the user also starts dictating a follow-up) -- clicking
   // Stop then cancels the mic first; a second click after that would stop
   // the still-running turn, same as before this existed.
+  // Stop pressed on the phone: the backend has stopped the turn itself; the window does its own part of a Stop.
+  function onCompanionStop() {
+    try { if (voiceSession) stopVoiceSession(voiceSession, true); } catch (e) { console.error("stop: " + e); }
+    try { if (turnQueue.length) stopCurrentTurn(false); } catch (e) { console.error("stop: " + e); }
+    for (const quiet of [stopActiveSpeech, clearSpeechQueue, dismissVisualWindow]) { try { quiet(); } catch (e) { console.error("stop: " + e); } }
+  }
+
   stopBtn.addEventListener("click", () => {
     if (voiceSession) {
       stopVoiceSession(voiceSession, true);
@@ -3062,12 +3259,13 @@
     }
     // Stop means the voice too (2026-10-11): what is being said and what is queued behind
     // it belong to the turn being stopped, and the talking-head window goes with them.
-    stopActiveSpeech();
-    clearSpeechQueue();
-    dismissVisualWindow();
+    // The turn is stopped FIRST and the voice cleanups cannot get in its way (2026-12-03, the
+    // owner: the Stop button must work always): a throw in any of them used to skip the
+    // "interrupt" and the turn ran on, spending the person's money.
     // With no turn running the click was for the voice alone; "interrupt" then has
     // nothing to stop, and stopCurrentTurn would still rearrange the turn queue.
-    if (carolineStatus === "working" || carolineStatus === "recovering") stopCurrentTurn();
+    try { if (carolineStatus === "working" || carolineStatus === "recovering") stopCurrentTurn(); } catch (e) { console.error("stop: " + e); }
+    for (const quiet of [stopActiveSpeech, clearSpeechQueue, dismissVisualWindow]) { try { quiet(); } catch (e) { console.error("stop: " + e); } }
   });
   inputEl.addEventListener("input", autoGrow);
   inputEl.addEventListener("keydown", (e) => {

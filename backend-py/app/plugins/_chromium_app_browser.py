@@ -32,19 +32,20 @@ from playwright.async_api import async_playwright
 
 from app.plugins import app_browser_cdp as cdp
 from app.web_browser import browser_user_agent, bundled_chromium_path
+from app.logging_setup import log_event
 from app.workspace_dir import WORKSPACE_DIR
 
 if sys.platform == "win32":
     from app.plugins import _win32 as win32
 else:
-    from app.plugins import _x11_input as x11
-    from app.plugins import _x11_window as x11win
+    from app.plugins._desktop import input_ as x11
+    from app.plugins._desktop import window as x11win
 
 PROFILES_DIR = Path(WORKSPACE_DIR) / "app_browser_profiles"
 
 
 class _Window:
-    __slots__ = ("label", "context", "page", "port", "headless")
+    __slots__ = ("label", "context", "page", "port", "headless", "on_screen")
 
     def __init__(self, label: str, context: BrowserContext, page: Page, port: int, headless: bool) -> None:
         self.label = label
@@ -52,10 +53,19 @@ class _Window:
         self.page = page
         self.port = port
         self.headless = headless
+        self.on_screen = False
 
 
 _windows: dict[str, _Window] = {}
 _modes: dict[str, bool] = {}   # label -> headless; a label keeps the mode it was last put in
+# A window the person has no use for stands off screen (2026-12-02): a real window, so sites treat it as one,
+# but out of sight. It comes on screen only for them -- a sign-in, a check, or their wish to look.
+OFF_SCREEN = (-32000, -32000)
+ON_SCREEN = (80, 60)
+WINDOW_SIZE = (1366, 900)
+# Off screen it counts as covered; without these Chromium would stop drawing it and slow its timers.
+_UNSEEN_ARGS = ["--disable-backgrounding-occluded-windows", "--disable-renderer-backgrounding",
+                "--disable-background-timer-throttling", "--disable-features=CalculateNativeWinOcclusion"]
 _open_lock = asyncio.Lock()
 _playwright_instance: Any = None
 _playwright_lock = asyncio.Lock()
@@ -75,7 +85,22 @@ def _free_port() -> int:
         return s.getsockname()[1]
 
 
-async def _launch(label: str, url: str | None, headless: bool) -> _Window:
+async def _place(window: _Window, on_screen: bool) -> None:
+    """Puts a headed window on or off screen over CDP (Browser.setWindowBounds). Both are set explicitly: the
+    profile remembers where the window last stood."""
+    left, top = ON_SCREEN if on_screen else OFF_SCREEN
+    session = await window.context.new_cdp_session(window.page)
+    try:
+        window_id = (await session.send("Browser.getWindowForTarget"))["windowId"]
+        await session.send("Browser.setWindowBounds", {"windowId": window_id, "bounds": {"windowState": "normal"}})
+        await session.send("Browser.setWindowBounds", {"windowId": window_id, "bounds": {
+            "left": left, "top": top, "width": WINDOW_SIZE[0], "height": WINDOW_SIZE[1]}})
+    finally:
+        await session.detach()
+    window.on_screen = on_screen
+
+
+async def _launch(label: str, url: str | None, headless: bool, on_screen: bool = False) -> _Window:
     pw = await _get_playwright()
     profile_dir = PROFILES_DIR / label
     profile_dir.mkdir(parents=True, exist_ok=True)
@@ -88,19 +113,32 @@ async def _launch(label: str, url: str | None, headless: bool) -> _Window:
     else:
         args.append(f"--app={target_url}")
         options["no_viewport"] = True
+        if not on_screen:
+            args += [f"--window-position={OFF_SCREEN[0]},{OFF_SCREEN[1]}",
+                     f"--window-size={WINDOW_SIZE[0]},{WINDOW_SIZE[1]}", *_UNSEEN_ARGS]
     # --disable-gpu: confirmed live (WSL2 + WSLg, 2026-10-04) that page.screenshot() fails against
     # that GPU compositing path; software rendering fixed it. Kept for every Linux desktop so as
     # not to depend on a stranger's GPU driver. Windows keeps the GPU.
-    if sys.platform != "win32":
+    if sys.platform.startswith("linux"):
         args.append("--disable-gpu")
     chromium = bundled_chromium_path()
     if chromium is not None:
         options["executable_path"] = str(chromium)   # a dev tree without it uses Playwright's own lookup
+    # A window nobody is to see must not take the keyboard from what the person is typing into.
+    focused = ctypes.windll.user32.GetForegroundWindow() if sys.platform == "win32" and not (headless or on_screen) else 0
     context = await pw.chromium.launch_persistent_context(str(profile_dir), args=args, **options)
     page = context.pages[0] if context.pages else await context.new_page()
     if headless and url:
         await page.goto(url)
-    return _Window(label, context, page, port, headless)
+    window = _Window(label, context, page, port, headless)
+    if not headless:
+        try:
+            await _place(window, on_screen)
+        except Exception as exc:  # noqa: BLE001
+            log_event("plugin:appbrowser", "window_place_failed", label=label, error=str(exc)[:200])
+        if focused:
+            ctypes.windll.user32.SetForegroundWindow(focused)
+    return window
 
 
 async def _close_window_process(window: _Window) -> None:
@@ -125,13 +163,16 @@ async def _close_window_process(window: _Window) -> None:
     await asyncio.sleep(1.0)
 
 
-async def _open_window(label: str, url: str | None, headless: bool | None = None) -> _Window:
+async def _open_window(label: str, url: str | None, headless: bool | None = None,
+                       on_screen: bool | None = None) -> _Window:
     want = _modes.get(label, False) if headless is None else headless
     existing = _windows.get(label)
     if existing is not None and existing.page.is_closed():
         _windows.pop(label, None)
         existing = None
     if existing is not None and existing.headless == want:
+        if not want and on_screen is not None and on_screen != existing.on_screen:
+            await _place(existing, on_screen)   # None leaves it where it is: the person may be using it
         if url:
             await existing.page.goto(url)
         return existing
@@ -140,16 +181,18 @@ async def _open_window(label: str, url: str | None, headless: bool | None = None
         url = url or existing.page.url
         _windows.pop(label, None)
         await _close_window_process(existing)
-    window = await _launch(label, url, want)
+    window = await _launch(label, url, want, bool(on_screen))
     _windows[label] = window
     _modes[label] = want
     return window
 
 
-async def open_window(label: str, url: str | None, headless: bool | None = None) -> dict[str, Any]:
+async def open_window(label: str, url: str | None, headless: bool | None = None,
+                      on_screen: bool | None = None) -> dict[str, Any]:
     async with _open_lock:
-        window = await _open_window(label, url, headless)
-    return {"label": label, "cdpPort": window.port, "url": window.page.url, "headless": window.headless}
+        window = await _open_window(label, url, headless, on_screen)
+    return {"label": label, "cdpPort": window.port, "url": window.page.url, "headless": window.headless,
+            "onScreen": window.on_screen}
 
 
 async def set_mode(label: str, headless: bool) -> dict[str, Any]:
@@ -179,7 +222,7 @@ async def list_windows() -> list[dict[str, Any]]:
         if window.page.is_closed():
             _windows.pop(label, None)
             continue
-        result.append({"label": label, "url": window.page.url, "headless": window.headless})
+        result.append({"label": label, "url": window.page.url, "headless": window.headless, "onScreen": window.on_screen})
     return result
 
 
@@ -309,8 +352,8 @@ async def _matching_os_window(window: _Window) -> dict[str, Any] | None:
     """The OS window of this label: the one whose title matches its page's title (a window of
     --app mode carries no browser chrome, so its client area is the page viewport at offset 0,0).
     {"x", "y"} = the client area's screen position, or None when no window matches."""
-    if window.headless:
-        return None
+    if window.headless or not window.on_screen:
+        return None   # an OS click cannot reach a window off screen; the page-level click does
     title = await window.page.title()
     if not title:
         return None
@@ -321,7 +364,13 @@ async def _matching_os_window(window: _Window) -> dict[str, Any] | None:
         origin = _win_client_origin(found[0]["hwnd"])
         return {"x": origin[0], "y": origin[1], "hwnd": found[0]["hwnd"]} if origin else None
     found = await asyncio.to_thread(x11win.list_windows, title, None, None, False)
-    return found[0] if found else None
+    if not found:
+        return None
+    if sys.platform == "darwin":
+        # A macOS window keeps its title bar even without browser chrome: the page begins below it.
+        inner = await window.page.evaluate("innerHeight")
+        return {**found[0], "y": found[0]["y"] + max(0, found[0]["height"] - int(inner))}
+    return found[0]
 
 
 async def is_visible_on_top(label: str) -> dict[str, Any]:
@@ -333,6 +382,8 @@ async def is_visible_on_top(label: str) -> dict[str, Any]:
         return {"label": label, "visible": False, "reason": "not open"}
     if window.headless:
         return {"label": label, "visible": False, "reason": "headless: no window"}
+    if not window.on_screen:
+        return {"label": label, "visible": False, "reason": "off screen (open_app_browser show=true brings it on)"}
     found = await _matching_os_window(window)
     if found is None:
         return {"label": label, "visible": False}

@@ -37,6 +37,7 @@ from app.secret_store import messenger_secrets_dir
 from app.task_supervisor import supervise
 from app.untrusted_text import third_party_label, third_party_text
 from app.workspace_dir import WORKSPACE_DIR
+from app.notification_policy import OWNER_CORRESPONDENCE_RULE
 
 ACCOUNTS = ("self", "owner")
 DEFAULT_ACCOUNT = "self"
@@ -216,6 +217,28 @@ def _has_prior_session(workspace_dir: str, account: str) -> bool:
 
 def _seen_file(account: str) -> Path:
     return _state_dir() / f"seen_{account}.json"
+
+
+def _baseline_file(account: str) -> Path:
+    return _state_dir() / f"previews_{account}.json"
+
+
+def _load_baseline(account: str) -> dict[str, str] | None:
+    """Each chat's last-message preview as of the last check of an earlier run; None when there was none (2026-12-02:
+    a start used to take the CURRENT previews as its baseline, so whatever arrived while Caroline was away was never
+    told)."""
+    try:
+        data = json.loads(_baseline_file(account).read_text(encoding="utf-8"))
+        return {str(k): str(v) for k, v in data.items()} if isinstance(data, dict) else None
+    except (OSError, ValueError, TypeError):
+        return None
+
+
+def _save_baseline(account: str, baseline: dict[str, str]) -> None:
+    try:
+        _baseline_file(account).write_text(json.dumps(baseline, ensure_ascii=False), encoding="utf-8")
+    except OSError:
+        pass
 
 
 def _load_seen(account: str) -> list[str]:
@@ -589,7 +612,7 @@ async def login_start(account: str) -> str:
         return f'Already connected (account="{account}").'
     _login_requested[account] = True
     _lost_notified[account] = False
-    await browser.open_window(browser_label(account), MESSENGER_URL, headless=False)
+    await browser.open_window(browser_label(account), MESSENGER_URL, headless=False, on_screen=True)
     return (
         f'A Messenger window is open for the "{account}" account -- log in there yourself (including any 2FA code or '
         "checkpoint Facebook asks for, and the PIN if Messenger asks for one to restore chats). No need to tell me "
@@ -622,9 +645,8 @@ def _note_for(account: str, thread_id: str, title: str, m: dict[str, Any]) -> st
         )
     else:
         note += (
-            "\nThis is the OWNER'S OWN correspondence, not yours -- read it and tell the owner about it "
-            "if it matters, but do not reply as them unless they have explicitly asked you to send this "
-            f'specific reply (messenger_send_message(to="{thread_id}", text=..., account="owner")).]'
+            "\n" + OWNER_CORRESPONDENCE_RULE
+            + f' (messenger_send_message(to="{thread_id}", text=..., account="owner")).]'
         )
     return note
 
@@ -672,7 +694,7 @@ async def _collect_new(account: str, page: Any, baseline: dict[str, str], inject
 async def _watch(workspace_dir: str, account: str, inject: Callable[[str], None], touch: Callable[[], None]) -> None:
     label = browser_label(account)
     status = _status[account]
-    await browser.open_window(label, MESSENGER_URL, headless=not _login_requested[account])
+    await browser.open_window(label, MESSENGER_URL, headless=not _login_requested[account], on_screen=True)
     loading_since = time.monotonic()
     baseline: dict[str, str] | None = None
     while True:
@@ -697,10 +719,15 @@ async def _watch(workspace_dir: str, account: str, inject: Callable[[str], None]
                 await asyncio.sleep(3.0)
                 continue
             async with _lock(account):
+                first_run = False
                 if baseline is None:
-                    baseline = {r["id"]: r["last"] for r in await page.evaluate(_JS_CHAT_LIST, _SEL)}
-                else:
+                    baseline = _load_baseline(account)
+                    if baseline is None:   # the very first run: what is there now is history
+                        baseline = {r["id"]: r["last"] for r in await page.evaluate(_JS_CHAT_LIST, _SEL)}
+                        first_run = True
+                if not first_run:
                     await _collect_new(account, page, baseline, inject)
+                _save_baseline(account, baseline)
         elif state == "login":
             loading_since = time.monotonic()
             status.connected = False

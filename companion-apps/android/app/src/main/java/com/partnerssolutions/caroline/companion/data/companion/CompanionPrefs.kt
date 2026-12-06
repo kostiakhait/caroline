@@ -25,6 +25,7 @@ import java.util.UUID
  * of this phone's own number to prefill the setup screen's confirmation
  * field -- see CompanionPrefs.bestEffortDetectedNumber. */
 val COMPANION_REQUIRED_PERMISSIONS: Array<String> = buildList {
+    add(Manifest.permission.READ_PHONE_STATE)
     add(Manifest.permission.SEND_SMS)
     add(Manifest.permission.READ_SMS)
     add(Manifest.permission.READ_CONTACTS)

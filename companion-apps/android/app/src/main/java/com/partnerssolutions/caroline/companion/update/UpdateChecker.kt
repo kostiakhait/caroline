@@ -11,6 +11,8 @@ import java.io.File
 import java.io.IOException
 import java.security.MessageDigest
 
+/** Caroline's own card on apps.navlink.net: an update is taken from this card and no other. */
+private const val STORE_LISTING_ID = 11L
 private const val PREFS_NAME = "caroline_companion_update"
 private const val PREF_READY_VERSION = "ready_version"
 private const val PREF_READY_PATH = "ready_path"
@@ -43,8 +45,8 @@ sealed class CheckResult {
  * endpoint differs too: ShortNerdCat's VPN clients go through snc-arbiter's
  * dedicated OTA relay (/client-<slug>...), reserved for otaSlugs; Caroline
  * isn't in that list (see admin_downloads.go's own comment), so this reads
- * the general-purpose public storefront listing (GET /api/apps/list) that
- * every apps.navlink.net card already exposes -- same version/sha256 the
+ * this app's own public storefront card by its id (GET /api/apps/{id}),
+ * which every apps.navlink.net card already exposes -- same version/sha256 the
  * card itself displays, kept in sync automatically by every real deploy.
  */
 class UpdateChecker(private val context: Context) {
@@ -94,13 +96,13 @@ class UpdateChecker(private val context: Context) {
      * already does on its own dedicated thread.
      */
     fun checkNow(): CheckResult {
-        val listings = try {
-            runBlocking { NavlinkModule.api.listApps("Caroline", "android") }
+        val listing = try {
+            runBlocking { NavlinkModule.api.getApp(STORE_LISTING_ID) }
         } catch (e: Exception) {
             Logger.w("UpdateChecker: fetch failed", e)
             return CheckResult.Error("Couldn't reach the update server: ${e.message}")
         }
-        val download = listings.firstOrNull()?.downloads?.firstOrNull { it.platform == "android" }
+        val download = listing.takeIf { it.id == STORE_LISTING_ID }?.downloads?.firstOrNull { it.platform == "android" }
         if (download == null) {
             Logger.w("UpdateChecker: no android download entry in storefront listing")
             return CheckResult.Error("No Android build listed on the server.")
@@ -111,24 +113,33 @@ class UpdateChecker(private val context: Context) {
             Logger.w("UpdateChecker: invalid version string '$version'")
             return CheckResult.Error("The server reported an invalid version string ('$version').")
         }
+        val sha256 = download.sha256?.trim()?.lowercase().orEmpty()
         if (version <= BuildConfig.VERSION_NAME) {
             clearAll(prefs)
             return CheckResult.UpToDate(BuildConfig.VERSION_NAME)
         }
 
+        if (sha256.isEmpty()) {
+            Logger.w("UpdateChecker: no SHA-256 for $version -- not downloading")
+            return CheckResult.Error("The server gave no checksum for version $version.")
+        }
+
         // Already downloaded and verified for this exact version -- nothing
         // to do, the "ready" broadcast was already sent when it finished.
-        if (prefs.getString(PREF_READY_VERSION, null) == version &&
-            File(prefs.getString(PREF_READY_PATH, "") ?: "").exists()
-        ) {
+        if (readyVersion(context) == version) {
             return CheckResult.ReadyToInstall(version)
         }
 
         Logger.i("UpdateChecker: update available $version (current ${BuildConfig.VERSION_NAME}) -- downloading")
-        val apk = downloadAndVerify(download.url, download.sha256.orEmpty())
+        val apk = downloadAndVerify(download.url, sha256)
         if (apk == null) {
             Logger.w("UpdateChecker: download/verification failed for $version -- will retry on next check")
             return CheckResult.Error("Found version $version but the download failed -- will retry automatically.")
+        }
+        if (!isOwnPackage(context, apk)) {
+            Logger.w("UpdateChecker: the file for $version is not this app's package -- deleted")
+            apk.delete()
+            return CheckResult.Error("The file for version $version is not Caroline Companion.")
         }
         Logger.i("UpdateChecker: update $version downloaded and verified -- ready to install")
         prefs.edit()
@@ -166,7 +177,7 @@ class UpdateChecker(private val context: Context) {
                         }
                     }
                     val actualSha256 = digest.digest().joinToString("") { b -> "%02x".format(b) }
-                    if (expectedSha256.isNotEmpty() && actualSha256 != expectedSha256) {
+                    if (actualSha256 != expectedSha256) {
                         Logger.w("UpdateChecker: SHA-256 mismatch attempt ${attempt + 1}/3: expected $expectedSha256 got $actualSha256")
                         out.delete()
                         return@repeat
@@ -198,8 +209,9 @@ class UpdateChecker(private val context: Context) {
             val version = prefs.getString(PREF_READY_VERSION, null) ?: return null
             val path = prefs.getString(PREF_READY_PATH, null) ?: return null
             if (!File(path).exists()) return null
-            // Already running this version or newer -- clear stale state immediately.
-            if (version <= BuildConfig.VERSION_NAME) {
+            // Already running this version or newer, or another app's package
+            // (downloaded by an earlier build) -- clear it immediately.
+            if (version <= BuildConfig.VERSION_NAME || !isOwnPackage(context, File(path))) {
                 File(path).delete()
                 prefs.edit().remove(PREF_READY_VERSION).remove(PREF_READY_PATH).apply()
                 return null
@@ -207,7 +219,11 @@ class UpdateChecker(private val context: Context) {
             return version
         }
 
+        private fun isOwnPackage(context: Context, apk: File): Boolean =
+            context.packageManager.getPackageArchiveInfo(apk.absolutePath, 0)?.packageName == context.packageName
+
         fun readyApkFile(context: Context): File? {
+            if (readyVersion(context) == null) return null
             val prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
             val path = prefs.getString(PREF_READY_PATH, null) ?: return null
             return File(path).takeIf { it.exists() }

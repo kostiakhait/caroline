@@ -463,6 +463,17 @@ async def review_reply(text: str, task: str, session: str | None = None, timeout
     if _answers_for_the_user(text, revised):
         log_event("plugin:voice", "review_reply_rejected_answers_for_user", original=text[:300], revised=revised[:300])
         return text
+    # A revision that is not a rewrite (2026-11-27, confirmed live): the reviewer answered a 59-character remark with a 298-character comment
+    # ABOUT it ("this text is not about the task ... I recommend replacing it with ...") and it was shown to the user as Caroline's own message.
+    # A rewrite stays about as long as what it rewrites; a much longer text is commentary, and the original goes out.
+    # Quotes and drafts stay (2026-11-30, confirmed live: an answer to the user came back as just the drafted letter
+    # to somebody else, and "this is the text that went out" was cut from the one quoting it).
+    if revised.strip() != "[[NO_UPDATE]]" and loses_quote(text, revised):
+        log_event("plugin:voice", "review_reply_rejected_lost_quote", original=text[:300], revised=revised[:300])
+        return text
+    if is_commentary(text, revised):
+        log_event("plugin:voice", "review_reply_rejected_commentary", original=text[:300], revised=revised[:300])
+        return text
     # The reviewer's own sanitizer (2026-10-24): a revision that says something the
     # original did not is thrown away -- the user sees Caroline's own text instead of
     # words the reviewer made up. Nothing to check when the text is unchanged or the
@@ -481,19 +492,18 @@ async def review_reply(text: str, task: str, session: str | None = None, timeout
 
 async def _review_invented(original: str, revised: str, time_left_s: float) -> bool | None:
     """reply.review.check on the local microagent ladder (not an evolvable role):
-    True when the revision adds something the original does not say. None when the
-    caller's time ran out before the check could answer (see review_reply). Fail-open
-    otherwise -- an error keeps the revision as before (logged)."""
+    True when the revision adds something the original does not say, or cannot be checked (2026-11-27: a check that
+    timed out let a reviewer's comment through; a revision nobody verified is not shown, the original is)."""
     from app.microagent_client import build_local_runtime, new_budget
     from app.microagents import reply_review_check
 
     if time_left_s <= 0:
         log_event("plugin:voice", "review_check_skipped", reason="no_time_left")
-        return None
+        return True
     runtime = build_local_runtime()
     if runtime is None:
         log_event("plugin:voice", "review_check_skipped", reason="no_runtime")
-        return False
+        return True
     for agent in reply_review_check.llm_agents():
         runtime.register(agent)
     started = time.monotonic()
@@ -510,14 +520,91 @@ async def _review_invented(original: str, revised: str, time_left_s: float) -> b
     except Exception as exc:  # noqa: BLE001 -- fail-open
         log_event("plugin:voice", "review_check_failed", error=f"{type(exc).__name__}: {exc}"[:300],
                   ms=int((time.monotonic() - started) * 1000))
-        return False
+        return True
     output = (result or {}).get("output") or {}
     if (result or {}).get("status") != "ok" or reply_review_check.verify_review_check({}, output) is not None:
         log_event("plugin:voice", "review_check_failed", error=(result or {}).get("error"), ms=int((time.monotonic() - started) * 1000))
-        return False
+        return True
     log_event("plugin:voice", "review_check_done", invented=output["invented"], what=str(output.get("what") or "")[:300],
-              ms=int((time.monotonic() - started) * 1000))
-    return bool(output["invented"])
+              other_message=bool(output.get("other_message")), ms=int((time.monotonic() - started) * 1000))
+    return bool(output["invented"] or output.get("other_message"))
+
+
+QUOTE_MIN_KEPT_SHARE = 0.5
+
+
+def loses_quote(original: str, revised: str) -> bool:
+    """True when `original` quotes something (a draft, what was sent) and `revised` does not keep each quoted run as it
+    is together with the line that introduces it, or keeps less than QUOTE_MIN_KEPT_SHARE of the whole."""
+    from app.own_identity_gate import split_quoted
+
+    runs = split_quoted(original)
+    if not any(is_quote for is_quote, _chunk in runs):
+        return False
+    lines = {line.strip() for line in revised.splitlines()}
+    introduction = ""
+    for is_quote, chunk in runs:
+        chunk_lines = [line.strip() for line in chunk.splitlines() if line.strip()]
+        if is_quote:
+            if any(line not in lines for line in chunk_lines) or (introduction and introduction not in lines):
+                return True
+        elif chunk_lines:
+            introduction = chunk_lines[-1]
+    return len(revised.strip()) < QUOTE_MIN_KEPT_SHARE * len(original.strip())
+
+
+def is_commentary(original: str, revised: str) -> bool:
+    """True when `revised` is not a rewrite of `original` but a text about it: more than twice as long plus 60 characters."""
+    return len(revised.strip()) > 2 * len(original.strip()) + 60
+
+
+def only_endings_changed(original: str, fixed: str) -> bool:
+    """A gender fix may change word endings and nothing else: the words and the spaces stay in place, and every changed word
+    keeps its first letters (its stem)."""
+    a, b = original.split(), fixed.split()
+    if len(a) != len(b):
+        return False
+    for x, y in zip(a, b):
+        if x != y and (len(x) < 3 or len(y) < 3 or x[:max(2, min(len(x), len(y)) - 3)] != y[:max(2, min(len(x), len(y)) - 3)]):
+            return False
+    return True
+
+
+async def fix_gender(text: str, gender: str | None, timeout: float = 25.0) -> str:
+    """reply.gender on the local microagent ladder: the words of a final reply that refer to the speaker come back in the
+    persona's grammatical gender (the model that wrote it drifts: a woman wrote "я заменил"). Fail-open: an error, a timeout or an
+    answer that changes more than word endings keeps the text as it was (logged)."""
+    if gender not in ("female", "male") or not text.strip():
+        return text
+    from app.microagent_client import build_local_runtime, new_budget, run_timed
+    from app.microagents import reply_gender
+
+    runtime = build_local_runtime()
+    if runtime is None:
+        log_event("plugin:voice", "gender_fix_skipped", reason="no_runtime")
+        return text
+    for agent in reply_gender.llm_agents():
+        runtime.register(agent)
+    started = time.monotonic()
+    try:
+        result = await asyncio.wait_for(asyncio.to_thread(
+            run_timed, runtime, reply_gender.GENDER, {"text": text, "gender": gender},
+            runtime.new_context(budget=new_budget()), time.monotonic()), timeout)
+    except Exception as exc:  # noqa: BLE001 -- fail-open
+        log_event("plugin:voice", "gender_fix_failed", error=f"{type(exc).__name__}: {exc}"[:300], ms=int((time.monotonic() - started) * 1000))
+        return text
+    output = (result or {}).get("output") or {}
+    fixed = str(output.get("text") or "").strip()
+    if (result or {}).get("status") != "ok" or reply_gender.verify_gender({}, output) is not None:
+        log_event("plugin:voice", "gender_fix_failed", error=(result or {}).get("error"))
+        return text
+    if fixed == text.strip():
+        return text
+    if not only_endings_changed(text.strip(), fixed):
+        log_event("plugin:voice", "gender_fix_rejected", original=text[:300], fixed=fixed[:300])
+        return text
+    log_event("plugin:voice", "gender_fix_applied", original=text[:300], fixed=fixed[:300], ms=int((time.monotonic() - started) * 1000))
+    return text[:len(text) - len(text.lstrip())] + fixed + text[len(text.rstrip()):]
 
 
 async def check_permission_guard(
@@ -980,10 +1067,10 @@ async def _run_local_microagent(agent_name: str, agent_module: str, agent_input:
     from app.microagent_client import build_local_runtime, new_budget
     import importlib
 
-    runtime = build_local_runtime()
+    module = importlib.import_module(agent_module)
+    runtime = build_local_runtime(careful=getattr(module, "CAREFUL", False))
     if runtime is None:
         return None
-    module = importlib.import_module(agent_module)
     for agent in module.llm_agents():
         try:
             runtime.register(agent)
@@ -993,6 +1080,41 @@ async def _run_local_microagent(agent_name: str, agent_module: str, agent_input:
     from app.microagent_client import run_timed
 
     return await asyncio.to_thread(run_timed, runtime, agent_name, agent_input, context, time.monotonic())
+
+
+async def check_shown_approval(shown: str, answers: list[str], call: str) -> bool:
+    """Whether the user's words after a shown draft are a go for this very send (app/microagents/send_approval.py).
+    Fail-closed: anything but a clear yes is False."""
+    from app.microagents.send_approval import SHOWN
+
+    try:
+        result = await _run_local_microagent(SHOWN, "app.microagents.send_approval",
+                                             {"shown": shown, "answers": answers, "call": call})
+    except Exception as exc:  # noqa: BLE001
+        log_event("plugin:voice", "check_shown_approval_failed", error=str(exc)[:200])
+        return False
+    output = (result or {}).get("output")
+    decision = output.get("decision") if (result or {}).get("status") == "ok" and isinstance(output, dict) else None
+    changes = str(output.get("changes") or "").strip() if decision else ""
+    log_event("plugin:voice", "shown_approval_judged", decision=decision, changes=bool(changes))
+    return decision == "yes" and not changes   # a change asked for is never a yes to the old text
+
+
+async def check_asked_about_send(messages: list[str], call: str) -> bool:
+    """Whether the assistant's unanswered messages ask the user about this send. Asked only when such a question
+    stands, so it is fail-closed: no verdict holds the send."""
+    from app.microagents.send_approval import ASKED
+
+    try:
+        result = await _run_local_microagent(ASKED, "app.microagents.send_approval", {"messages": messages, "call": call})
+    except Exception as exc:  # noqa: BLE001
+        log_event("plugin:voice", "check_asked_about_send_failed", error=str(exc)[:200])
+        return True
+    output = (result or {}).get("output")
+    if (result or {}).get("status") != "ok" or not isinstance(output, dict):
+        log_event("plugin:voice", "check_asked_about_send_failed", error=str((result or {}).get("error"))[:200])
+        return True
+    return bool(output.get("asked"))
 
 
 async def check_action_sanction(message: str, open_actions: list[dict[str, str]]) -> list[dict[str, Any]] | None:
@@ -1793,7 +1915,12 @@ def _progress_comment_prompt(
         "tell them to do, check, choose, enter, confirm or wait for anything, never say what they \"need to\" "
         "do -- even if STATUS or a result mentions a login, a code, a confirmation or a question. Report only "
         "what YOU are doing or have found.\n"
-        "Never mention timed-out checks, waiting for a status, or saving notes.\n"
+        "Never mention timed-out checks or saving notes.\n"
+        "When STATUS shows something still running, say exactly WHAT is being waited for and what it is for: the concrete thing "
+        "(its \"awaited\" words, or what that call was given), tied to the step just before it (\"the game is being rebuilt with the "
+        "new start lights so I can check them\"). A bare \"I'm waiting\", \"it is running in the background\" or \"still in "
+        "progress\" names nothing and is never a remark. If it is the same thing as in your previous remark, name it again with how "
+        "long it has been running.\n"
         "Say the task is finished ONLY if STATUS explicitly says so. Completed steps alone mean it is still in "
         "progress -- describe it that way.\n"
         "STATUS may be a raw work log: step names, model names, \"tier\"/\"уровень\", verification, raw "
@@ -2017,8 +2144,13 @@ async def generate_progress_comment(
         "STATUS lists the actions of the task in the order they happened; its LAST lines are what is happening "
         "now. Say concretely what the last one or two actions are (what is being opened, filled, searched, "
         "written), never a vague \"still working\". Do not repeat or contradict what you already told the "
-        "user (the last STATUS line says what that was). Never mention timed-out checks, waiting for a "
-        "status, or saving notes. "
+        "user (the last STATUS line says what that was).\n"
+        "Never mention timed-out checks or saving notes.\n"
+        "When STATUS shows something still running, say exactly WHAT is being waited for and what it is for: the concrete thing "
+        "(its \"awaited\" words, or what that call was given), tied to the step just before it (\"the game is being rebuilt with the "
+        "new start lights so I can check them\"). A bare \"I'm waiting\", \"it is running in the background\" or \"still in "
+        "progress\" names nothing and is never a remark. If it is the same thing as in your previous remark, name it again with how "
+        "long it has been running.\n"
         "Match your tense/mood to what STATUS actually shows: a step STATUS marks done is described as done "
         "(past tense is fine -- \"I sent it\", \"I found it\"); a step STATUS shows is still running is "
         "described as ongoing (\"I'm still working on X\"); a step that hasn't started yet but STATUS shows is "

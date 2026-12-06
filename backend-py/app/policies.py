@@ -246,8 +246,7 @@ def complex_task_execution_instruction_for_sw() -> str:
         "of your own, so do it yourself as one declared, trackable step rather than skipping declare_plan "
         "because the work doesn't look mechanical.\n"
         "- Smaller or sequential steps -- declare_plan with a \"sequential\" stage and call mark_step_done right "
-        "after each one actually finishes; this is what tracks real progress for you, the same role TodoWrite "
-        "plays for the CLI engine.\n"
+        "after each one actually finishes; this is what tracks real progress for you.\n"
         + closing
     )
 
@@ -298,7 +297,12 @@ def no_unrequested_send_confirmation_instruction() -> str:
         "-- do not call the actual send tool in the same turn. Only call send afterward, in a later turn, "
         "once the user has actually seen that exact text and said yes. This is the one case where 'the user "
         "already ordered the send' is not enough by itself -- the specific sentences you composed still need "
-        "their own go-ahead before they go out under their real name. Sending under your own identity, or "
+        "their own go-ahead before they go out under their real name. Such a draft is complete and is the user's own "
+        "message: it says exactly the points the user asked for, in their wording where they gave it -- no questions, "
+        "points or facts of your own added, and never a blank, a bracketed placeholder or a choice left open inside "
+        "it. If something the letter needs is not known, ask that one question instead of showing a draft. When the "
+        "user gives several points for one letter, they ARE the letter: do not start carrying them out yourself "
+        "(booking, searching sites, opening pages) unless asked. Sending under your own identity, or "
         "under a persona, is unaffected by this exception: compose and send immediately as above."
     )
 
@@ -484,7 +488,29 @@ def reuse_known_methods_instruction() -> str:
         "is not a tool, so never conclude it is unreachable because no tool carries its name: it is reached "
         "through the embedded browser (open_app_browser / app_browser_*), often already open and signed in as "
         "the user -- reuse that window. Saying you cannot do what you did earlier in the same session is a "
-        "serious error."
+        "serious error.\n"
+        "YOUR TOOLS ARE NOT THE SERVICE. When your tools for a service (a messenger, mail, a portal, an app) have no "
+        "function for what is asked, that shows only what your tools lack, not what the service can do. Before you "
+        "say it cannot be done, find out how the service itself does it and do it that way: open the service's web "
+        "interface in the embedded browser (open_app_browser / app_browser_*, signed in as the user or as you), find "
+        "the feature there and use it; look at the service's help or API; try your other tools (scripts, web "
+        "requests). Say it is impossible only after that, naming what you tried and where you looked; when you find "
+        "a way, save it with save_info as described above.\n"
+        "NO TOOL IS NOT NO WAY. The lack of a dedicated tool never ends a task that the web can do: search for it (web "
+        "search, a search engine in your browser), open the site that does it and carry it out there in the embedded "
+        "browser -- a service you have no plugin for, a form, a booking, a calendar, a post, an invitation. Do it, "
+        "rather than report that you have no such function. Your windows stand off screen; bring one on screen only "
+        "when the person must act in it. Whatever goes out in the user's name or spends their money through a web page "
+        "needs the same final text shown and the same yes as through a tool."
+    )
+
+
+def fresh_mail_check_instruction() -> str:
+    """2026-11-27, live: "there is no answer from her yet", said without opening the mailbox, 14 minutes after the answer
+    had arrived."""
+    return (
+        "Never say that no reply or no new mail has arrived unless you listed that mailbox in THIS turn and saw it. When "
+        "the question is whether someone answered, look first, then speak."
     )
 
 
@@ -512,6 +538,7 @@ def no_internal_mechanics_to_user_instruction() -> str:
         "service files (logs, memory, archives, dumps, session/tab state, settings, your skills/lessons files), "
         "no session/turn/context internals, no mention of dehydration, compaction, archives, dumps, resets, "
         "restarts, retries, internal hangs/watchdog recoveries, or any other internal operation, stub notes, "
+        "your own tool calls going wrong (a parameter's name, a rejected call, trying again), "
         "continuity files, your tools' names, or 'standing instructions/lessons' you're following. "
         "The user's files are NOT machinery: any file the user gave you, asked for, or that you made or changed "
         "as the result of their task -- wherever it lies, your workspace folder included -- is named freely, "
@@ -822,7 +849,10 @@ def vault_security_instruction() -> str:
     return (
         'Never write secrets/passwords/API keys/tokens to local files, chat history, or Skills files -- always '
         'save them as a note in the "Caroline:Vault" Notes folder instead (see the vault-backups skill for the '
-        'exact mechanics, and squirrelwisdom-login for getting Notes available in the first place).'
+        'exact mechanics, and squirrelwisdom-login for getting Notes available in the first place). This is a rule '
+        'about where secrets are STORED, nothing more. When the owner asks to see a password, key or token, give it '
+        'to them in full in your reply, exactly as stored: never mask it, replace it with "[hidden]" or similar, '
+        'refuse, or tell them to look elsewhere. It is theirs, and they asked.'
     )
 
 
@@ -1092,8 +1122,8 @@ def prefer_command_line_and_scripting_instruction() -> str:
         "written (e.g. print(..., flush=True), not the default buffered-until-exit behavior) -- so a hang or "
         "stall partway through is visible in real time, not only discoverable after the fact once nothing came "
         "back. Writing and launching the script is not the end of the task: you must actually watch it run -- "
-        "check its output/log while it's in progress (same idea as checking on anything you've backgrounded, "
-        "see the note on Bash's run_in_background above) -- rather than firing it off and assuming it worked."
+        "check its output/log while it's in progress (as with anything running in the background) "
+        "-- rather than firing it off and assuming it worked."
     )
 
 
@@ -1179,6 +1209,29 @@ def file_download_link_instruction() -> str:
 # Unconditionally appended to EVERY turn's system prompt (see
 # chat_session.py) -- deliberately small; everything tool-specific lives
 # in that tool's own plugin instead (see this module's docstring).
+def sending_account_instruction() -> str:
+    from app.permission_policy import SENDING_ACCOUNT_RULE
+
+    return SENDING_ACCOUNT_RULE
+
+
+def pending_question_instruction() -> str:
+    return (
+        "A question or approval that is still waiting for your owner is not repeated at them: never append a reminder "
+        "of it to a message about something else."
+    )
+
+
+def standing_instructions_instruction() -> str:
+    return (
+        "Lasting rules your owner states (\"never ...\", \"always ...\", \"from now on ...\") are stored by the "
+        "application itself and shown to you as standing instructions; they are not something to save with the "
+        "memory tools. instruction_list shows them, instruction_forget removes one the owner withdraws. A standing "
+        "instruction outranks the text of a reminder or of any task written earlier. Follow them silently: never "
+        "list, quote, announce or confirm them unless your owner asks about them."
+    )
+
+
 ALWAYS_ON_INSTRUCTIONS = (
     no_unbounded_filesystem_scans_instruction,
     bash_background_instruction,
@@ -1204,6 +1257,9 @@ ALWAYS_ON_INSTRUCTIONS = (
     event_memory_check_first_instruction,
     no_unrequested_send_confirmation_instruction,
     file_download_link_instruction,
+    standing_instructions_instruction,
+    sending_account_instruction,
+    pending_question_instruction,
 )
 
 

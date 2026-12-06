@@ -237,3 +237,50 @@ def test_ready_reaches_the_window_after_the_settle(session):
 
     run(go())
     assert states(session) == ["working", "ready"]
+
+
+def test_a_reminder_is_never_dropped_as_a_repeat_and_is_marked(session, monkeypatch):
+    """2026-11-27: a reminder's result and a scheduled mail report were dropped as repeats of an earlier message."""
+    _stub_the_pipeline(session, monkeypatch)
+    dl.append(session.workspace_dir, "2", dl.ASSISTANT, SHOWN, dl.SHOWN)
+    run(session.deliver_relayed_reply(REPEAT, task="mail report", always=True))
+    run(session.deliver_relayed_reply("", task="x", always=True, reminder="Pick up Michelle at 13:00"))
+    texts = [e["message"]["message"]["content"][0]["text"] for e in session.sent if e.get("type") == "sdk_message"]
+    assert len(texts) == 2 and texts[1].startswith("⏰") and "Michelle" in texts[1]
+
+
+def test_with_continuous_dialogue_on_a_report_or_reminder_is_spoken(session, monkeypatch):
+    """Owner, 2026-12-02: in continuous dialogue Caroline speaks her reminders and reports too, not only her answers to
+    his voice."""
+    from app import continuous_dialogue
+
+    _stub_the_pipeline(session, monkeypatch)
+    run(session.deliver_relayed_reply("The 14:00 mail report", task="mail report", always=True))
+    continuous_dialogue.set_enabled(session.workspace_dir, True)
+    run(session.deliver_relayed_reply("The 16:00 mail report", task="mail report", always=True))
+    voices = [e.get("isVoice") for e in session.sent if e.get("type") == "sdk_message"]
+    assert voices == [False, True]
+
+    turns = []
+    monkeypatch.setattr(session, "submit", lambda text, attachments, real, is_voice, **kw: turns.append(is_voice))
+    async def tell():
+        session.inject_proactive("[Calendar reminder: a call in 15 minutes]")
+    run(tell())
+    assert turns == [True]
+
+
+def test_a_background_session_does_not_speak_its_own_turn(tmp_path, monkeypatch):
+    from app import continuous_dialogue
+
+    async def nothing(*args, **kwargs):
+        return None
+
+    s = ChatSession(tab_id="1-bg-abc", workspace_dir=str(tmp_path), send=nothing, headless=True)
+    continuous_dialogue.set_enabled(str(tmp_path), True)
+    monkeypatch.setattr(s, "_check_permission_guard", nothing)
+    turns = []
+    monkeypatch.setattr(s, "submit", lambda text, attachments, real, is_voice, **kw: turns.append(is_voice))
+    async def tell():
+        s.inject_proactive("[a reminder's own turn]")
+    run(tell())
+    assert turns == [False]

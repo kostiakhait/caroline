@@ -17,6 +17,8 @@ settings pins that model and turns the ladder off."""
 from __future__ import annotations
 
 import json
+import re
+import time
 from dataclasses import dataclass, field
 from typing import Any
 
@@ -31,6 +33,27 @@ NO_UPDATE_SENTINEL = "[[NO_UPDATE]]"
 CACHE_TTL_S = 300
 # Calls made on the raised rungs after which going back down pays for the rewrite (a turn is ~12 calls).
 DESCEND_MIN_CALLS = 6
+# A turn that is going round in circles is handed to the top rung without waiting for its end (2026-11-28: a turn on a
+# simple matter -- grass showing through asphalt -- made 39 calls and 8 restarts of the game in 14.7 minutes on Sonnet,
+# one failed tool call, and no verdict was ever asked because the turn had not ended). Any one of these raises it:
+STALL_FAILURES = 4                 # tool calls that came back as failures
+STALL_REPEATS = 6                  # the same tool called this many times (an attempt-and-check loop) ...
+STALL_REPEAT_AFTER_S = 240         # ... after at least this long
+STALL_LONG_S = 480                 # a turn this long, with at least STALL_LONG_CALLS calls, and a failure or a loop in it
+STALL_LONG_CALLS = 25
+# What a tool result that did not work looks like (its first lines only).
+_FAILED_RESULT = re.compile(
+    r'"ok"\s*:\s*false|\btimed out\b|\bunknown command\b|\bHTTP [45]\d\d\b|^\s*error\b|\bnot found\b|\bis outside the project\b'
+    r'|\bis not running\b|\bwas stopped\b|\bis a binary file\b|\bfailed\b|\bcannot\b',
+    re.IGNORECASE,
+)
+
+
+def result_failed(block: dict[str, Any]) -> bool:
+    """Whether a tool_result block reports a failure: the tool's own flag, or the words a failed call answers with."""
+    if block.get("is_error"):
+        return True
+    return bool(_FAILED_RESULT.search(_result_text(block.get("content"))[:400]))
 
 
 @dataclass
@@ -51,14 +74,24 @@ class LadderTurn:
     escalations: list[str] = field(default_factory=list)
     # Model calls made in this turn (all rungs), for may_descend.
     calls: int = 0
+    # The turn's progress, for stall_reason: when it began, how many tool calls failed, how often each tool was called.
+    began_at: float = field(default_factory=time.monotonic)
+    failures: int = 0
+    tool_counts: dict[str, int] = field(default_factory=dict)
+    # Set once the stall guard has raised this turn to the top rung (it is raised only once).
+    stalled: bool = False
+    # The ladder this turn climbs, cheapest first: Claude's family aliases, or the Codex models app/codex_rungs.py chose.
+    rungs: tuple[str, ...] = RUNGS
+    # Codex only: the stall guard interrupted the turn to go on with the top model; its result starts that (ladder.py).
+    restart_note: str = ""
 
     @property
     def model(self) -> str:
-        return RUNGS[self.rung]
+        return self.rungs[self.rung]
 
     @property
     def is_top(self) -> bool:
-        return self.rung >= len(RUNGS) - 1
+        return self.rung >= len(self.rungs) - 1
 
     def observe(self, wire: dict[str, Any]) -> None:
         """Records the real tool calls and their results of this rung, for the verifier."""
@@ -73,8 +106,11 @@ class LadderTurn:
             if block.get("type") == "tool_use" and wire.get("type") == "assistant":
                 args = json.dumps(block.get("input") or {}, ensure_ascii=False, default=str)
                 self.open_calls[str(block.get("id"))] = (str(block.get("name")), args[:600])
+                self.tool_counts[str(block.get("name"))] = self.tool_counts.get(str(block.get("name")), 0) + 1
             elif block.get("type") == "tool_result" and wire.get("type") == "user":
                 name, args = self.open_calls.pop(str(block.get("tool_use_id")), ("?", "{}"))
+                if result_failed(block):
+                    self.failures += 1
                 self.trace.append(f"- {name}({args}) -> {_result_text(block.get('content'))[:TRACE_RESULT_CHARS]}")
         del self.trace[:-TRACE_LINES_KEPT]
 
@@ -87,6 +123,31 @@ class LadderTurn:
             return False
         return bool(visible_text(wire))
 
+    def stall_reason(self, now: float | None = None) -> str:
+        """Why this turn counts as going round in circles ("" when it does not, or when it cannot be raised any more): too
+        many failed tool calls, the same tool called again and again for a while (the edit-restart-look loop), or a long turn
+        that has failures or such a loop in it."""
+        if self.is_top or self.stalled or not self.active:
+            return ""
+        elapsed = (time.monotonic() if now is None else now) - self.began_at
+        repeats = max(self.tool_counts.values(), default=0)
+        looping = repeats >= STALL_REPEATS
+        if self.failures >= STALL_FAILURES:
+            return f"{self.failures} tool calls failed in {elapsed / 60:.0f} min"
+        if looping and elapsed >= STALL_REPEAT_AFTER_S:
+            tool = max(self.tool_counts, key=lambda k: self.tool_counts[k])
+            return f"{tool} called {repeats} times in {elapsed / 60:.0f} min without the task finishing"
+        if elapsed >= STALL_LONG_S and self.calls >= STALL_LONG_CALLS and (self.failures or looping):
+            return f"{self.calls} calls in {elapsed / 60:.0f} min with {self.failures} failures"
+        return ""
+
+    def raise_to_top(self, reason: str) -> None:
+        """The stall guard's step: straight to the top rung, in the middle of the turn. What the lower rung did stays in the
+        session; what it held back is kept for the end of the turn (the top rung's turn is not judged)."""
+        self.escalations.append(f"{self.model}: stalled ({reason})")
+        self.rung = len(self.rungs) - 1
+        self.stalled = True
+
     def next_rung(self, note: str) -> None:
         self.escalations.append(f"{self.model}: {note}")
         self.rung += 1
@@ -95,8 +156,8 @@ class LadderTurn:
         self.open_calls = {}
 
 
-def rung_index(model: str | None) -> int | None:
-    return RUNGS.index(model) if model in RUNGS else None
+def rung_index(model: str | None, rungs: tuple[str, ...] = RUNGS) -> int | None:
+    return rungs.index(model) if model in rungs else None
 
 
 def may_descend(cache_cold: bool, real_user: bool, raised_calls: int) -> bool:
@@ -143,14 +204,37 @@ def candidate_text(turn: LadderTurn, result_text: str | None) -> str:
     return ""
 
 
+# A question, or the yes/send word named in quotes, after the draft.
+_ASKS_FOR_A_WORD = re.compile(r"[?？]|[«\"“'](?:да|yes|ок|ok|отправляй|отправить|шли|send(?: it)?)[»\"”'.!,]", re.IGNORECASE)
+
+
 def awaits_user(candidate: str) -> bool:
     """A reply that shows a draft (a quoted block) and ends with a question to the user is a finished turn: it waits
     for the owner's word. Judging it as unfinished work threw such drafts away and handed the turn to a stronger model
     that then acted on a yes the owner had given before the draft existed (2026-11-20)."""
     text = (candidate or "").strip()
-    if not text or text[-1] not in "?？":
+    lines = text.splitlines()
+    quoted = [i for i, line in enumerate(lines) if line.lstrip().startswith(">")]
+    if not quoted:
         return False
-    return any(line.lstrip().startswith(">") for line in text.splitlines())
+    if text[-1] in "?？":
+        return True
+    # Or what follows the draft asks for the word itself (2026-11-27, live: 'Отправляю после вашего «да».' was judged
+    # unfinished and the turn was handed to a stronger model for another minute).
+    return bool(_ASKS_FOR_A_WORD.search("\n".join(lines[quoted[-1] + 1:])))
+
+
+def blanks_note(candidate: str) -> str:
+    """What is wrong with a reply that shows a draft with blanks in it ("" when there are none): decided by code, no
+    model is asked (2026-11-27, tab 1)."""
+    from app.own_identity_gate import draft_placeholders
+
+    blanks = draft_placeholders(candidate or "")
+    if not blanks:
+        return ""
+    return (f"the draft shown to the user still has blanks in it ({', '.join(blanks[:5])}). Write the draft in the user's own "
+            "words, with only the points the user asked for; fill each blank from what the user said, or, if it is not "
+            "known, do not show a draft at all and ask that one question")
 
 
 def needs_verdict(turn: LadderTurn, candidate: str, is_error: bool) -> bool:
@@ -173,8 +257,20 @@ def continuation_note(turn: LadderTurn, missing: str) -> str:
 
 
 def ladder_enabled(model_override: str | None, engine_kind: str, setting: Any = True) -> bool:
-    """The ladder runs for the Claude engine when no model is pinned (and has not been switched off)."""
-    return engine_kind == "claude" and not model_override and setting is not False
+    """The ladder runs for the Claude and the Codex (openai) engines when no model is pinned for that provider (and it
+    has not been switched off). Codex's rungs are its own models, chosen by app/codex_rungs.py (2026-11-28)."""
+    return engine_kind in ("claude", "openai") and not model_override and setting is not False
+
+
+def restart_note(reason: str) -> str:
+    """What the top rung is told when the stall guard stopped a Codex turn half-way (Codex cannot change the model
+    inside a running turn, so the turn is interrupted and goes on with the top model in the same thread)."""
+    return (
+        f"[Internal: the previous attempt at the user's request was stopped half-way because it was going round in "
+        f"circles: {reason}. The user has NOT seen that attempt's reply. Everything it did and said is above. Do the "
+        f"remaining work yourself now, with your tools, and answer the user directly -- do not mention this note or the "
+        f"previous attempt.]"
+    )
 
 
 def user_text_of(message: dict[str, Any]) -> str:

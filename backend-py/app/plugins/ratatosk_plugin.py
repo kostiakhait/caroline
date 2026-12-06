@@ -31,7 +31,14 @@ from app.context_cap import cap_batch, cap_count, skipped_note, truncate
 from app.plugins.loader import Plugin, PluginTool
 from app.plugins.messenger_search import find_by_name
 from app.plugins.notes_api import load_credentials
-from app.plugins.ratatosk_api import find_or_create_dm, get_recent_messages, list_conversations, send_message
+from app.plugins.ratatosk_api import (
+    conference_link,
+    create_conference,
+    find_or_create_dm,
+    get_recent_messages,
+    list_conversations,
+    send_message,
+)
 from app.plugins.ratatosk_own_account import (
     ensure_own_ratatosk_account,
     get_own_v2_session,
@@ -150,6 +157,22 @@ async def ratatosk_start_chat_with(args: dict[str, Any], _rp: Any) -> dict[str, 
     return {"text": group_id}
 
 
+async def ratatosk_create_conference(args: dict[str, Any], _rp: Any) -> dict[str, Any]:
+    group_id = str(args.get("groupId") or "").strip()
+    session, sender_email = await resolve_ratatosk_session(args.get("account") or DEFAULT_ACCOUNT)
+    if group_id:
+        conversations = await list_conversations(session, sender_email)
+        if not any(c.get("groupId") == group_id for c in conversations):
+            return {"text": f"{sender_email} is not in a Ratatosk conversation {group_id}; its conference cannot be opened "
+                            "from this account.", "is_error": True}
+        room = f"g:{group_id}"
+        how = "the conference of this conversation: its members join by the link, its admins host"
+    else:
+        room = await create_conference(session)
+        how = f"a new meeting hosted by {sender_email}: anyone with a SquirrelWisdom account joins by the link"
+    return {"text": json.dumps({"room": room, "link": conference_link(room), "what": how}, ensure_ascii=False)}
+
+
 _ACCOUNT_DESC = (
     '"owner" acts as the user\'s own account (their messages, their contacts). "self" (the default) acts as '
     "your own separate Ratatosk account, if you have one (see ensure_ratatosk_own_account)."
@@ -212,5 +235,67 @@ PLUGIN = Plugin(
             + _ACCOUNT_DESC,
             {"account": str | None, "email": str}, ratatosk_start_chat_with,
         ),
+        PluginTool(
+            "ratatosk_create_conference",
+            "Creates a Ratatosk video conference (call/meeting) and returns its link to send to the participants. "
+            "Without groupId: a new meeting hosted by the given identity, joined by anyone with a SquirrelWisdom "
+            "account who has the link. With groupId (from ratatosk_find_conversation): the conference of that "
+            "conversation, joined by its members. Creating it sends nothing to anyone; send the link yourself "
+            "(ratatosk_send_message, email) when that is what was asked. " + _ACCOUNT_DESC,
+            {"account": str | None, "groupId": str | None}, ratatosk_create_conference,
+        ),
     ],
 )
+
+
+# Discovery tools (2026-11-30): search, read -- see app/plugins/messenger_discovery.py. Ratatosk's API has no join,
+# leave or public directory; those tools say so.
+from app.plugins import messenger_discovery as _md
+
+SEARCH_DAYS = 30
+SEARCH_CONVERSATIONS = 40
+
+
+async def _rt_find_my_chats(account: str, query: str, limit: int) -> Any:
+    session, sender_email = await resolve_ratatosk_session(account)
+    return cap_count(await find_by_name(query, await list_conversations(session, sender_email)))[0]
+
+
+async def _rt_search_messages(account: str, query: str, limit: int) -> Any:
+    """The text in the last SEARCH_DAYS days of the most recent conversations (Ratatosk's API has no text search)."""
+    session, sender_email = await resolve_ratatosk_session(account)
+    needle = query.strip().lower()
+    hits: list[dict[str, Any]] = []
+    for conversation in (await list_conversations(session, sender_email))[:SEARCH_CONVERSATIONS]:
+        group_id = conversation.get("groupId") or conversation.get("id")
+        if not group_id:
+            continue
+        for m in await get_recent_messages(session, group_id, SEARCH_DAYS):
+            if needle in str(m.get("text") or "").lower():
+                hits.append({"groupId": group_id, "conversation": conversation.get("name"), "from": m.get("sender") or m.get("from"),
+                             "ts": m.get("ts"), "text": truncate(str(m.get("text")))[0]})
+    return hits[-limit:]
+
+
+async def _rt_read_post(account: str, target: str, with_comments: bool, limit: int) -> Any:
+    session, _email = await resolve_ratatosk_session(account)
+    return (await get_recent_messages(session, target.strip(), SEARCH_DAYS))[-max(1, min(limit, 200)):]
+
+
+_CAPS = _md.Capabilities(
+    label="Ratatosk",
+    accounts=lambda: [a for a in ("self", "owner") if (a == "owner" and load_credentials()) or (a == "self" and has_own_ratatosk_account(WORKSPACE_DIR))],
+    find_my_chats=_rt_find_my_chats,
+    search_messages=_rt_search_messages,
+    read_post=_rt_read_post,
+    errors=(RuntimeError,),
+    refusals={
+        "public": "Ratatosk has no directory of people or groups; a person is reached by their email (ratatosk_start_chat_with)",
+        "join": "Ratatosk offers no way to join a conversation; a member must add the account",
+        "leave": "Ratatosk offers no way to leave a conversation",
+        "comments": "Ratatosk has no posts or comments; the address of a conversation (groupId) gives its latest messages",
+    },
+    valid_account=lambda account: account in ("self", "owner"),
+    default_account=DEFAULT_ACCOUNT,
+)
+PLUGIN.tools.extend(_md.make_tools("ratatosk", _CAPS))

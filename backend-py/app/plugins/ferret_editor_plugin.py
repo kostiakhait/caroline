@@ -14,7 +14,8 @@ own (not relayed: the bytes are here) bring them into the project: uploads_list 
 into the project as a file (project_write_binary on the page's side).
 
 The tool table is the one of the plan: project files (list, read, search, write, edit, delete, move), the Ferret API (docs, check,
-build), the viewer (restart, travel to a level, the engine's commands, its log, a picture), the GPU jobs and her machine (shell, Python, desktop: the person's
+build), the viewer (restart, travel to a level, the engine's commands, its log, a picture), publishing to ferret3d.com (publish, its status, the person's own
+publications, taking one of them down), the GPU jobs and her machine (shell, Python, desktop: the person's
 computer through the companion app with their yes, else the cloud machine). Skills are not here:
 Caroline's own skills plugin gives them (use_skill, read_skill_file) from the release's folder (CAROLINE_SKILL_DIRS).
 """
@@ -31,6 +32,7 @@ from pathlib import Path
 from typing import Any
 
 from app.logging_setup import log_event
+from app.operations import WAITS_FOR
 from app.plugins.loader import Plugin, PluginTool
 from app.session_context import get_send
 
@@ -53,8 +55,15 @@ _TABLE: list[tuple[str, str, dict[str, str]]] = [
      {"path": "string", "old": "string", "new": "string", "all": "boolean?"}),
     ("project_delete", "Delete a file (ferret.json cannot be deleted). {path}", {"path": "string"}),
     ("project_move", "Rename or move a file. {from, to}", {"from": "string", "to": "string"}),
+    ("project_add", "Add a scene, a world's project or a model to the OPEN project without replacing anything: it goes into imports/<name>/ as it came (a project unpacked "
+     "there, a package as one file), and the build and checks pass imports/ by until you take something out of it (move a level into levels/, models into assets/, code "
+     "into src/ -- whatever the person asked). A model (.fmdl) also stands at once in the open level, in front of the viewer's camera, on what lies there: its copy "
+     "in levels/<level>/models/ and an entry in the level manifest's `models` ({file, position, yaw?, onGround}); move or remove it there. {from: 'store' (ferret3d.com: what the person bought or published; key, or title to find it; without either it lists them) "
+     "| 'catspace' (the person's projects in Cat Space; id, or none to list them)}. A publication the person does not own is taken on ferret3d.com first (buying asks a "
+     "captcha); a file from their computer comes with the chat's paperclip (project_import_upload). -> {folder, kind: project|package, files, placed?: {level, path, entry}} or the list",
+     {"from": "string", "key": "string?", "title": "string?", "id": "string?"}),
     ("api_docs", "The release's Ferret API docs and types. {topic?} lists the topics when omitted.", {"topic": "string?"}),
-    ("ferret_check", "Check the project as the compiler does (manifest, levels, code, engine sources refused). -> {ok, issues}", {}),
+    ("ferret_check", "Check the project as the compiler does (manifest, levels, code, engine sources refused) and read the game's logic (logic/*.fgl) without starting the game: errors at file:line:col. Run it before viewer_restart. -> {ok, issues, warnings}", {}),
     ("ferret_build", "Build the .fex of the project (a check that it builds). -> {ok, name, bytes, report, download} or the issues. `download` is the Markdown link [<name>.fex](ferret-build:fex) -- put it in your reply as it is: the person clicks it and the editor builds the game and downloads the .fex to their computer. Give that link whenever they ask for the game, the .fex or a build.", {"standalone": "boolean?"}),
     ("ferret_levels", "Build a level package (.ferret) of some levels without downloading it. {levels: [names]} -> {ok, name, bytes}",
      {"levels": "string[]"}),
@@ -67,10 +76,34 @@ _TABLE: list[tuple[str, str, dict[str, str]]] = [
      {"q": "string", "type": "string?", "rubric": "string?", "tags": "string?", "limit": "number?", "offset": "number?"}),
     ("library_add", "Add or update an asset in the Ferret asset library (REST POST api/item) with the person's own SW session: {path, uid?, description?, rubric?}; path is a project file, a .ferret package or a zip of package.ferret [+ tiers/<tier>.ferret] [+ preview.webp]; description ENGLISH only. -> {uid, version, status}; to update an asset send its uid back.",
      {"path": "string", "uid": "string?", "description": "string?", "rubric": "string?"}),
+    # ferret3d.com (PLAN-FERRET3D M4): public, under the person's own name -- only on their word
+    ("publish_scene", "Publish the open project to ferret3d.com under the person's own SW account. It is public at once, with their name and the price, so ONLY when the "
+     "person asked for it, never on your own. What is published already is UPDATED: a world or a scene whose project id this project has, an item whose package id the "
+     "package has, gets a new version of the same publication (same address, kind and channel; buyers download the newest) -- publications marks it thisProject; say so "
+     "before you call. Anything else becomes a new publication, which needs title, description, tags and price; an update takes only what changes, the rest stays. "
+     "{kind: 'world' (ready to play as it is: a finished game or show; buyers play it in the player, full screen, VR, multiplayer, and take its project) | "
+     "'scene' (material for someone else's world: a landscape, a place, a set; buyers load it into the constructor) | 'item' (one "
+     "thing -- a model, a character ... -- sold as its package; the open project is then its demo scene and package_path is the thing), title?, description? (both ENGLISH), "
+     "tags?: 1 to 20 short English words, price? in PIA (piastres; 0 = free to take; the person's choice: ask when they did not say), channel?: the name of their channel, "
+     "encrypt?: seal the packages, package_path?: an item's .fmdl or .ferret in the project (needed for 'item'), camera?: 'scene' (filmed by the project's own camera) | "
+     "'orbit' (the camera flies round); without it an item is filmed by its demo scene's camera, a scene or a world is flown round}. The project is built, a 30 s preview "
+     "is recorded from the running viewer (viewer_restart first, and leave the viewer alone until the publication is done) and all is uploaded. "
+     "Waits up to ~3 minutes, then answers state 'running' with an id for publish_status. "
+     "-> {id, state: running|done|error, stage, status: published|updated, key, kind, title, version, url, price, error}",
+     {"kind": "string", "title": "string?", "description": "string?", "tags": "string[]?", "price": "number?", "channel": "string?", "encrypt": "boolean?",
+      "package_path": "string?", "camera": "string?"}),
+    ("publish_status", "A publication started by publish_scene: {id?} that one (waits up to ~3 minutes for it to finish), or all of this editor session. "
+     "-> {id, state: running|done|error, stage, status, key, kind, title, version, url, price, error}", {"id": "string?"}),
+    ("publications", "The person's own publications on ferret3d.com, those taken off too: -> {publications: [{key, kind, title, description, tags, price, encrypted, "
+     "state: live|removed, version, published, url, uid, thisProject?: publishing the open project updates this one}]}", {}),
+    ("unpublish", "Take one of the person's OWN publications off ferret3d.com: it leaves the feed, the search and viewing; those who bought it keep their download; "
+     "it cannot be brought back from here (publishing again makes a new publication). ONLY when the person asked to take that publication down; when their words fit more "
+     "than one, ask which. Another author's publication is refused. {key (as publications gives it), why?} -> {key, state: 'removed', title}",
+     {"key": "string", "why": "string?"}),
     ("viewer_restart", "Rebuild the project and restart the game in the viewer; waits until it runs or fails. -> {ok, level, errors}", {}),
     ("viewer_level", "Travel the viewer to a level of the project. {level}", {"level": "string"}),
     ("viewer_command", "Run one of the running game's engine commands. {name, args?}; 'help' lists them all. To TEST the game, play it: input.actions (what is bound), "
-     "input.hold {actions:[{action, down?, x?, y?}], seconds} (press the game's own actions for some game seconds), scene.entities / scene.node (positions and rotations before and after), "
+     "input.hold {actions:[{action, down?, x?, y?}], seconds} (press the game's own actions for some game seconds), scene.entities / scene.node (positions and rotations before and after), scene.node.set {name, enabled?, position?, scaling?, material?:{flat,color,zOffset,alpha,...}, reset?} (change one node of the RUNNING game at once, nothing saved: switch a suspect off, lower it, give it a plain colour -- find the layer that causes a visual defect BEFORE editing the code and restarting; skill ferret-live-edit), "
      "camera.view {name: front|back|left|right|top|iso|fit} (look from other sides, then viewer_screenshot). Where timing or the game's state matters, "
      "play it by a script: test.run {file: \"tests/<what>.ferretic\"} or {source} (Ferretic, the engine's test language: test.help, skill ferret-ferretic) "
      "-> a report with failures, logged values and sample tables.",
@@ -364,6 +397,33 @@ _LOCAL = [
                "project's root; a path ending in / is a folder such as assets/ or levels/<name>/, the file keeps its name there). Replaces a file of that name. Up to 25 MB.",
                input_schema=_schema({"upload": "string", "to": "string?"}), handler=_project_import_upload),
 ]
+
+# What the person waits for while a slow tool runs: the progress narrator says it instead of "I am waiting" (2026-11-27).
+if ENABLED:
+    WAITS_FOR.update({
+        "viewer_restart": "the game being built again and started in the viewer, to run it with the latest changes",
+        "viewer_level": "a level loading in the viewer",
+        "viewer_command": "the running game answering a command (a test of it plays for as long as it takes)",
+        "viewer_screenshot": "a picture of what the player sees",
+        "ferret_check": "the check of the project and of the game's logic",
+        "ferret_build": "the game being built into its file",
+        "ferret_levels": "the level package being built",
+        "gpu_render_page": "a picture being rendered on the GPU",
+        "gpu_video": "a video being rendered on the GPU",
+        "gpu_blender": "a Blender job on the GPU",
+        "gpu_install": "a program being installed on the computer",
+        "machine_shell": "a command running on the computer",
+        "machine_python": "a program running on the computer",
+        "ue_import": "a map being imported from Unreal",
+        "ue_export": "the level being exported to Unreal",
+        "ue_build": "the Unreal project and the Windows game being built",
+        "project_import_url": "a file being downloaded into the project",
+        "library_add": "an item being packed and sent to the library",
+        "publish_scene": "the project being built, its preview video recorded and the publication uploaded to ferret3d.com",
+        "publish_status": "the publication to ferret3d.com being finished",
+        "unpublish": "the publication being taken off ferret3d.com",
+        "project_add": "a scene, a project or a model being added to the open project",
+    })
 
 PLUGIN = Plugin(
     name="ferret-editor",

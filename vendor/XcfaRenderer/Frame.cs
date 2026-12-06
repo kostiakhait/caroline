@@ -64,6 +64,19 @@ public sealed class Frame
         return mask;
     }
 
+    /// <summary>Resamples a raw one-channel mask the way DecodeMaskPng resamples a PNG one.</summary>
+    public static byte[] ResampleMask(byte[] mask, int fromWidth, int fromHeight, int width, int height)
+    {
+        using var bitmap = new SKBitmap(new SKImageInfo(fromWidth, fromHeight, SKColorType.Gray8, SKAlphaType.Opaque));
+        System.Runtime.InteropServices.Marshal.Copy(mask, 0, bitmap.GetPixels(), mask.Length);
+        using var resampled = ResampleTo(bitmap, width, height, SKColorType.Bgra8888);
+        var span = resampled.GetPixelSpan();
+        var result = new byte[width * height];
+        for (var i = 0; i < result.Length; i++)
+            result[i] = span[i * 4 + 2];
+        return result;
+    }
+
     private static Frame FromBitmap(SKBitmap bitmap, int width, int height)
     {
         using var canvasBmp = ResampleTo(bitmap, width, height, SKColorType.Bgra8888);

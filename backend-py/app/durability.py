@@ -94,8 +94,27 @@ def _pending_turn_path(workspace_dir: str, tab_id: str) -> Path:
     return Path(workspace_dir) / f"pending-turn-{_sanitize_tab_id(tab_id)}.json"
 
 
+def _merged_with_unanswered(workspace_dir: str, tab_id: str, text: str, attachments: list) -> tuple[str, list]:
+    """A real message that comes while an earlier real one is still unanswered joins it instead of replacing it
+    (2026-12-01: a task with its screenshot, then "Действуй по задаче с Давидом", then "Делай" -- after the restart only
+    "Делай" was left). The same text saved again (the merge window saves, then submit() saves) replaces itself."""
+    earlier = peek_pending_turn(workspace_dir, tab_id)
+    if earlier is None or not earlier.is_real_user:
+        return text, list(attachments or [])
+    old = unwrap_resume_note(earlier.text)
+    if not old or text == old or text.startswith(old) or old.endswith(text):
+        merged_text = text if len(text) >= len(old) else old
+    else:
+        merged_text = f"{old}\n\n{text}"
+    seen = {json.dumps(a, sort_keys=True, default=str) for a in earlier.attachments}
+    merged = list(earlier.attachments) + [a for a in attachments or [] if json.dumps(a, sort_keys=True, default=str) not in seen]
+    return merged_text, merged
+
+
 def save_pending_turn(workspace_dir: str, tab_id: str, text: str, attachments: list, is_real_user: bool = True) -> None:
     from datetime import datetime, timezone
+    if is_real_user:
+        text, attachments = _merged_with_unanswered(workspace_dir, tab_id, text, attachments)
     turn = {"text": text, "attachments": attachments, "submittedAtIso": datetime.now(timezone.utc).isoformat().replace("+00:00", "Z"),
             "isRealUser": is_real_user}
     try:
@@ -136,6 +155,15 @@ def clear_pending_turn(workspace_dir: str, tab_id: str) -> None:
         _pending_turn_path(workspace_dir, tab_id).unlink(missing_ok=True)
     except Exception as exc:
         log_event("engine", "clear_pending_turn_failed", tab_id=tab_id, error=str(exc))
+
+
+def forget_unfinished_work(workspace_dir: str, tab_id: str) -> None:
+    """Drops everything a restart or reconnect would take up again: the unfinished turn, the lost operations, the waiting retries."""
+    clear_pending_turn(workspace_dir, tab_id)
+    for op in peek_pending_operations(workspace_dir, tab_id):
+        clear_pending_operation(workspace_dir, tab_id, op["operation_id"])
+    clear_pending_api_retry(workspace_dir, tab_id)
+    clear_pending_one_shot_followup(workspace_dir, tab_id)
 
 
 def peek_pending_turn(workspace_dir: str, tab_id: str) -> PendingTurn | None:
@@ -217,6 +245,14 @@ def save_pending_operation(workspace_dir: str, tab_id: str, operation_id: str, t
         # by restart recovery, but that must be visible in the log, not
         # silently swallowed.
         log_event("engine", "save_pending_operation_failed", tab_id=tab_id, operation_id=operation_id, error=str(exc))
+
+
+def clear_all_pending_operations(workspace_dir: str, tab_id: str) -> None:
+    """The owner's Stop: no background operation of the tab is recovered after a restart."""
+    try:
+        _pending_operations_path(workspace_dir, tab_id).unlink(missing_ok=True)
+    except Exception as exc:
+        log_event("engine", "clear_all_pending_operations_failed", tab_id=tab_id, error=str(exc))
 
 
 def clear_pending_operation(workspace_dir: str, tab_id: str, operation_id: str) -> None:

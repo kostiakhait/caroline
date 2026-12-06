@@ -212,6 +212,11 @@ async def _advise(note: str, schedule: str, pending: list[dict[str, Any]]) -> di
 
 
 async def schedule_reminder(args: dict[str, Any], _rp: Any) -> dict[str, Any]:
+    from app import pseudo_tab, standing_agents
+    tab = get_tab_id() or ""
+    if pseudo_tab.is_pseudo_tab_id(tab) and standing_agents.is_agent_activity(pseudo_tab.activity_id_from_pseudo(tab)):
+        # One way to wake a standing agent, its own record (agent_set_run), so that Delete and Stop everything reach it.
+        return {"text": "A standing agent does not schedule reminders: set how you are woken with agent_set_run.", "is_error": True}
     reminders = _load_reminders()
     cron_text = args.get("cron")
     try:
@@ -326,6 +331,12 @@ async def cancel_reminder(args: dict[str, Any], _rp: Any) -> dict[str, Any]:
     # Recorded even when the id is not in the file: the cloud copy may still hold it (see reminder_tombstones.py).
     mark_cancelled(WORKSPACE_DIR, args["id"])
     _save_reminders(after)
+    # The reliable stop (2026-11-29): a firing already running, or waiting out a usage cap with its 90 s retry, is cut
+    # off now -- it used to finish, or retry, after the cancel. The tombstone above is what pseudo_tab's gate reads.
+    from app import pseudo_tab
+    killed = pseudo_tab.kill_activity(args["id"])
+    if killed:
+        log_event("engine", "reminder_cancel_cut_running", reminder_id=args["id"], sessions=killed)
     removed = len(after) < len(before)
     if removed:
         forget_event_by_reminder_id(WORKSPACE_DIR, args["id"])  # it never happened -- don't keep a record of it
@@ -334,6 +345,14 @@ async def cancel_reminder(args: dict[str, Any], _rp: Any) -> dict[str, Any]:
 
 # Reminders already resumed in this process (see set_reminder_awaiting_retry).
 _resumed_this_process: set[str] = set()
+
+
+def mark_reminder_running(reminder_id: str) -> None:
+    """A reminder's turn has just started: it is marked like one waiting for a retry, so that a restart before its
+    reply gets through runs it once more in the next process (pseudo_tab clears the mark when the reply is through).
+    This process itself never resumes it -- the turn is running here."""
+    _resumed_this_process.add(reminder_id)
+    set_reminder_awaiting_retry(reminder_id, True)
 
 
 def set_reminder_awaiting_retry(reminder_id: str, waiting: bool) -> None:
@@ -511,7 +530,7 @@ PLUGIN = Plugin(
         ),
         PluginTool(
             "list_reminders",
-            "List reminders that have been scheduled but haven't fired yet.",
+            "List reminders that have been scheduled but haven't fired yet (agent_list shows them with the standing agents and what each has spent).",
             {}, list_reminders,
         ),
         PluginTool(

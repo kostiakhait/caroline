@@ -27,9 +27,11 @@ from app import pseudo_tab
 from app.session_context import register_sessions_getter
 from app.chat_session import ChatSession, STARTUP_GREETING_NUDGE_TEMPLATE, clear_tab_disk_state, current_language_name, refresh_language_in_background
 # edition:cut claude cli
-from app.cli_control import auth_logout as cli_auth_logout, mcp_add as cli_mcp_add, mcp_list as cli_mcp_list, mcp_remove as cli_mcp_remove, spawn_auth_login as cli_spawn_auth_login
+from app.cli_control import auth_logout as cli_auth_logout, mcp_add as cli_mcp_add, mcp_list as cli_mcp_list, mcp_remove as cli_mcp_remove, open_web_url as cli_open_web_url, spawn_auth_login as cli_spawn_auth_login
 # edition:end
-from app.durability import clear_pending_api_retry, clear_pending_one_shot_followup, clear_pending_operation, dehydrated_dir, has_chat_mode, load_chat_mode,load_tab_session_id, peek_pending_api_retry, peek_pending_one_shot_followup, peek_pending_operations, peek_pending_turn, save_chat_mode, unwrap_resume_note
+from app import product_role
+from app.filler_packs import ensure_filler_packs
+from app.durability import forget_unfinished_work, clear_pending_api_retry, clear_pending_one_shot_followup, clear_pending_operation, dehydrated_dir, has_chat_mode, load_chat_mode,load_tab_session_id, peek_pending_api_retry, peek_pending_one_shot_followup, peek_pending_operations, peek_pending_turn, save_chat_mode, unwrap_resume_note
 from app.archive_prune import prune_workspace_archives
 from app.stt_adaptation import apply_adaptation, observe_user_message
 from app.stt_sanity import STT_SANITY_MODEL, STT_SANITY_REASONING, check_transcript
@@ -78,6 +80,7 @@ from app.plugins.voice_api import clean_text_for_speech, speech_needs_cleanup, s
 from app import akinakes_channel, akinakes_org_settings
 from app.update_service import UpdateService
 from app.ratatosk_channel import get_ratatosk_channel_status, start_ratatosk_owner_channel, start_ratatosk_presence_heartbeat
+from app import notification_policy
 from app.slack_channel import get_slack_channel_status, start_slack_channel
 from app.telegram_channel import get_telegram_channel_status, start_telegram_channel
 from app.discord_channel import get_discord_channel_status, start_discord_channel
@@ -103,7 +106,9 @@ from app.visual_mode import (
     BUILTIN_MODELS_BASE_URL,
     add_pending_builtin_download,
     background_downloads,
+    MODEL_EXT,
     builtin_download_message,
+    drop_legacy_model,
     is_enable_when_ready,
     is_visual_mode_enabled,
     load_pending_builtin_downloads,
@@ -112,6 +117,9 @@ from app.visual_mode import (
     profile_supports_visual_mode,
     remove_pending_builtin_download,
     resolve_visual_model,
+    builtin_space_problem,
+    download_refused_message,
+    space_problem,
     set_enable_when_ready,
     set_visual_mode_enabled,
     trigger_builtin_download_now,
@@ -290,7 +298,6 @@ _has_greeted = False
 # It is said only after the owner has been away this long, and never when anything is waiting to be resumed after the
 # restart -- those notes (the interrupted turn, background operations, an API retry) are the model's way back into
 # the work and a greeting next to them is a second, competing thing to answer.
-STARTUP_GREETING_MIN_ABSENCE_S = 3600
 
 
 def _startup_greeting_wanted(tab_id: str) -> bool:
@@ -301,7 +308,9 @@ def _startup_greeting_wanted(tab_id: str) -> bool:
         from app import dialogue_log
 
         entries = dialogue_log.read_entries(WORKSPACE_DIR, tab_id)
-        if entries and time.time() - entries[-1].get("ms", 0) / 1000 < STARTUP_GREETING_MIN_ABSENCE_S:
+        from app import owner_settings
+        absence_s = float(owner_settings.get(WORKSPACE_DIR, "greeting.after_absence_minutes")) * 60
+        if entries and time.time() - entries[-1].get("ms", 0) / 1000 < absence_s:
             log_event("engine", "startup_greeting_skipped", tab_id=tab_id, why="recent conversation")
             return False
     except Exception as exc:  # noqa: BLE001 -- on any doubt, greet as before
@@ -310,6 +319,75 @@ def _startup_greeting_wanted(tab_id: str) -> bool:
 
 
 _has_sent_visual_mode_config = False
+_model_download_tasks: set[asyncio.Task] = set()
+
+
+def _spawn_model_downloads(work) -> None:
+    task = asyncio.create_task(work)
+    _model_download_tasks.add(task)
+    task.add_done_callback(_model_download_tasks.discard)
+
+
+async def _start_background_model(send, name: str | None) -> None:
+    """Sends one built-in model's download if the disk has room for what the character still lacks."""
+    if not name or send is None:
+        return
+    problem = await builtin_space_problem(missing_builtin_models(WORKSPACE_DIR) or [name])
+    if problem:
+        background_downloads.stop()
+        await send(download_refused_message(problem))
+        return
+    log_event("engine", "visual_model_background_download_start", model_name=name, queued=list(background_downloads.queue))
+    await send(builtin_download_message(name))
+
+
+def drop_legacy_model_safely(name: str) -> bool:
+    """The old .xcfa goes once the verified .fxa is there. A file the renderer still holds open (Windows) stays and is
+    removed at the next start (_start_model_downloads)."""
+    try:
+        return drop_legacy_model(name)
+    except OSError as exc:
+        log_event("engine", "visual_model_legacy_remove_failed", model_name=name, error=str(exc))
+        return False
+
+
+async def _start_model_downloads(send) -> None:
+    """Once per backend process, for the first window: downloads that were waiting, then the selected character's models."""
+    for name in BUILTIN_MODEL_NAMES:
+        drop_legacy_model_safely(name)
+    _spawn_model_downloads(ensure_filler_packs())
+    # A purchased model bought with no window open (or still unfinished when the app closed).
+    for name in list(load_pending_visual_model_downloads()):
+        if (Path(models_dir()) / f"{name}{MODEL_EXT}").exists():
+            remove_pending_visual_model_download(name)
+            continue
+        url = f"{FACE_ANIMATION_BASE_URL}{name}{MODEL_EXT}"
+        problem = await space_problem([(name, url)])
+        if problem:
+            await send(download_refused_message(problem))
+            continue
+        log_event("engine", "visual_model_download_flush", model_name=name)
+        await send({"type": "visual_model_download_start", "modelName": name, "url": url, "shaUrl": f"{url}.sha256"})
+
+    # What the Settings toggle asked for and has not arrived. Files of a character no longer selected are not fetched.
+    wanted = missing_builtin_models(WORKSPACE_DIR)
+    waiting: list[str] = []
+    for name in list(load_pending_builtin_downloads(WORKSPACE_DIR)):
+        if name in wanted:
+            waiting.append(name)
+        else:
+            remove_pending_builtin_download(WORKSPACE_DIR, name)
+    if waiting:
+        problem = await builtin_space_problem(wanted)
+        if problem:
+            await send(download_refused_message(problem))
+            return
+        # A pending file can only come from the toggle: the feature is switched on when the files have arrived.
+        set_enable_when_ready(WORKSPACE_DIR, True)
+        for name in waiting:
+            log_event("engine", "visual_model_builtin_download_flush", model_name=name)
+            await send(builtin_download_message(name))
+    await _start_background_model(send, background_downloads.begin(WORKSPACE_DIR, set(waiting)))
 _resumed_unfinished_turn_for_tab: set[str] = set()
 # Same "once per process, not per reconnect" shape -- see
 # peek_pending_operations' own recovery block below.
@@ -339,6 +417,25 @@ _language_refreshed_for_tab: set[str] = set()
 
 REMINDER_DIALOGUE_WINDOW_MINUTES = 24 * 60
 
+# 2026-11-27, live: the turn of a reminder about a shop discount read the dialogue, took up the owner's unfinished letter
+# and tried to send it.
+REMINDER_SCOPE_RULE = (
+    "This turn is about THIS reminder and nothing else. Anything else you see (the owner's dialogue, open requests, "
+    "drafts, unanswered questions, errors) is context only and belongs to their own chat: do not continue it, retry it, "
+    "answer it, report on it or send anything for it. Send nothing to anyone unless this reminder itself asks for it."
+)
+
+
+# 2026-12-02: a reminder's own text is written once and kept for months (a report set up in October still said to
+# report every unimportant letter in a line, to mark reported mail read, and not to raise discussed matters again),
+# while the owner's rules and the mail and message rules move on. What is newer wins.
+REMINDER_PRECEDENCE_RULE = (
+    "\n\nThis reminder's text was written when it was set up. Where it differs from the owner's standing instructions "
+    "or from the rules the tools give now -- what each letter's `report` field says to report or skip, which letters "
+    "may be marked read, important letters and messages that come back in every report until the owner reacts -- "
+    "those win over the reminder's text."
+)
+
 
 def _owner_dialogue_for_reminder(real_tab_id: str) -> str:
     """The owner's dialogue in the tab that scheduled the reminder, last 24 hours, as the window showed it.
@@ -367,6 +464,16 @@ def _owner_dialogue_for_reminder(real_tab_id: str) -> str:
         "then say what is new. Matters you already reported in this dialogue are not new either, unless they "
         f"changed:\n---\n{dialogue_log.render(picked)}\n---"
     )
+
+
+def _rules_first() -> str:
+    """The reminder's text is as old as the reminder; the rules the user gave since are not."""
+    from app.instruction_memory import load_instructions
+
+    if not load_instructions(WORKSPACE_DIR):
+        return ""
+    return ("The user's standing instructions outrank the text of this reminder and what you reported for it before: "
+            "where they differ, follow the instructions.\n\n")
 
 
 def _on_reminder_due(reminder: dict[str, Any]) -> bool:
@@ -443,7 +550,7 @@ def _on_reminder_due(reminder: dict[str, Any]) -> bool:
             "Nobody prompted you for this -- it's a self-scheduled follow-up, acting on your own initiative. Act "
             "on it now. Don't narrate what you're doing while you work (no step-by-step \"now checking X\" "
             "commentary) -- when you're actually done, tell the user the outcome/result directly, in one clear "
-            "message."
+            "message that begins by saying what you are reminding them of. " + REMINDER_SCOPE_RULE
         )
     # Nobody's message is behind this turn: for the memory service's money
     # rules it is a turn of its own (memory_turns.py).
@@ -453,26 +560,44 @@ def _on_reminder_due(reminder: dict[str, Any]) -> bool:
     pseudo_tab.set_pseudo_turn_task(pseudo.tab_id, reminder.get("note"))
     if event_type == "user":
         pseudo_tab.set_pseudo_turn_always_relay(pseudo.tab_id)
+        if not reminder.get("cron"):  # a recurring chore (the mail report) may rightly have nothing to say
+            pseudo_tab.set_pseudo_turn_reminder(pseudo.tab_id, str(reminder.get("note") or ""))
     # A firing resumed after a restart (scheduler_plugin.set_reminder_awaiting_retry):
     # its dueAtIso has already moved on to the next time, so it is named by
     # when the usage cap interrupted it instead.
     when = (
-        f"a firing interrupted by the usage cap at {reminder['awaitingRetry']}, resumed now"
+        f"a firing interrupted at {reminder['awaitingRetry']} (a usage cap, or Caroline restarting in the middle of it), resumed now"
         if reminder.get("awaitingRetry") else f"you scheduled this for {reminder.get('dueAtIso')}"
     )
     last_report = reminder.get("lastReport") or {}
     previous = (
         f"\n\nWhat you reported for this reminder last time ({last_report.get('atIso')}) -- for telling what is new "
-        f"since then; check everything fresh, as of now:\n{last_report['text']}"
+        f"since then; check everything fresh, as of now. Not new is no reason to leave out what is still waiting for the "
+        f"owner's reaction (an important letter or message he has not answered): it goes in again, every time, until he "
+        f"reacts (owner's order 2026-12-02):\n{last_report['text']}"
         if last_report.get("text") else ""
     )
     owner_dialogue = _owner_dialogue_for_reminder(real_tab_id) if event_type == "user" else ""
+    # Important messages the owner has not reacted to go into every report (owner's order 2026-12-02).
+    waiting_messages = REMINDER_PRECEDENCE_RULE if event_type == "user" else ""
+    if event_type == "user" and reminder.get("cron"):
+        from app import message_reports
+        try:
+            waiting_messages += message_reports.report_block(WORKSPACE_DIR)
+        except Exception as exc:  # noqa: BLE001 -- the report still runs
+            log_event("engine", "reminder_waiting_messages_failed", error=str(exc)[:200])
     delivered = pseudo.inject_proactive(
-        f"⏰ Reminder due ({when}): {reminder.get('note')}{previous}{owner_dialogue}\n\n{instruction}",
+        f"{_rules_first()}⏰ Reminder due ({when}): {reminder.get('note')}{previous}{owner_dialogue}{waiting_messages}\n\n{instruction}",
         suppress_narration=True,
     )
     if delivered:
         log_event("engine", "reminder_delivered", reminder_id=reminder.get("id"))
+        # Marked as running until its reply gets through (pseudo_tab clears the mark then): a restart, an update or a
+        # crash in the middle of the turn no longer loses the firing -- the next start runs it once more (2026-12-02,
+        # the 16:00 mail report was cut off by an install and never came; only a usage-cap wait was resumed before).
+        if event_type == "user" and reminder.get("id"):
+            from app.plugins.scheduler_plugin import mark_reminder_running
+            mark_reminder_running(str(reminder["id"]))
     return delivered
 
 
@@ -495,6 +620,16 @@ def _inject_companion_message(tab_id: str, text: str, attachments: list[dict[str
     asyncio.create_task(session.send({"type": "user_message_echo", "text": text, "attachments": atts}))
     session.submit_or_try_small_model(text, atts, False)
     return True
+
+
+def _stop_from_companion(tab_id: str) -> None:
+    """The phone's Stop button: the same stop as the desktop's own. The window is told too, so it drops its queued
+    voice and speech exactly as after its own Stop (chat.js "companion_stop")."""
+    session = sessions.get(tab_id)
+    if session is None:
+        return  # nothing running in that tab
+    asyncio.create_task(session.send({"type": "companion_stop"}))
+    session.stop()
 
 
 def _inject_companion_restart_notice(tab_id: str, text: str, attachments: list[dict[str, Any]] | None = None) -> bool:
@@ -626,6 +761,10 @@ async def _start_ratatosk_background_loops() -> None:
     asyncio.create_task(settings_mirror.run_forever(WORKSPACE_DIR))
     # The memory backup to Notes, by code, no model (app/vault_backup.py): restore after a login, then hourly.
     asyncio.create_task(vault_backup.run_forever(WORKSPACE_DIR))
+    # The Ferret engine's skills, refreshed from the site at start and every hour (app/ferret_skills.py).
+    from app import desktop_host, ferret_skills
+    if desktop_host.is_desktop():
+        asyncio.create_task(ferret_skills.run_forever(WORKSPACE_DIR))
     # The update client (app/update_service.py): looks for a signed release, downloads and verifies it; the platform installs it. CAROLINE_UPDATE_DISABLE=1: off.
     if os.environ.get("CAROLINE_UPDATE_DISABLE") != "1":
         asyncio.create_task(update_service.run_forever())
@@ -654,6 +793,11 @@ async def _start_ratatosk_background_loops() -> None:
     # due while the app was closed); a reminder is only marked fired once
     # it's actually been injected into a live session (see _on_reminder_due).
     start_due_check_loop(_on_reminder_due)
+    asyncio.create_task(_migrate_past_instructions())
+    # Standing agents (app/standing_agents.py): installs the one gate every background activity passes (the reliable
+    # stop) and resumes every agent from where it was.
+    from app import standing_agents
+    standing_agents.start(sessions.get)
     # Per explicit instruction (2026-10-13): the durable save-queue drain and
     # the background topic-prefetch loop -- see memory_plugin.py's own
     # start_save_drain_loop/start_topic_prefetch_loop docstrings. Plain
@@ -670,7 +814,7 @@ async def _start_ratatosk_background_loops() -> None:
     # out to tabs/<tabId>/history. No-op while not logged into SW.
     start_companion_inbox_loop(
         WORKSPACE_DIR, _active_tab_ids, _inject_companion_message, _companion_history_snapshot,
-        _companion_tab_status,
+        _companion_tab_status, _stop_from_companion,
     )
     # Independent background loop keeping Caroline's own local copy of the
     # phone's SMS fresh (companion_sms_store.py) -- per explicit
@@ -680,7 +824,19 @@ async def _start_ratatosk_background_loops() -> None:
     # their data current. Separate loop, separate cadence (3 minutes, not
     # 3 seconds) -- see companion_api.py's own SMS-sync header comment for
     # why it must not share the inbox loop's tick.
-    start_sms_sync_loop(WORKSPACE_DIR)
+    start_sms_sync_loop(WORKSPACE_DIR, on_new_sms=_inject_messenger_proactive)   # texts to the owner's phone
+    # The connected calendars: reminders, the morning digest, added/moved/cancelled events (2026-12-02).
+    from app import calendar_watch
+
+    def _tell_owner(note: str) -> None:
+        primary = primary_session()
+        if primary is not None:
+            primary.inject_proactive(note)
+
+    calendar_watch.start_calendar_watch(WORKSPACE_DIR, _tell_owner, ready=lambda: primary_session() is not None)
+    # Every mailbox with a role: important letters told as they arrive (2026-12-02).
+    from app import mail_watch
+    mail_watch.start_mail_watch(WORKSPACE_DIR, _tell_owner, ready=lambda: primary_session() is not None)
     # Same reasoning, same cadence, for the phone's contacts -- per explicit
     # instruction (2026-10-07): a per-tool-call save into working_memory
     # only fires if/when the model happens to call that tool, which,
@@ -693,6 +849,38 @@ async def _start_ratatosk_background_loops() -> None:
     # companion_api.py's own module docstring for the never-gives-up
     # protocol this is completing the restart-survival half of.
     await resume_companion_operations(WORKSPACE_DIR, _inject_companion_restart_notice)
+
+
+async def _migrate_past_instructions() -> None:
+    """Once per installation: the rules the user gave before they were being kept (app/instruction_capture.py).
+    Waits for a signed-in user with a chat window, and tries again until it has succeeded."""
+    from app import instruction_capture
+    from app.login_api import is_logged_in
+
+    while True:
+        await asyncio.sleep(30)
+        if is_logged_in():
+            try:
+                decided = await instruction_capture.reconcile_notify(WORKSPACE_DIR)
+                log_event("engine", "instruction_notify_reconciled", decided=decided)
+                break
+            except Exception as exc:  # noqa: BLE001
+                log_event("engine", "instruction_notify_reconcile_failed", error=f"{type(exc).__name__}: {exc}"[:300])
+                await asyncio.sleep(600)
+    while instruction_capture.migration_pending(WORKSPACE_DIR):
+        await asyncio.sleep(60)
+        session = primary_session()
+        if session is None or not is_logged_in():
+            continue
+        try:
+            found = await instruction_capture.migrate(WORKSPACE_DIR)
+        except Exception as exc:  # noqa: BLE001
+            log_event("engine", "instruction_migration_failed", error=f"{type(exc).__name__}: {exc}"[:300])
+            found = None
+        if found is None:
+            await asyncio.sleep(600)
+        elif found:
+            await session.check_reminders_against(found)
 
 
 def primary_session() -> ChatSession | None:
@@ -1327,11 +1515,14 @@ def _inject_from_ratatosk_owner_account(text: str) -> None:
     turns -- if this reused the same callback (even with an empty group-id
     list), it could clear the self account's still-pending tracking for the
     SAME poll cycle before that turn even started."""
-    async def _do() -> None:
-        session = await get_or_create_ratatosk_session()
-        session.inject_proactive(text)
+    def deliver(note: str) -> None:
+        async def _do() -> None:
+            session = await get_or_create_ratatosk_session()
+            session.inject_proactive(note)
 
-    asyncio.create_task(_do())
+        asyncio.create_task(_do())
+
+    notification_policy.route(WORKSPACE_DIR, text, deliver, deliver, service="ratatosk")
 
 
 def _inject_from_slack(text: str) -> None:
@@ -1375,7 +1566,9 @@ def _inject_from_signal(text: str) -> None:
 _OWN_ACCOUNT_MARKERS = ("Caroline's own separate", "separate Discord bot account, not the user's")
 OWN_CHAT_INSTRUCTION = (
     "\n\nThis is Caroline's own chat: answer the correspondent yourself, right now, with the send tool of this account, "
-    "as Caroline. Do not wait for the owner and do not ask him unless the matter truly needs his decision. Then report "
+    "as Caroline. This session starts with nothing of the conversation but this one message: before you answer, read "
+    "the recent messages of this chat with this account's own tools, and what the owner told you about this person or "
+    "matter (memory, your dialogue with him), so the answer carries the conversation on (2026-12-02). Do not wait for the owner and do not ask him unless the matter truly needs his decision. Then report "
     "to the owner in ONE short line: who wrote, what about, and what you answered (or what you need from him)."
 )
 
@@ -1404,13 +1597,14 @@ async def _answer_own_chat_in_background(primary: "ChatSession", text: str) -> N
 
 
 def _inject_messenger_proactive(text: str) -> None:
+    """Every messenger's notes pass the user's notification policy here (app/notification_policy.py)."""
     primary = primary_session()
     if primary is None:
         return
-    if is_own_account_note(text):
-        asyncio.create_task(_answer_own_chat_in_background(primary, text))
-        return
-    primary.inject_proactive(text)
+    notification_policy.route(
+        WORKSPACE_DIR, text, primary.inject_proactive,
+        lambda note: asyncio.create_task(_answer_own_chat_in_background(primary, note)),
+    )
 
 
 def _ratatosk_stop_session() -> bool:
@@ -1575,6 +1769,26 @@ async def _handle_control_request_inner(
         text = checked.text
         log_event("engine", "stt_done", request_id=request_id, text_len=len(text), sanity=checked.verdict, sanity_by=checked.by)
         return {"type": "control_response", "op": op, "ok": True, "stdout": text, "requestId": request_id}
+    if op in ("agents_get", "agent_delete", "agent_correct", "stop_everything", "resume_everything"):
+        # Standing agents and reminders, from the agents panel (app/standing_agents.py): the owner's own controls.
+        from app import standing_agents
+        try:
+            if op == "agent_delete":
+                target = str(parsed.get("id") or "")
+                if standing_agents.is_agent_activity(target):
+                    standing_agents.delete(target)
+                else:
+                    standing_agents.cancel_reminder_now(target)
+            elif op == "agent_correct":
+                standing_agents.correct(str(parsed.get("id") or ""), str(parsed.get("instruction") or ""))
+            elif op == "stop_everything":
+                standing_agents.stop_everything()
+            elif op == "resume_everything":
+                standing_agents.resume_everything()
+        except ValueError as exc:
+            return {"type": "control_response", "op": op, "ok": False, "stderr": str(exc), "requestId": request_id}
+        log_event("engine", "agents_control", op=op, id=parsed.get("id"))
+        return {"type": "control_response", "op": op, "ok": True, "stdout": json.dumps(standing_agents.overview_rows(), ensure_ascii=False), "requestId": request_id}
     if op == "local_stt_get":
         stdout = json.dumps({"enabled": is_local_stt_enabled(WORKSPACE_DIR), "available": is_local_stt_available()})
         return {"type": "control_response", "op": op, "ok": True, "stdout": stdout, "requestId": request_id}
@@ -1744,6 +1958,9 @@ async def _handle_control_request_inner(
         ok = bool(parsed.get("ok"))
         error = parsed.get("error")
         log_event("engine", "visual_model_download_done", model_name=model_name, ok=ok, error=error)
+        if ok and model_name and drop_legacy_model_safely(model_name) and send is not None and is_visual_mode_enabled(WORKSPACE_DIR):
+            # The old .xcfa was the file in use: point the host at the .fxa that replaced it.
+            await send({"type": "visual_mode_config", "enabled": True, "modelPath": (resolve_visual_model(WORKSPACE_DIR) or {}).get("modelPath")})
         if model_name in BUILTIN_MODEL_NAMES:
             # The Settings-toggle-triggered download (visual_mode_set above),
             # not a purchased model -- tracked in its own pending list, and
@@ -1751,6 +1968,8 @@ async def _handle_control_request_inner(
             # persona needs (both its A and B day-parity files) is actually
             # on disk, not just this one.
             remove_pending_builtin_download(WORKSPACE_DIR, model_name)
+            if ok:
+                _spawn_model_downloads(ensure_filler_packs())
             # The models are also fetched in the background at every start, whether or not Visual Mode is on (see
             # visual_mode.BackgroundDownloads): the feature is switched on here ONLY when the Settings toggle asked for it
             # (enableWhenReady), never because a file happened to arrive.
@@ -1767,8 +1986,7 @@ async def _handle_control_request_inner(
                     # checkbox reverts instead of lying about the real state.
                     await send({"type": "visual_mode_config", "enabled": False, "modelPath": None})
             if next_background and send is not None:
-                log_event("engine", "visual_model_background_download_next", model_name=next_background)
-                await send(builtin_download_message(next_background))
+                _spawn_model_downloads(_start_background_model(send, next_background))
             return {"type": "control_response", "op": op, "ok": True, "requestId": request_id}
         if model_name:
             primary = primary_session()
@@ -1840,6 +2058,9 @@ async def _handle_control_request_inner(
             return {"type": "control_response", "op": op, "ok": False, "stderr": str(exc), "requestId": request_id}
         log_event("engine", "auth_status", ok=r["code"] == 0)
         return {"type": "control_response", "op": op, "ok": r["code"] == 0, "stdout": r["stdout"], "stderr": r["stderr"], "requestId": request_id}
+    if op == "open_url":
+        ok = cli_open_web_url(str(parsed.get("url") or ""))
+        return {"type": "control_response", "op": op, "ok": ok, "requestId": request_id}
     if op == "auth_login":
         log_event("engine", "auth_login_spawning")
 
@@ -2057,6 +2278,25 @@ async def _handle_control_request_inner(
         log_event("engine", "mcp_remove", name=parsed["name"], ok=r["code"] == 0)
         return {"type": "control_response", "op": op, "ok": r["code"] == 0, "stdout": r["stdout"], "stderr": r["stderr"], "requestId": request_id}
     # edition:end
+    if op in ("instructions_list", "instructions_forget"):
+        from app.instruction_memory import forget_instruction, load_instructions
+
+        if op == "instructions_forget":
+            forget_instruction(WORKSPACE_DIR, str(parsed.get("id") or ""))
+            log_event("engine", "instruction_forgotten_by_user", id=str(parsed.get("id") or ""))
+        items = sorted(load_instructions(WORKSPACE_DIR), key=lambda i: (-i.priority, -i.last_used_at))
+        stdout = json.dumps([{"id": i.id, "text": i.text} for i in items], ensure_ascii=False)
+        return {"type": "control_response", "op": op, "ok": True, "stdout": stdout, "requestId": request_id}
+    if op in ("notification_policy_get", "notification_policy_set"):
+        if op == "notification_policy_set":
+            if parsed.get("digestMinutes"):
+                notification_policy.set_digest_minutes(WORKSPACE_DIR, int(parsed["digestMinutes"]))
+            if parsed.get("questionReminderMinutes"):
+                notification_policy.set_question_reminder_minutes(WORKSPACE_DIR, int(parsed["questionReminderMinutes"]))
+            if parsed.get("service") and parsed.get("mode") in notification_policy.MODES:
+                notification_policy.set_entry(WORKSPACE_DIR, parsed["mode"], service=parsed["service"], account="owner")
+        return {"type": "control_response", "op": op, "ok": True, "requestId": request_id,
+                "stdout": json.dumps({**notification_policy.load(WORKSPACE_DIR), "services": notification_policy.SERVICES}, ensure_ascii=False)}
     if op == "persona_get":
         log_event("engine", "persona_get")
         p = get_persona(WORKSPACE_DIR)
@@ -2082,6 +2322,8 @@ async def _handle_control_request_inner(
                 "name": p.get("name"), "gender": p.get("gender"), "age": p.get("age"),
                 "bio": p.get("bio"), "biography": p.get("biography"), "photosDir": p.get("photosDir"),
             })
+        if send is not None:
+            _spawn_model_downloads(_start_background_model(send, background_downloads.retarget(WORKSPACE_DIR)))
         return {"type": "control_response", "op": op, "ok": True, "requestId": request_id}
     if op == "persona_reset":
         profile_key = parsed.get("profileKey")
@@ -2141,6 +2383,12 @@ async def _handle_control_request_inner(
         # takes over the files of this persona (it wants them first) and records that Visual Mode is to be switched on
         # when they are all there (enableWhenReady).
         log_event("engine", "visual_mode_builtin_download_needed", missing=missing)
+        problem = await builtin_space_problem(missing)
+        if problem:
+            if send is not None:
+                await send({"type": "visual_mode_config", "enabled": False, "modelPath": None})
+                await send(download_refused_message(problem))
+            return {"type": "control_response", "op": op, "ok": False, "stderr": problem, "requestId": request_id}
         set_enable_when_ready(WORKSPACE_DIR, True)
         for name in missing:
             background_downloads.taken_over(name)
@@ -2376,49 +2624,8 @@ async def ws_endpoint(websocket: WebSocket) -> None:
         log_event("engine", "visual_mode_config_sent", enabled=vm_enabled, model_path=(vm_model or {}).get("modelPath"))
         await websocket.send_json({"type": "visual_mode_config", "enabled": vm_enabled, "modelPath": (vm_model or {}).get("modelPath")})
 
-        # Flush any purchased-model download that couldn't be started
-        # immediately at purchase time (no real desktop connection then --
-        # e.g. bought via the headless Ratatosk owner-channel, or the app
-        # was closed) -- same "once per backend-process lifetime, primary
-        # tab" moment as visual_mode_config just above, since a fresh
-        # process is exactly a fresh chance to deliver it. Skips (and
-        # cleans up) any entry that already finished downloading since it
-        # was queued.
-        for pending_name in list(load_pending_visual_model_downloads()):
-            if (Path(models_dir()) / f"{pending_name}.xcfa").exists():
-                remove_pending_visual_model_download(pending_name)
-                continue
-            log_event("engine", "visual_model_download_flush", model_name=pending_name)
-            await websocket.send_json({
-                "type": "visual_model_download_start",
-                "modelName": pending_name,
-                "url": f"{FACE_ANIMATION_BASE_URL}{pending_name}.xcfa",
-                "shaUrl": f"{FACE_ANIMATION_BASE_URL}{pending_name}.xcfa.sha256",
-            })
-
-        # Same flush, for a Settings-toggle-triggered built-in download
-        # (visual_mode_set) that was still in flight when the app last
-        # closed -- a fresh process is exactly a fresh chance to resume it.
-        started_builtin: set[str] = set()
-        for pending_name in list(load_pending_builtin_downloads(WORKSPACE_DIR)):
-            if (Path(models_dir()) / f"{pending_name}.xcfa").exists():
-                remove_pending_builtin_download(WORKSPACE_DIR, pending_name)
-                continue
-            log_event("engine", "visual_model_builtin_download_flush", model_name=pending_name)
-            # A pending file can only come from the Settings toggle (older versions did not record that Visual Mode
-            # was waiting for it): the feature is switched on when the files have arrived, as it always was.
-            set_enable_when_ready(WORKSPACE_DIR, True)
-            started_builtin.add(pending_name)
-            await websocket.send_json(builtin_download_message(pending_name))
-
-        # (2026-10-27) The four built-in models come to the machine in the background at EVERY start while any of them is
-        # not on disk, whether or not Visual Mode is turned on -- one at a time, the current persona's own two first, each finished file starting the
-        # next (see visual_mode.BackgroundDownloads). Anything already on disk is skipped; a partial file resumes.
-        first_background = background_downloads.begin(WORKSPACE_DIR, started_builtin)
-        if first_background:
-            log_event("engine", "visual_model_background_download_start", model_name=first_background,
-                      queued=list(background_downloads.queue))
-            await websocket.send_json(builtin_download_message(first_background))
+        # Downloads wait for a real window; asking the server for sizes must not hold up the connection.
+        _spawn_model_downloads(_start_model_downloads(websocket.send_json))
 
     # Per explicit instruction: Caroline must never come back up silently.
     # Fires once per backend-process lifetime, tied to the primary tab.
@@ -2452,6 +2659,8 @@ async def ws_endpoint(websocket: WebSocket) -> None:
     # this time: peek ONCE, before either decision, and have both branches
     # share that single result, so there is no second read left to disagree
     # with the first.
+    if not product_role.self_resume_applies():      # the constructor: what was left unfinished is dropped, not taken up again
+        forget_unfinished_work(WORKSPACE_DIR, tab_id)
     pending_turn_for_primary = peek_pending_turn(WORKSPACE_DIR, PRIMARY_TAB_ID) if tab_id == PRIMARY_TAB_ID else None
     if tab_id == PRIMARY_TAB_ID and not _has_greeted and not pending_turn_for_primary and _startup_greeting_wanted(tab_id):
         _has_greeted = True
@@ -2530,7 +2739,9 @@ async def ws_endpoint(websocket: WebSocket) -> None:
                 "back, and do not assume it finished, partially finished, or is still running -- treat it as if "
                 "it never happened, and if it still needs doing, start it again from scratch (checking first, "
                 f"per above, whether it actually needs redoing). Reply in {resume_lang}, if you reply at all.]",
+                attachments=unfinished_turn.attachments,
                 pending_text=original_text,
+                advice_for=original_text if unfinished_turn.is_real_user else None,
                 # The user's own request keeps its narrator (2026-11-01, confirmed live: inject_proactive's default
                 # suppressed it, and a resumed real task ran 8 minutes in silence); a resumed nudge stays without one.
                 suppress_narration=not unfinished_turn.is_real_user,

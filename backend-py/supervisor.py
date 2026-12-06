@@ -82,7 +82,7 @@ STUCK_TURN_MS = 5 * 60_000
 
 
 def _set_parent_death_signal() -> None:
-    """Linux: ask the kernel to SIGKILL this process when its parent dies.
+    """Linux (macOS watches from inside the process instead, see app/parent_watch.py): ask the kernel to SIGKILL this process when its parent dies.
 
     Signal handlers in the parent can't cover this -- a GUI host (Avalonia on
     X11) may exit on SIGTERM without running any managed cleanup, and SIGKILL
@@ -91,6 +91,9 @@ def _set_parent_death_signal() -> None:
     spawn (preexec_fn) and at this process's own startup, so both
     supervisor.py and the backend it owns are covered.
     """
+    if sys.platform == "darwin":
+        return
+
     import ctypes
     import signal
 
@@ -142,6 +145,22 @@ def _child_env() -> dict[str, str]:
         # app/signal_channel.py's signal-cli daemon (runtime + tool).
         env["CAROLINE_JAVA_HOME"] = str(_ROOT_DIR / "runtime" / "java")
         env["CAROLINE_SIGNAL_CLI_BAT"] = str(_ROOT_DIR / "runtime" / "signal-cli" / "bin" / "signal-cli.bat")
+    elif sys.platform == "darwin":
+        runtime = _ROOT_DIR / "runtime"
+        env["CAROLINE_FFMPEG_PATH"] = str(runtime / "ffmpeg" / "ffmpeg")
+        env["CAROLINE_CODEX_PATH"] = str(runtime / "codex" / "bin" / "codex-app-server")
+        env["CAROLINE_PYTHON_PATH"] = str(runtime / "python" / "bin" / "python3")
+        env["CAROLINE_JAVA_HOME"] = str(runtime / "java")
+        env["CAROLINE_SIGNAL_CLI_BAT"] = str(runtime / "signal-cli" / "bin" / "signal-cli")
+        env["PLAYWRIGHT_BROWSERS_PATH"] = str(_ROOT_DIR / "browsers")
+        # An application started from the Finder gets a bare PATH: the bundled tools go first (a Mac without the
+        # developer tools has no git of its own), then what the owner has installed.
+        env["GIT_EXEC_PATH"] = str(runtime / "git" / "libexec" / "git-core")
+        env["GIT_TEMPLATE_DIR"] = str(runtime / "git" / "share" / "git-core" / "templates")
+        env["PATH"] = os.pathsep.join([
+            str(runtime / "git" / "bin"), str(runtime / "ffmpeg"), str(runtime / "python" / "bin"),
+            env.get("PATH", ""), "/opt/homebrew/bin", "/usr/local/bin",
+        ])
     else:
         env["CAROLINE_FFMPEG_PATH"] = str(_ROOT_DIR / "runtime" / "ffmpeg" / "ffmpeg")
         env["CAROLINE_CODEX_PATH"] = str(_ROOT_DIR / "runtime" / "codex" / "bin" / "codex-app-server")
@@ -455,7 +474,11 @@ async def post_restart() -> JSONResponse:
 
 
 if __name__ == "__main__":
-    if sys.platform != "win32":
+    if sys.platform == "darwin":
+        from app.parent_watch import end_with_parent
+
+        end_with_parent()
+    elif sys.platform != "win32":
         _set_parent_death_signal()
     from app import quiet_access_log
 

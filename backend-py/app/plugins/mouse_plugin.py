@@ -20,7 +20,7 @@ from app.policies import prefer_window_targeted_input_instruction
 if sys.platform == "win32":
     from app.plugins import _win32 as win
 else:
-    from app.plugins import _x11_input as x11
+    from app.plugins._desktop import input_ as x11
 
 
 async def get_mouse_position(_args: dict[str, Any], _rp: Any) -> dict[str, Any]:

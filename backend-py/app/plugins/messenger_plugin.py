@@ -531,3 +531,34 @@ PLUGIN = Plugin(
         ),
     ],
 )
+
+
+# Discovery tools (2026-11-30): search, join, leave, read a post -- see app/plugins/messenger_discovery.py.
+from app import messenger_finding as _finding
+from app.messenger_channel import is_connected as _is_connected
+from app.plugins import messenger_discovery as _md
+
+
+async def _ms_find_my_chats(account: str, query: str, limit: int) -> Any:
+    matches = await find_by_name(query, await list_chats(account))
+    return cap_count(matches)[0]
+
+
+_CAPS = _md.Capabilities(
+    label="Messenger",
+    accounts=lambda: [a for a in ACCOUNTS if _is_connected(a)],
+    find_my_chats=_ms_find_my_chats,
+    search_messages=_finding.search_messages,
+    search_public=_finding.search_public,
+    join=_finding.join,
+    leave=_finding.leave,
+    read_post=_finding.read_post,
+    errors=(MessengerError,),
+    refusals={
+        "join": "a group is joined only by its invite link (m.me/j/...), not by name",
+        "comments": "Messenger has no posts or comments; the address of a thread gives that thread's latest messages",
+    },
+    valid_account=is_valid_account,
+    default_account=DEFAULT_ACCOUNT,
+)
+PLUGIN.tools.extend(_md.make_tools("messenger", _CAPS))
