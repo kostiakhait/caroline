@@ -1513,6 +1513,7 @@ class EngineLifecycleMixin:
                     wire = message_to_wire(message)
                     self._ladder_observe(wire)
                     await self._ladder_stall_check()
+                    await self._ladder_release_lines_between_calls(wire)
                     self._dr_observe(wire)
                     if not isinstance(message, ResultMessage) and self._ladder_hold(wire):
                         wire = None  # kept for the verdict of the model ladder (_ladder_on_result sends it)

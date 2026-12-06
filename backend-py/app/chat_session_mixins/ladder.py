@@ -264,6 +264,14 @@ class LadderMixin:
         turn.held.append({"message": wire})
         return True
 
+    async def _ladder_release_lines_between_calls(self, wire: dict[str, Any] | None) -> None:
+        """A tool call of the turn: what the rung held back before it were lines between calls, they go out now, in order
+        (claude_ladder.calls_a_tool)."""
+        turn = self._ladder
+        if turn is None or not turn.active or not turn.held or not claude_ladder.calls_a_tool(wire):
+            return
+        await self._ladder_flush(turn)
+
     async def _ladder_flush(self, turn: claude_ladder.LadderTurn) -> None:
         """Sends what was held back, through the same steps a message normally takes."""
         held, turn.held = turn.held, []

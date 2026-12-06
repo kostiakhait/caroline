@@ -430,3 +430,65 @@ def test_a_turn_raised_in_its_middle_sends_what_the_lower_rung_said_before_the_a
     session.sent.append({"type": "sdk_message", "message": text_wire("The report.")})
     run(session._ladder_on_result(result_msg("The report.")))
     assert [cl.visible_text(e["message"]) for e in session.sent] == ["I will check the mail now.", "The report."]
+
+
+# --- lines between tool calls go out at once ----------------------------------------------------------------------------
+
+async def _step(s, wire):
+    """One message through the engine loop's ladder steps (engine_lifecycle.py): observe, release, hold or send."""
+    s._ladder_observe(wire)
+    await s._ladder_release_lines_between_calls(wire)
+    if not s._ladder_hold(wire):
+        s.sent.append({"type": "sdk_message", "message": wire})
+
+
+def _said(s):
+    return [t for t in (cl.visible_text(e["message"]) for e in s.sent) if t]
+
+
+def test_a_line_before_a_tool_call_goes_out_at_once_and_only_the_last_text_waits_for_the_verdict(monkeypatch):
+    # 2026-12-05, a novice session in the Ferret constructor: every line of the lower rung waited for the end of its
+    # attempt, and the person heard nothing for 40-272 s at the start of every step.
+    verdicts(monkeypatch, ("done", ""))
+    s = Session()
+
+    async def go():
+        await s._ladder_before_yield(user_item())
+        await _step(s, text_wire("I am putting the asteroids in."))
+        assert _said(s) == []
+        await _step(s, tool_wire("t1"))
+        assert _said(s) == ["I am putting the asteroids in."]
+        await _step(s, text_wire("Done: they spin and fly at you."))
+        assert _said(s) == ["I am putting the asteroids in."]          # the answer waits for the verdict
+        return await s._ladder_on_result(result_msg("Done: they spin and fly at you."))
+
+    assert run(go()) is False
+    assert _said(s) == ["I am putting the asteroids in.", "Done: they spin and fly at you."]
+
+
+def test_a_line_said_with_a_tool_call_is_not_held_and_a_subagents_call_releases_nothing():
+    turn = cl.LadderTurn(user_text="x")
+    both = {"type": "assistant", "message": {"content": [{"type": "text", "text": "Looking at the scene."},
+                                                         {"type": "tool_use", "id": "t2", "name": "Bash", "input": {}}]}}
+    assert cl.calls_a_tool(both) and not turn.should_hold(both)
+    assert turn.should_hold(text_wire("the answer"))
+    assert not cl.calls_a_tool({**tool_wire(), "parent_tool_use_id": "p1"}) and not cl.calls_a_tool(None)
+    assert not cl.calls_a_tool({"type": "user", "message": {"content": [{"type": "tool_result", "tool_use_id": "t1"}]}})
+
+
+def test_a_rejected_attempt_keeps_its_lines_between_calls_shown_once_and_drops_its_answer(monkeypatch):
+    verdicts(monkeypatch, ("up", "the asteroids do not move"), ("done", ""))
+    s = Session()
+
+    async def go():
+        await s._ladder_before_yield(user_item())
+        await _step(s, text_wire("Starting with the asteroids."))
+        await _step(s, tool_wire("t1"))
+        await _step(s, text_wire("haiku draft"))
+        assert await s._ladder_on_result(result_msg("haiku draft")) is True
+        assert _said(s) == ["Starting with the asteroids."]
+        await _step(s, text_wire("sonnet answer"))
+        return await s._ladder_on_result(result_msg("sonnet answer"))
+
+    assert run(go()) is False
+    assert _said(s) == ["Starting with the asteroids.", "sonnet answer"]

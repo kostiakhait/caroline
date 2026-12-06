@@ -115,11 +115,12 @@ class LadderTurn:
         del self.trace[:-TRACE_LINES_KEPT]
 
     def should_hold(self, wire: dict[str, Any]) -> bool:
-        """What waits for the verdict: the result, and the assistant's own text. Tool work
-        (tool_use-only messages, tool results) goes through, so the tab shows it is working."""
+        """What waits for the verdict: the result, and the assistant's own text the attempt may end with. Tool work
+        (tool_use messages, tool results) goes through, so the tab shows it is working, and so does a line said
+        together with a tool call: the turn goes on, so it is a line between calls, not the answer (see calls_a_tool)."""
         if wire.get("type") == "result":
             return True
-        if wire.get("type") != "assistant" or wire.get("parent_tool_use_id"):
+        if wire.get("type") != "assistant" or wire.get("parent_tool_use_id") or calls_a_tool(wire):
             return False
         return bool(visible_text(wire))
 
@@ -154,6 +155,18 @@ class LadderTurn:
         self.held = []
         self.trace = []
         self.open_calls = {}
+
+
+def calls_a_tool(wire: dict[str, Any] | None) -> bool:
+    """An assistant message of the turn itself that calls a tool. The turn goes on after it, so the text said before it
+    was a line between calls (what she is doing now), not the answer the verifier judges: it goes out at once
+    (ladder.py, _ladder_release_lines_between_calls). Only the text an attempt ends with waits for the verdict.
+    Measured 2026-12-05 in the Ferret constructor, a novice session of 5 steps: every line of a lower rung waited for
+    the end of its attempt, and the person heard nothing for 40-272 s at the start of every step."""
+    if not wire or wire.get("type") != "assistant" or wire.get("parent_tool_use_id"):
+        return False
+    content = _wire_content(wire)
+    return isinstance(content, list) and any(isinstance(b, dict) and b.get("type") == "tool_use" for b in content)
 
 
 def rung_index(model: str | None, rungs: tuple[str, ...] = RUNGS) -> int | None:
