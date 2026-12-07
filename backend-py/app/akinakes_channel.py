@@ -917,6 +917,57 @@ async def _rooms_view(level: str, origin_id: str) -> tuple[list[dict[str, Any]],
     return mine, origin
 
 
+def topmost(room: dict[str, Any], rooms: list[dict[str, Any]]) -> dict[str, Any]:
+    """The topmost room of its level that holds this one (owner, 2026-12-03: a request from the bus is taken by the
+    topmost bureau it belongs to, which passes work down into nested bureaus itself). Follows each room's parent."""
+    by_id = {r.get("id"): r for r in rooms}
+    seen = {room.get("id")}
+    while True:
+        parent = by_id.get(room.get("parent_id"))
+        if parent is None or parent.get("id") in seen:
+            return room
+        seen.add(parent.get("id"))
+        room = parent
+
+
+async def _nested_rooms(room_id: str) -> list[dict[str, Any]]:
+    """The rooms of the secretary's level that sit inside this room, at any depth (Chat Service's room tree, where a
+    bureau can have several parents)."""
+    assert _config is not None and _http is not None
+    resp = await _http.get(f"{_config.chat_url}/rooms/tree", headers={"X-User-Email": _config.agent_uid},
+                           params={"all": "1"}, timeout=15)
+    resp.raise_for_status()
+    found: dict[str, dict[str, Any]] = {}
+
+    def walk(node: dict[str, Any], inside: bool, path: frozenset) -> None:
+        nid = node.get("id")
+        if nid in path:
+            return  # a room already on this path is not entered again
+        if inside and node.get("room_type") == _config.level:
+            found.setdefault(nid, {"id": nid, "name": node.get("name"), "type": node.get("room_type"),
+                                   "parent_id": node.get("parent_id")})
+        for child in node.get("children") or []:
+            walk(child, inside or nid == room_id, path | {nid})
+
+    for root in resp.json() or []:
+        walk(root, False, frozenset())
+    return list(found.values())
+
+
+async def _work_room(chain_id: str, room_id: str = "") -> str:
+    """The room a level tool works in: the request's own room, or a room nested inside it."""
+    state = _level_state(chain_id)
+    own = (state["room"] or {}).get("id")
+    if not own:
+        raise ValueError("This request has no room of your level.")
+    if not room_id or room_id == own:
+        return own
+    if room_id not in {r["id"] for r in await _nested_rooms(own)}:
+        raise ValueError(f'"{room_id}" is not a {_config.level if _config else "level"} nested in "{own}". level_room lists '
+                         "the nested ones.")
+    return room_id
+
+
 async def _decide_ownership(level: str, text: str, origin: dict[str, Any], rooms: list[dict[str, Any]]) -> dict[str, Any] | None:
     from app.microagents.akinakes_level_ownership import LEVEL_OWNERSHIP
     from app.plugins.voice_api import _run_local_microagent
@@ -955,6 +1006,8 @@ async def _consider_level_request(msg: dict[str, Any], config: ChannelConfig, in
         if not addressed:
             return
         room = next((r for r in rooms if r["id"] == origin.get("id")), {})
+    if room.get("id"):
+        room = topmost(room, rooms)
     if chain_id in _pending:
         return
     try:
@@ -996,16 +1049,24 @@ async def level_room(chain_id: str) -> dict[str, Any]:
         return {"room": None, "asked_in": state["origin"], "note": f"No {_config.level if _config else 'level'} is known for this request."}
     known = await _registry_agents()
     members = [_describe_member(m, known) for m in await _room_members(room["id"])]
-    return {"room": {k: room.get(k) for k in ("id", "name", "type", "parent_id", "parent_name")}, "members": members,
-            "asked_in": state["origin"]}
+    result = {"room": {k: room.get(k) for k in ("id", "name", "type", "parent_id", "parent_name")}, "members": members,
+              "asked_in": state["origin"]}
+    try:
+        nested = await _nested_rooms(room["id"])
+    except Exception as exc:  # noqa: BLE001 -- the room itself is still shown
+        log_event("plugin:akinakes-channel", "level_nested_unreadable", room_id=room["id"], error=str(exc))
+        nested = []
+    if nested:
+        async def inner(r: dict[str, Any]) -> dict[str, Any]:
+            return {**r, "members": [_describe_member(m, known) for m in await _room_members(r["id"])]}
+        result["nested"] = await asyncio.gather(*(inner(r) for r in nested))
+    return result
 
 
-async def level_post(chain_id: str, text: str) -> int:
-    """Posts in the level's room, as this secretary. Returns the message's seq."""
+async def level_post(chain_id: str, text: str, room_id: str = "") -> int:
+    """Posts in the level's room (or in a room nested in it), as this secretary. Returns the message's seq."""
     assert _config is not None and _http is not None
-    room_id = (_level_state(chain_id)["room"] or {}).get("id")
-    if not room_id:
-        raise ValueError("This request has no room of your level to post in.")
+    room_id = await _work_room(chain_id, room_id)
     if not text.strip():
         raise ValueError("The message text is empty.")
     resp = await _http.post(
@@ -1015,18 +1076,21 @@ async def level_post(chain_id: str, text: str) -> int:
     resp.raise_for_status()
     data = resp.json() if resp.content else {}
     seq = int((data or {}).get("seq") or 0) if isinstance(data, dict) else 0
-    _level[chain_id]["posted_seq"] = seq
+    state = _level[chain_id]
+    state.setdefault("posted", {})[room_id] = seq
+    if room_id == (state["room"] or {}).get("id"):
+        state["posted_seq"] = seq
     log_event("plugin:akinakes-channel", "level_posted", chain_id=chain_id, room_id=room_id, text_len=len(text))
     return seq
 
 
-async def level_publish_subtask(chain_id: str, agent_uid: str, task_type: str, fields: dict[str, Any]) -> dict[str, Any]:
-    """A part of the work for an agent member of the level's room, addressed to it; its result comes back here."""
+async def level_publish_subtask(chain_id: str, agent_uid: str, task_type: str, fields: dict[str, Any],
+                                room_id: str = "") -> dict[str, Any]:
+    """A part of the work for an agent member of the level's room (or of a room nested in it), addressed to it; its
+    result comes back here."""
     assert _config is not None
-    state = _level_state(chain_id)
-    room_id = (state["room"] or {}).get("id")
-    if not room_id:
-        raise ValueError("This request has no room of your level, so it has no members to give work to.")
+    _level_state(chain_id)
+    room_id = await _work_room(chain_id, room_id)
     if not task_type.startswith(("task.", "query.")):
         raise ValueError('task_type must start with "task." or "query.".')
     members = [m.get("uid") for m in await _room_members(room_id) if m.get("ptype") == "agent"]
@@ -1059,16 +1123,20 @@ async def wait_for_level_results(chain_id: str, seconds: float) -> dict[str, Any
             break
         await asyncio.sleep(WAIT_POLL_S)
     replies: list[dict[str, Any]] = []
-    room_id = (state["room"] or {}).get("id")
-    if room_id and "posted_seq" in state:
+    posted = dict(state.get("posted") or {})
+    own = (state["room"] or {}).get("id")
+    if own and "posted_seq" in state:
+        posted.setdefault(own, state["posted_seq"])
+    for room_id, after in posted.items():
         try:
             resp = await _http.get(f"{_config.chat_url}/rooms/{room_id}/messages", headers={"X-User-Email": _config.agent_uid},
-                                   params={"after_seq": state["posted_seq"], "limit": CHAT_HISTORY_LIMIT}, timeout=15)
+                                   params={"after_seq": after, "limit": CHAT_HISTORY_LIMIT}, timeout=15)
             resp.raise_for_status()
             data = resp.json()
             page = data if isinstance(data, list) else data.get("messages") or []
-            replies = [{"from": m.get("sender_uid"), "text": (m.get("payload") or {}).get("text") or m.get("text")}
-                       for m in page if m.get("sender_uid") != _config.agent_uid]
+            replies += [{"from": m.get("sender_uid"), "text": (m.get("payload") or {}).get("text") or m.get("text"),
+                         **({"room_id": room_id} if room_id != own else {})}
+                        for m in page if m.get("sender_uid") != _config.agent_uid]
         except Exception as exc:  # noqa: BLE001 -- the bus results are still returned
             log_event("plugin:akinakes-channel", "level_room_unreadable", room_id=room_id, error=str(exc))
     return {"results": results, "still_working": waiting, "room_replies": replies}
@@ -1101,7 +1169,9 @@ def render_level_text(msg: dict[str, Any], level: str, room: dict[str, Any], ori
         f"- Work for the {level}'s members: level_room shows the members (people, and agents with the bus tasks they "
         f"take); level_post puts the request, or the part for the people, in the {level}'s room; "
         "level_publish_subtask gives an agent member its part as one of the tasks it takes, in your own words; "
-        "wait_for_level_results collects what they return and what was said in the room.\n"
+        "wait_for_level_results collects what they return and what was said in the room. A bureau can hold other "
+        "bureaus: level_room lists the nested ones with their members, and the same tools take a room_id to work in one "
+        "of them (the work of a nested bureau is yours to hand down; it does not take the request itself).\n"
         'Finish with akinakes_publish_result, payload_type "result.level_done", fields {"summary": what was done, in '
         "plain words and in the language of the request, with the titles people can use to find what was made}. If "
         "it cannot be done, call akinakes_report_blocked with the reason. Never say something was recorded, posted or "

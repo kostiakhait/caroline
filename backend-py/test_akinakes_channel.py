@@ -19,6 +19,8 @@ class FakeResponse:
     def json(self):
         return self.data
 
+    content = b"1"
+
 
 class FakeHttp:
     def __init__(self, answers: dict | None = None) -> None:
@@ -809,3 +811,57 @@ def test_the_memory_queries_are_answered_with_the_old_agents_result_types():
         ch._check_schema("result.memory_recall", recall["replies"][0]["schema"], {"results": ["bare text"], "sufficient": True})
     remember = ch.reply_spec("query.memory_remember")
     assert [r["payload_type"] for r in remember["replies"]] == ["result.memory_remember"] and remember["echo"] == ["request_uid"]
+
+
+# --- nested bureaus -------------------------------------------------------------------------------------------------
+
+BUREAU_TREE = [{"id": "ws1", "name": "Org", "room_type": "workspace", "children": [
+    {"id": "b1", "name": "Accounting", "room_type": "bureau", "children": [
+        {"id": "b2", "name": "Payroll", "room_type": "bureau", "parent_id": "b1", "children": [
+            {"id": "b3", "name": "Taxes", "room_type": "bureau", "parent_id": "b2", "children": []}]}]},
+    {"id": "b9", "name": "Legal", "room_type": "bureau", "children": []}]}]
+
+
+def bureau_secretary(monkeypatch):
+    http = level_secretary(monkeypatch, {
+        "http://chat/rooms/tree": BUREAU_TREE,
+        "http://chat/rooms/b1/members": [{"uid": "alice", "ptype": "user"}, {"uid": "writerAgent", "ptype": "agent"}],
+        "http://chat/rooms/b2/members": [{"uid": "bob", "ptype": "user"}, {"uid": "writerAgent", "ptype": "agent"}],
+        "http://chat/rooms/b3/members": [{"uid": "carol", "ptype": "user"}],
+    })
+    ch._config.level = "bureau"
+    ch._pending["L1"] = level_request()
+    ch._level["L1"] = {"room": {"id": "b1", "name": "Accounting"}, "origin": {"id": "b1"}, "why": ""}
+    return http
+
+
+def test_a_request_is_taken_by_the_topmost_bureau_it_belongs_to():
+    rooms = [{"id": "b1", "parent_id": "ws1"}, {"id": "b2", "parent_id": "b1"}, {"id": "b3", "parent_id": "b2"}, {"id": "b9", "parent_id": "ws1"}]
+    assert ch.topmost(rooms[2], rooms)["id"] == "b1"
+    assert ch.topmost(rooms[3], rooms)["id"] == "b9"
+    looped = [{"id": "x", "parent_id": "y"}, {"id": "y", "parent_id": "x"}]
+    assert ch.topmost(looped[0], looped)["id"] in {"x", "y"}  # a loop ends, it does not hang
+
+
+def test_the_bureau_secretary_sees_the_bureaus_nested_in_its_room(monkeypatch):
+    bureau_secretary(monkeypatch)
+    nested = run(ch._nested_rooms("b1"))
+    assert [r["id"] for r in nested] == ["b2", "b3"]
+    assert run(ch._nested_rooms("b9")) == []
+    shown = run(ch.level_room("L1"))
+    assert [r["id"] for r in shown["nested"]] == ["b2", "b3"] and shown["nested"][0]["members"][0]["uid"] == "bob"
+
+
+def test_work_goes_into_a_nested_bureau_but_not_into_one_outside(monkeypatch):
+    http = bureau_secretary(monkeypatch)
+    with pytest.raises(ValueError, match="is not a bureau nested in"):
+        run(ch.level_post("L1", "hello", "b9"))
+    http.answers["http://chat/internal/rooms/b2/agent_message"] = {"seq": 7}
+    assert run(ch.level_post("L1", "Payroll, please prepare the report", "b2")) == 7
+    assert ch._level["L1"]["posted"] == {"b2": 7} and "posted_seq" not in ch._level["L1"]
+    run(ch.level_publish_subtask("L1", "writerAgent", "task.write_section", {"doc_id": "d1", "section_name": "Plan"}, "b2"))
+    body = http.posted[-1][1]
+    assert body["payload"]["room_id"] == "b2" and body["envelope"]["routing"]["route"] == ["writerAgent"]
+    http.answers["http://chat/rooms/b2/messages"] = [{"sender_uid": "bob", "text": "done"}]
+    got = run(ch.wait_for_level_results("L1", 1))
+    assert got["room_replies"] == [{"from": "bob", "text": "done", "room_id": "b2"}]

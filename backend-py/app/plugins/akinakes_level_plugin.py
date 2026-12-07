@@ -29,7 +29,7 @@ async def level_room(args: dict[str, Any], _report_progress: Any) -> dict[str, A
 
 async def level_post(args: dict[str, Any], _report_progress: Any) -> dict[str, Any]:
     try:
-        await akinakes_channel.level_post(_chain(args), str(args.get("text") or ""))
+        await akinakes_channel.level_post(_chain(args), str(args.get("text") or ""), str(args.get("room_id") or ""))
     except Exception as exc:  # noqa: BLE001
         return _failure(exc)
     return {"text": "Posted in the room."}
@@ -41,7 +41,7 @@ async def level_publish_subtask(args: dict[str, Any], _report_progress: Any) -> 
         if not isinstance(fields, dict):
             raise ValueError("fields must be an object.")
         await akinakes_channel.level_publish_subtask(_chain(args), str(args.get("to_agent") or ""),
-                                                     str(args.get("task_type") or ""), fields)
+                                                     str(args.get("task_type") or ""), fields, str(args.get("room_id") or ""))
     except Exception as exc:  # noqa: BLE001
         return _failure(exc)
     return {"text": "Published. The agent's result comes back to you; wait_for_level_results collects it."}
@@ -55,6 +55,7 @@ async def wait_for_level_results(args: dict[str, Any], _report_progress: Any) ->
     return {"text": json.dumps(result, ensure_ascii=False, indent=2, default=str)}
 
 
+_ROOM = {"room_id": {"type": "string", "description": "Optional: a bureau nested in this one (from level_room's \"nested\"); the room of the request when left out."}}
 _CHAIN = {"chain_id": {"type": "string", "description": "Optional: the request's chainId (taken from the conversation when left out)."}}
 
 _config = akinakes_channel.load_config()
@@ -70,12 +71,12 @@ PLUGIN = None if _config is None or not _config.level or not _config.chat_url el
         PluginTool(name="level_post",
                    description="Post a message in the room of the project or bureau, as its secretary: the request, or the part of it "
                                "for the people there.",
-                   input_schema={"type": "object", "properties": {**_CHAIN, "text": {"type": "string"}}, "required": ["text"]},
+                   input_schema={"type": "object", "properties": {**_CHAIN, **_ROOM, "text": {"type": "string"}}, "required": ["text"]},
                    handler=level_post),
         PluginTool(name="level_publish_subtask",
                    description="Give an agent member of the room its part of the work: one of the bus tasks it takes (level_room lists "
                                "them), with that task's fields in your own words. Its result comes back to you.",
-                   input_schema={"type": "object", "properties": {**_CHAIN,
+                   input_schema={"type": "object", "properties": {**_CHAIN, **_ROOM,
                                                                   "to_agent": {"type": "string", "description": "The agent member who does this part: its uid from level_room."},
                                                                   "task_type": {"type": "string", "description": "One of the task types that agent takes."},
                                                                   "fields": {"type": "object"}},
