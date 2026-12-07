@@ -23,7 +23,9 @@ from app.plugins.loader import Plugin, PluginTool
 ALLOWED_MODULES = ("users", "workspaces", "projects", "teams", "rooms", "documents", "images", "ui", "agents", "skills",
                    "task_planner", "mcp", "coder")
 # Functions that are helpers of the modules, not actions for a model.
-HIDDEN = {"is_admin", "get_sections", "format_tree", "complete_json", "classify_plan", "decompose_steps"}
+HIDDEN = {"is_admin", "get_sections", "format_tree", "complete_json", "classify_plan", "decompose_steps", "decompose_task"}
+# The planner's own model calls (draft, verify, refine) are the role's model now; what stays is saving the plan.
+PRIVATE_ACTIONS = {"task_planner": ("_create_plan_document",)}
 FROM_REQUEST = {"caller_email", "room_id"}  # filled from the request, not asked of the model (room_id: not in "rooms",
 # whose functions name the room they act on)
 MAX_TEXT_CHARS = 20000
@@ -154,6 +156,11 @@ def build_tools(modules: list[str]) -> list[PluginTool]:
             if fname.startswith("_") or fname in HIDDEN or fn.__module__ != mod.__name__:
                 continue
             tools.append(_tool_for(name, fn))
+        for private in PRIVATE_ACTIONS.get(name, ()):
+            tool = _tool_for(name, getattr(mod, private))
+            tool.name = tool.name.replace(f"{name}__", f"{name}_")
+            tool.description = "Saves a plan as a document of the room: a title and the ordered steps, one section each. Returns the document (its id is the Plan ID)."
+            tools.append(tool)
     return tools
 
 
