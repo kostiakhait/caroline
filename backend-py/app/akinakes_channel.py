@@ -32,7 +32,7 @@ from uuid import uuid4
 
 import httpx
 
-from app import akinakes_maintainer, akinakes_people
+from app import akinakes_competition, akinakes_maintainer, akinakes_people
 from app.logging_setup import log_event
 from app.task_supervisor import supervise
 
@@ -1134,6 +1134,39 @@ async def level_ask_people(chain_id: str, uids: list[str], text: str, room_id: s
     return {"ask_id": record["id"], "asked": uids, "room_id": target}
 
 
+async def level_compete(chain_id: str, agent_uids: list[str], task_type: str, fields: dict[str, Any], room_id: str = "") -> dict[str, Any]:
+    """The same task to several agents of the room, to compare their results. Returns what each has done so far on this
+    task type (how often its result was chosen)."""
+    uids = list(dict.fromkeys(agent_uids))
+    if len(uids) < 2:
+        raise ValueError("A competition needs at least two different agents; give one agent its part with level_publish_subtask.")
+    for uid in uids:
+        await level_publish_subtask(chain_id, uid, task_type, fields, room_id)
+    state = _level_state(chain_id)
+    state.setdefault("competitions", {})[task_type] = uids
+    return {"entrants": uids, "task_type": task_type, "history": akinakes_competition.history(task_type, uids)}
+
+
+async def level_choose_result(chain_id: str, task_type: str, winner: str, how: str, reason: str) -> dict[str, Any]:
+    """Records which result was chosen and how, and says it in the room."""
+    state = _level_state(chain_id)
+    entrants = (state.get("competitions") or {}).get(task_type)
+    if not entrants:
+        raise ValueError(f"No competition for {task_type} is running in this request.")
+    if winner not in entrants:
+        raise ValueError(f'"{winner}" did not compete. The entrants: {", ".join(entrants)}.')
+    if how not in akinakes_competition.HOW:
+        raise ValueError(f'how must be one of: {", ".join(akinakes_competition.HOW)}.')
+    if not reason.strip():
+        raise ValueError("Say in a sentence why this result was chosen.")
+    akinakes_competition.record(task_type, entrants, winner, how, reason)
+    state["competitions"].pop(task_type)
+    room_id = (state["room"] or {}).get("id")
+    if room_id:
+        await _post_room(room_id, f"For {task_type} the result of {winner} was chosen over {', '.join(u for u in entrants if u != winner)} ({how}): {reason}")
+    return {"winner": winner, "how": how}
+
+
 async def _resume_people(ask: dict[str, Any], answers: dict[str, list[str]], missing: list[str]) -> None:
     """A new turn for the secretary: the people answered, or did not."""
     assert _config is not None and _inject is not None
@@ -1257,6 +1290,9 @@ def render_level_text(msg: dict[str, Any], level: str, room: dict[str, Any], ori
         "of them (the work of a nested bureau is yours to hand down; it does not take the request itself).\n"
         "People of the room take part in the work: level_ask_people puts a question to named people and keeps it; end your "
         "turn after it with a result that says you are waiting. They answer in hours; you get a new turn with their words.\n"
+        "When several agents can do a part, level_compete gives the same task to all of them; choose the best result yourself, "
+        "or give the results to an evaluator agent, or ask the people of the room, or look at the history level_compete "
+        "returns, then record the choice with level_choose_result.\n"
         'Finish with akinakes_publish_result, payload_type "result.level_done", fields {"summary": what was done, in '
         "plain words and in the language of the request, with the titles people can use to find what was made}. If "
         "it cannot be done, call akinakes_report_blocked with the reason. Never say something was recorded, posted or "

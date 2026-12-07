@@ -951,3 +951,25 @@ def test_the_resumed_turn_gets_the_words_of_the_people(monkeypatch, tmp_path):
     (key, text), = injected
     assert key == "L1" and "alice: Q3: 120k" in text and "bob did not answer after 3 reminders" in text
     assert "Prepare the Q3 report" in text and ch._level["L1"]["room"]["id"] == "b1"
+
+
+# --- competition ---------------------------------------------------------------------------------------------------
+
+def test_agents_compete_and_the_choice_is_kept_as_their_history(monkeypatch, tmp_path):
+    from app import akinakes_competition as comp
+    monkeypatch.setenv("AKINAKES_STATE_DIR", str(tmp_path))
+    http = bureau_secretary(monkeypatch)
+    http.answers["http://chat/rooms/b1/members"] = [{"uid": "writerAgent", "ptype": "agent"}, {"uid": "writer2", "ptype": "agent"}]
+    http.answers["http://registry/agents"] = [{"uid": u, "accepts": [{"type": "task.write_section"}], "role": "writer"} for u in ("writerAgent", "writer2")]
+    with pytest.raises(ValueError, match="at least two"):
+        run(ch.level_compete("L1", ["writerAgent"], "task.write_section", {}))
+    out = run(ch.level_compete("L1", ["writerAgent", "writer2"], "task.write_section", {"doc_id": "d1"}))
+    assert out["entrants"] == ["writerAgent", "writer2"] and out["history"]["writerAgent"]["acceptance"] is None
+    routes = [p[1]["envelope"]["routing"]["route"] for p in http.posted]
+    assert routes == [["writerAgent"], ["writer2"]]
+    with pytest.raises(ValueError, match="did not compete"):
+        run(ch.level_choose_result("L1", "task.write_section", "other", "evaluator", "x"))
+    run(ch.level_choose_result("L1", "task.write_section", "writer2", "evaluator", "clearer plan"))
+    assert "writer2 was chosen over writerAgent" not in "" and "was chosen over writerAgent" in http.posted[-1][1]["payload"]["text"]
+    assert comp.history("task.write_section", ["writer2", "writerAgent"]) == {
+        "writer2": {"competed": 1, "won": 1, "acceptance": 1.0}, "writerAgent": {"competed": 1, "won": 0, "acceptance": 0.0}}

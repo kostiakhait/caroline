@@ -60,6 +60,27 @@ async def level_ask_people(args: dict[str, Any], _report_progress: Any) -> dict[
             "requester you are waiting for these people. When they have answered you get a new turn with their words."}
 
 
+async def level_compete(args: dict[str, Any], _report_progress: Any) -> dict[str, Any]:
+    try:
+        fields = args.get("fields") or {}
+        if not isinstance(fields, dict):
+            raise ValueError("fields must be an object.")
+        result = await akinakes_channel.level_compete(_chain(args), [str(u) for u in args.get("agents") or []],
+                                                      str(args.get("task_type") or ""), fields, str(args.get("room_id") or ""))
+    except Exception as exc:  # noqa: BLE001
+        return _failure(exc)
+    return {"text": json.dumps(result, ensure_ascii=False, indent=2) + "\nPublished to all. wait_for_level_results collects the results."}
+
+
+async def level_choose_result(args: dict[str, Any], _report_progress: Any) -> dict[str, Any]:
+    try:
+        result = await akinakes_channel.level_choose_result(_chain(args), str(args.get("task_type") or ""), str(args.get("winner") or ""),
+                                                            str(args.get("how") or ""), str(args.get("reason") or ""))
+    except Exception as exc:  # noqa: BLE001
+        return _failure(exc)
+    return {"text": json.dumps(result, ensure_ascii=False)}
+
+
 async def wait_for_level_results(args: dict[str, Any], _report_progress: Any) -> dict[str, Any]:
     try:
         result = await akinakes_channel.wait_for_level_results(_chain(args), float(args.get("seconds") or 300))
@@ -105,6 +126,22 @@ PLUGIN = None if _config is None or not _config.level or not _config.chat_url el
                                                                   "remind_after_hours": {"type": "number", "description": "Optional; the default is 4."}},
                                   "required": ["uids", "text"]},
                    handler=level_ask_people),
+        PluginTool(name="level_compete",
+                   description="Give the same task to several agent members of the room at once, to compare their results (competition). "
+                               "Returns how often each one's result was chosen before on this task.",
+                   input_schema={"type": "object", "properties": {**_CHAIN, **_ROOM,
+                                                                  "agents": {"type": "array", "items": {"type": "string"}, "description": "At least two agent uids from level_room."},
+                                                                  "task_type": {"type": "string"}, "fields": {"type": "object"}},
+                                  "required": ["agents", "task_type"]},
+                   handler=level_compete),
+        PluginTool(name="level_choose_result",
+                   description="Record which competing result was chosen and how (evaluator, people or history), with the reason; it is "
+                               "said in the room and kept as the agents' history.",
+                   input_schema={"type": "object", "properties": {**_CHAIN, "task_type": {"type": "string"}, "winner": {"type": "string"},
+                                                                  "how": {"type": "string", "enum": ["evaluator", "people", "history"]},
+                                                                  "reason": {"type": "string"}},
+                                  "required": ["task_type", "winner", "how", "reason"]},
+                   handler=level_choose_result),
         PluginTool(name="wait_for_level_results",
                    description="Wait (up to 600 s) until every agent you gave a part to has returned its result; returns the results, "
                                "who is still working, and what was said in the room since you posted there.",
