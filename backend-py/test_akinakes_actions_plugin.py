@@ -87,3 +87,14 @@ def test_nobody_asked_nobody_to_act_for(lib, monkeypatch):
     monkeypatch.setattr(ch, "_pending", {})
     monkeypatch.setattr(ch, "session_chain_id", lambda given: "none")
     assert run(tools["users_list_users"].handler({}, None))["is_error"]
+
+
+def test_the_coder_runs_python_in_the_old_agents_sandbox(tmp_path, monkeypatch):
+    (tmp_path / "sandbox.py").write_text("import subprocess, sys\ndef run_python(code, timeout=5):\n"
+                                         "    p = subprocess.run([sys.executable, '-c', code], capture_output=True, text=True, timeout=timeout)\n"
+                                         "    return {'stdout': p.stdout, 'stderr': p.stderr, 'exit_code': p.returncode, 'timed_out': False}\n")
+    monkeypatch.setenv("AKINAKES_CODER_DIR", str(tmp_path))
+    monkeypatch.setenv("AKINAKES_ACTIONS", "coder")
+    (tool,) = ap._plugin().tools
+    assert '"stdout": "42\\n"' in run(tool.handler({"code": "print(6*7)"}, None))["text"]
+    assert run(tool.handler({"code": " "}, None))["is_error"]

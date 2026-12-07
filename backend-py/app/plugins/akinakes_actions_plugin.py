@@ -21,7 +21,7 @@ from typing import Any, Callable
 from app.plugins.loader import Plugin, PluginTool
 
 ALLOWED_MODULES = ("users", "workspaces", "projects", "teams", "rooms", "documents", "images", "ui", "agents", "skills",
-                   "task_planner", "mcp")
+                   "task_planner", "mcp", "coder")
 # Functions that are helpers of the modules, not actions for a model.
 HIDDEN = {"is_admin", "get_sections", "format_tree", "complete_json", "classify_plan", "decompose_steps"}
 FROM_REQUEST = {"caller_email", "room_id"}  # filled from the request, not asked of the model (room_id: not in "rooms",
@@ -122,9 +122,33 @@ def _tool_for(module_name: str, fn: Callable[..., Any]) -> PluginTool:
                       input_schema={"type": "object", "properties": properties, "required": required})
 
 
+def _coder_tool() -> PluginTool:
+    """Mr James Coder's sandbox, the old agent's own code (agents/james_coder/sandbox.py): a fresh Python subprocess with a
+    timeout. Found in AKINAKES_CODER_DIR (the image keeps it at /app/akinakes_coder)."""
+    directory = os.environ.get("AKINAKES_CODER_DIR") or "/app/akinakes_coder"
+    if directory not in sys.path:
+        sys.path.insert(0, directory)
+    sandbox = importlib.import_module("sandbox")
+
+    async def python_run(args: dict[str, Any], _report_progress: Any) -> dict[str, Any]:
+        code = str(args.get("code") or "")
+        if not code.strip():
+            return {"is_error": True, "content": [{"type": "text", "text": "There is no code to run."}]}
+        result = await asyncio.to_thread(sandbox.run_python, code)
+        return {"text": json.dumps(result, ensure_ascii=False, indent=2)}
+
+    return PluginTool(name="python_run", handler=python_run,
+                      description="Runs Python code in a fresh subprocess (single script, no files, a timeout). Returns stdout, "
+                                  "stderr, exit_code and whether it timed out.",
+                      input_schema={"type": "object", "properties": {"code": {"type": "string"}}, "required": ["code"]})
+
+
 def build_tools(modules: list[str]) -> list[PluginTool]:
     tools: list[PluginTool] = []
     for name in modules:
+        if name == "coder":
+            tools.append(_coder_tool())
+            continue
         mod = _load(name)
         for fname, fn in inspect.getmembers(mod, inspect.isfunction):
             if fname.startswith("_") or fname in HIDDEN or fn.__module__ != mod.__name__:
