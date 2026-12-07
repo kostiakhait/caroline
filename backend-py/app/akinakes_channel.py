@@ -32,7 +32,7 @@ from uuid import uuid4
 
 import httpx
 
-from app import akinakes_competition, akinakes_maintainer, akinakes_people
+from app import akinakes_audit, akinakes_competition, akinakes_maintainer, akinakes_people
 from app.logging_setup import log_event
 from app.task_supervisor import supervise
 
@@ -73,6 +73,8 @@ class ChannelConfig:
     # Event types this role takes as work (AGENT_SUBSCRIBES, comma separated). Every other role ignores events. Only the
     # document maintainer uses it (akinakes_maintainer.py): the Document Service events become one turn per document.
     subscribes: list[str] = field(default_factory=list)
+    # The audit role (AGENT_AUDIT=1) stores every event of the bus that has a chainId (akinakes_audit.py).
+    audit: bool = False
 
 
 @dataclass
@@ -133,6 +135,7 @@ def load_config() -> ChannelConfig | None:
         accepts=[t.strip() for t in (os.environ.get("AGENT_ACCEPTS") or "").split(",") if t.strip()],
         level=_level_from_env(),
         subscribes=[t.strip() for t in (os.environ.get("AGENT_SUBSCRIBES") or "").split(",") if t.strip()],
+        audit=(os.environ.get("AGENT_AUDIT") or "").strip().lower() in ("1", "true", "yes"),
     )
 
 
@@ -1502,6 +1505,11 @@ async def _poll_forever(client: httpx.AsyncClient, config: ChannelConfig, inject
                 msg_type = (msg.get("payload") or {}).get("type") or ""
                 # The bus delivers a broadcast to its sender too: what this agent published is not work for it.
                 if (msg.get("envelope") or {}).get("senderUid") == config.agent_uid:
+                    continue
+                if config.audit and msg_type.startswith("event."):
+                    task = asyncio.get_running_loop().create_task(akinakes_audit.record(msg, config.agent_uid))
+                    _background.add(task)
+                    task.add_done_callback(_background.discard)
                     continue
                 if config.level and _level_intake(msg, msg_type, chain_id, config, inject, before_task):
                     continue

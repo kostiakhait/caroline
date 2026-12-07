@@ -140,3 +140,100 @@ def test_render_file_exports_then_stores(monkeypatch):
     assert got == {"doc_id": "d1", "format": "docx", "bytes": 7}
     assert seen == [("GET", "/documents/d1/export", {"format": "docx"}), ("POST", "/documents/d1/file", {})]
     assert run(fp.document_render_file({"doc_id": "d1", "format": "md"}, None))["is_error"]
+
+
+# --- experiments and audit -----------------------------------------------------------------------------------------
+
+def test_the_audit_role_stores_events_by_chain_and_finds_the_trail(monkeypatch):
+    import httpx
+    from app import akinakes_audit as au
+
+    calls = []
+
+    class Resp:
+        def __init__(self, code, data=None):
+            self.status_code, self._d = code, data
+
+        def json(self):
+            return self._d
+
+    class Client:
+        def __init__(self, **_kw): pass
+        async def __aenter__(self): return self
+        async def __aexit__(self, *a): return False
+
+        async def get(self, url, params=None):
+            calls.append(("GET", url, params))
+            return Resp(200, [])
+
+        async def post(self, url, json=None):
+            calls.append(("POST", url, json))
+            return Resp(201, {"id": "a1"})
+
+    monkeypatch.setenv("DOCUMENT_SERVICE_URL", "http://ds")
+    monkeypatch.setattr(httpx, "AsyncClient", Client)
+    monkeypatch.setattr(au, "_chain_to_doc", {})
+    msg = {"envelope": {"chainId": "c1", "senderUid": "writerAgent"}, "payload": {"type": "event.section_written", "n": 1}}
+    run(au.record(msg, "auditAgent"))
+    run(au.record(msg, "auditAgent"))
+    creates = [c for c in calls if c[0] == "POST" and c[1] == "http://ds/documents"]
+    sections = [c for c in calls if c[1].endswith("/sections")]
+    assert len(creates) == 1 and creates[0][2]["tags"] == ["audit-trail", "c1"] and len(sections) == 2   # one document per chain
+    assert "event.section_written" in sections[0][2]["title"] and '"sender": "writerAgent"' in sections[0][2]["content"]
+    run(au.record({"envelope": {}, "payload": {"type": "event.x"}}, "auditAgent"))   # no chainId: nothing
+    assert len([c for c in calls if c[1].endswith("/sections")]) == 2
+
+
+def test_an_experiment_run_is_a_child_document_with_a_status_tag(monkeypatch):
+    import httpx
+    from app import akinakes_channel as ch
+    from app.plugins import akinakes_experiment_plugin as ex
+
+    calls, docs = [], {"plan1": {"id": "plan1", "title": "Heat test"}}
+
+    class Resp:
+        def __init__(self, code, data=None):
+            self.status_code, self._d = code, data
+
+        def json(self):
+            return self._d
+
+    class Client:
+        def __init__(self, **_kw): pass
+        async def __aenter__(self): return self
+        async def __aexit__(self, *a): return False
+
+        async def get(self, url, params=None):
+            doc = docs.get(url.rsplit("/", 1)[-1])
+            return Resp(200, doc) if doc else Resp(404, {})
+
+        async def post(self, url, json=None):
+            calls.append(("POST", url, json))
+            if url.endswith("/documents"):
+                docs["run1"] = {"id": "run1", "title": json["title"], "tags": json["tags"], "sections": []}
+                return Resp(201, {"id": "run1"})
+            return Resp(201, {})
+
+        async def patch(self, url, json=None):
+            calls.append(("PATCH", url, json))
+            return Resp(200, {})
+
+    events = []
+
+    async def publish(message):
+        events.append(message["payload"]["type"])
+        return {}
+
+    monkeypatch.setattr(ex, "_base", lambda: "http://ds")
+    monkeypatch.setattr(httpx, "AsyncClient", Client)
+    monkeypatch.setattr(ch, "_publish", publish)
+    monkeypatch.setattr(ch, "session_chain_id", lambda given: "c1")
+    started = run(ex.experiment_start_run({"plan_doc_id": "plan1", "parameters": {"t": 5}}, None))
+    assert '"run_doc_id": "run1"' in started["text"] and events == ["event.experiment_run_started"]
+    create = next(c for c in calls if c[1] == "http://ds/documents")
+    assert create[2]["parent_id"] == "plan1" and create[2]["title"] == "Run: Heat test" and "status:running" in create[2]["tags"]
+    done = run(ex.experiment_record_result({"run_doc_id": "run1", "result": "ok", "success": False}, None))
+    assert '"success": false' in done["text"] and ("POST", "http://ds/documents/run1/tags", {"tag": "status:failed"}) in calls
+    assert run(ex.experiment_start_run({}, None))["is_error"] and run(ex.experiment_record_result({"run_doc_id": "nope"}, None))["is_error"]
+    docs["run1"]["tags"] = ["status:failed"]
+    assert '"status": "failed"' in run(ex.experiment_get_status({"run_doc_id": "run1"}, None))["text"]

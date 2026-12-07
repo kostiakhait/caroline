@@ -158,5 +158,9 @@
       }
     ],
     "echo": ["request_uid"]
-  }
+  },
+  "task.start_experiment_run": {"description": "Start a run of an experiment plan.", "fields": {"plan_doc_id": "the plan document", "parameters": "the run's parameters", "project_id": "the project"}, "replies": [{"payload_type": "result.experiment_run_started", "required": ["run_doc_id", "plan_doc_id"], "when": "the run document was created"}], "blocked": {"payload_type": "result.experiment_error", "reason_field": "reason"}},
+  "task.record_experiment_result": {"description": "Record the result of an experiment run.", "fields": {"run_doc_id": "the run document", "result": "the result text", "success": "true unless the run failed"}, "replies": [{"payload_type": "result.experiment_result_recorded", "required": ["run_doc_id", "success"], "when": "the result is recorded and the run marked done or failed"}], "blocked": {"payload_type": "result.experiment_error", "reason_field": "reason"}},
+  "task.get_experiment_status": {"description": "The status of an experiment run.", "fields": {"run_doc_id": "the run document"}, "replies": [{"payload_type": "result.experiment_status", "required": ["run_doc_id", "status"], "when": "the status is read"}], "blocked": {"payload_type": "result.experiment_error", "reason_field": "reason"}},
+  "query.audit_trail": {"description": "Where the recorded events of a chain are.", "fields": {"chain_id": "the chain"}, "replies": [{"payload_type": "result.audit_trail", "required": ["queried_chain_id", "doc_id"], "when": "the lookup is done; doc_id is empty when nothing was recorded"}]}
 }
