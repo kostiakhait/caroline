@@ -136,7 +136,7 @@ def load_config() -> ChannelConfig | None:
     )
 
 
-LEVEL_KINDS = ("project", "bureau")
+LEVEL_KINDS = ("project", "team", "bureau")
 
 
 def _level_from_env() -> str:
@@ -930,6 +930,12 @@ def topmost(room: dict[str, Any], rooms: list[dict[str, Any]]) -> dict[str, Any]
         room = parent
 
 
+def _nested_types(level: str) -> set[str]:
+    """Room types that sit inside a room of this level and take work from its secretary: its own kind (bureaus in
+    bureaus), and the bureaus of a team."""
+    return {level} | ({"bureau"} if level == "team" else set())
+
+
 async def _nested_rooms(room_id: str) -> list[dict[str, Any]]:
     """The rooms of the secretary's level that sit inside this room, at any depth (Chat Service's room tree, where a
     bureau can have several parents)."""
@@ -943,7 +949,7 @@ async def _nested_rooms(room_id: str) -> list[dict[str, Any]]:
         nid = node.get("id")
         if nid in path:
             return  # a room already on this path is not entered again
-        if inside and node.get("room_type") == _config.level:
+        if inside and node.get("room_type") in _nested_types(_config.level):
             found.setdefault(nid, {"id": nid, "name": node.get("name"), "type": node.get("room_type"),
                                    "parent_id": node.get("parent_id")})
         for child in node.get("children") or []:
@@ -963,8 +969,7 @@ async def _work_room(chain_id: str, room_id: str = "") -> str:
     if not room_id or room_id == own:
         return own
     if room_id not in {r["id"] for r in await _nested_rooms(own)}:
-        raise ValueError(f'"{room_id}" is not a {_config.level if _config else "level"} nested in "{own}". level_room lists '
-                         "the nested ones.")
+        raise ValueError(f'"{room_id}" is not a room nested in "{own}". level_room lists the nested ones.')
     return room_id
 
 
@@ -1153,7 +1158,10 @@ def render_level_text(msg: dict[str, Any], level: str, room: dict[str, Any], ori
                  + (f": {why}" if why else ".") + "\n")
     else:
         whose = f"It was sent to you by name, but no {level} of yours is known for it.\n"
-    if level == "project":
+    if level == "team":
+        records = ("a team keeps no records of its own: its work is done by its members and by the bureaus inside it "
+                   "(level_room lists them)")
+    elif level == "project":
         records = ("project_state_get reads the project's state; project_set_objective sets the objective (replacing "
                    "the earlier one), project_add_objective adds one more; project_add_decision records a decision; "
                    "project_assign_task records who does which task")

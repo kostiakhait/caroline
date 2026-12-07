@@ -563,7 +563,7 @@ def test_level_secretary_switch_from_env(monkeypatch):
     assert ch.load_config().level == ""
     monkeypatch.setenv("AKINAKES_LEVEL_SECRETARY", "Project")
     assert ch.load_config().level == "project"
-    monkeypatch.setenv("AKINAKES_LEVEL_SECRETARY", "team")
+    monkeypatch.setenv("AKINAKES_LEVEL_SECRETARY", "department")
     assert ch.load_config().level == ""
 
 
@@ -854,7 +854,7 @@ def test_the_bureau_secretary_sees_the_bureaus_nested_in_its_room(monkeypatch):
 
 def test_work_goes_into_a_nested_bureau_but_not_into_one_outside(monkeypatch):
     http = bureau_secretary(monkeypatch)
-    with pytest.raises(ValueError, match="is not a bureau nested in"):
+    with pytest.raises(ValueError, match="is not a room nested in"):
         run(ch.level_post("L1", "hello", "b9"))
     http.answers["http://chat/internal/rooms/b2/agent_message"] = {"seq": 7}
     assert run(ch.level_post("L1", "Payroll, please prepare the report", "b2")) == 7
@@ -865,3 +865,18 @@ def test_work_goes_into_a_nested_bureau_but_not_into_one_outside(monkeypatch):
     http.answers["http://chat/rooms/b2/messages"] = [{"sender_uid": "bob", "text": "done"}]
     got = run(ch.wait_for_level_results("L1", 1))
     assert got["room_replies"] == [{"from": "bob", "text": "done", "room_id": "b2"}]
+
+
+def test_a_team_secretary_exists_and_reaches_the_bureaus_inside_its_team(monkeypatch):
+    monkeypatch.setenv("AKINAKES_LEVEL_SECRETARY", "team")
+    assert ch._level_from_env() == "team"
+    http = level_secretary(monkeypatch, {
+        "http://chat/rooms/tree": [{"id": "ws1", "name": "Org", "room_type": "workspace", "children": [
+            {"id": "t1", "name": "Finance", "room_type": "team", "children": [
+                {"id": "b1", "name": "Accounting", "room_type": "bureau", "children": []},
+                {"id": "t2", "name": "Audit", "room_type": "team", "parent_id": "t1", "children": []}]}]}],
+    })
+    ch._config.level = "team"
+    assert [r["id"] for r in run(ch._nested_rooms("t1"))] == ["b1", "t2"]
+    text = ch.render_level_text(level_request(), "team", {"id": "t1", "name": "Finance"}, {"id": "t1"}, "")
+    assert "keeps no records of its own" in text and "secretary of this team" in text
