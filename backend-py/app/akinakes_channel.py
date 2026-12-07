@@ -1255,6 +1255,8 @@ def render_level_text(msg: dict[str, Any], level: str, room: dict[str, Any], ori
         "wait_for_level_results collects what they return and what was said in the room. A bureau can hold other "
         "bureaus: level_room lists the nested ones with their members, and the same tools take a room_id to work in one "
         "of them (the work of a nested bureau is yours to hand down; it does not take the request itself).\n"
+        "People of the room take part in the work: level_ask_people puts a question to named people and keeps it; end your "
+        "turn after it with a result that says you are waiting. They answer in hours; you get a new turn with their words.\n"
         'Finish with akinakes_publish_result, payload_type "result.level_done", fields {"summary": what was done, in '
         "plain words and in the language of the request, with the titles people can use to find what was made}. If "
         "it cannot be done, call akinakes_report_blocked with the reason. Never say something was recorded, posted or "
