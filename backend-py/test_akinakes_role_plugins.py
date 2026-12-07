@@ -237,3 +237,36 @@ def test_an_experiment_run_is_a_child_document_with_a_status_tag(monkeypatch):
     assert run(ex.experiment_start_run({}, None))["is_error"] and run(ex.experiment_record_result({"run_doc_id": "nope"}, None))["is_error"]
     docs["run1"]["tags"] = ["status:failed"]
     assert '"status": "failed"' in run(ex.experiment_get_status({"run_doc_id": "run1"}, None))["text"]
+
+
+def test_the_trainer_teaches_an_agent_and_reads_its_answer(monkeypatch):
+    from app import akinakes_channel as ch
+    from app.plugins import akinakes_training_plugin as tp
+
+    sent = []
+
+    async def publish(message):
+        sent.append(message)
+        if message["payload"]["type"] == "task.train":   # the agent answers after it got the lesson
+            answered = ch.make_message("writerAgent", "result.trained", chain_id="B1", kind="instruction", stored="I write sections")
+            ch._level_intake(answered, "result.trained", "B1", config, lambda *a: None, None)
+        return {}
+
+    async def agents():
+        return {"writerAgent": {"role": "writer", "accepts": [{"type": "task.write_section"}]}}
+
+    config = ch.ChannelConfig("http://bus", "agentBuilder", "builder", [], "", "http://registry", trainer=True)
+    monkeypatch.setattr(ch, "_config", config)
+    monkeypatch.setattr(ch, "_publish", publish)
+    monkeypatch.setattr(ch, "_registry_agents", agents)
+    monkeypatch.setattr(ch, "_subtasks", {})
+    monkeypatch.setattr(ch, "_subtask_results", {})
+    monkeypatch.setattr(ch, "session_chain_id", lambda given: "B1")
+    monkeypatch.setattr(ch, "WAIT_POLL_S", 0.01)
+    bad = run(tp.builder_teach({"agent_uid": "writerAgent", "kind": "habit", "content": "x"}, None))
+    assert bad["is_error"]
+    assert run(tp.builder_teach({"agent_uid": "ghost", "kind": "instruction", "content": "x", "seconds": 1}, None))["is_error"]
+    got = json.loads(run(tp.builder_teach({"agent_uid": "writerAgent", "kind": "instruction", "content": "You write sections.", "priority": 5, "seconds": 1}, None))["text"])
+    assert sent[-1]["payload"]["type"] == "task.train" and sent[-1]["envelope"]["routing"]["route"] == ["writerAgent"]
+    assert sent[-1]["payload"]["priority"] == 5 and got["answered"] and got["result"]["fields"]["stored"] == "I write sections"
+    assert run(tp.builder_trial({"agent_uid": "writerAgent", "task_type": "task.edit_section", "fields": {}}, None))["is_error"]   # it takes only write_section

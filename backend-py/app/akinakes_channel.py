@@ -75,6 +75,8 @@ class ChannelConfig:
     subscribes: list[str] = field(default_factory=list)
     # The audit role (AGENT_AUDIT=1) stores every event of the bus that has a chainId (akinakes_audit.py).
     audit: bool = False
+    # The trainer role (AKINAKES_TRAINER=1, agent_builder): teaches other roles and tries them on tasks (akinakes_training.py).
+    trainer: bool = False
 
 
 @dataclass
@@ -136,6 +138,7 @@ def load_config() -> ChannelConfig | None:
         level=_level_from_env(),
         subscribes=[t.strip() for t in (os.environ.get("AGENT_SUBSCRIBES") or "").split(",") if t.strip()],
         audit=(os.environ.get("AGENT_AUDIT") or "").strip().lower() in ("1", "true", "yes"),
+        trainer=(os.environ.get("AKINAKES_TRAINER") or "").strip().lower() in ("1", "true", "yes"),
     )
 
 
@@ -1170,6 +1173,39 @@ async def level_choose_result(chain_id: str, task_type: str, winner: str, how: s
     return {"winner": winner, "how": how}
 
 
+TRAIN = "task.train"
+
+
+async def trainer_send(chain_id: str, agent_uid: str, task_type: str, fields: dict[str, Any]) -> dict[str, Any]:
+    """The trainer gives a task to one agent, addressed to it; the agent's result comes back to this chain."""
+    assert _config is not None and _config.trainer
+    if agent_uid == _config.agent_uid:
+        raise ValueError("A trainer does not train or try itself.")
+    known = await _registry_agents()
+    if known and agent_uid not in known:
+        raise ValueError(f'"{agent_uid}" is not an active agent. builder_agents lists them.')
+    if task_type != TRAIN and known:
+        accepted = {t.get("type") for t in (known.get(agent_uid) or {}).get("accepts") or []}
+        if accepted and task_type not in accepted:
+            raise ValueError(f'{agent_uid} does not take {task_type}; it takes: {", ".join(sorted(accepted))}.')
+    _subtask_results[chain_id] = [r for r in _subtask_results.get(chain_id, []) if r.get("from") != agent_uid]
+    _subtasks.setdefault(chain_id, set()).add(agent_uid)   # before the publish: a quick answer must find its chain
+    ack = await _publish(make_message(_config.agent_uid, task_type, chain_id=chain_id, route=[agent_uid],
+                                      return_to=_config.agent_uid, **fields))
+    log_event("plugin:akinakes-channel", "trainer_sent", chain_id=chain_id, task_type=task_type, agent=agent_uid)
+    return ack
+
+
+async def trainer_wait(chain_id: str, agent_uid: str, seconds: float) -> dict[str, Any]:
+    """What the agent answered (None when it has not within the time)."""
+    deadline = time.monotonic() + max(1.0, min(float(seconds), 600.0))
+    while True:
+        got = [r for r in _subtask_results.get(chain_id, []) if r.get("from") == agent_uid]
+        if got or time.monotonic() >= deadline:
+            return {"agent": agent_uid, "answered": bool(got), "result": got[-1] if got else None}
+        await asyncio.sleep(WAIT_POLL_S)
+
+
 async def _resume_people(ask: dict[str, Any], answers: dict[str, list[str]], missing: list[str]) -> None:
     """A new turn for the secretary: the people answered, or did not."""
     assert _config is not None and _inject is not None
@@ -1510,6 +1546,9 @@ async def _poll_forever(client: httpx.AsyncClient, config: ChannelConfig, inject
                     task = asyncio.get_running_loop().create_task(akinakes_audit.record(msg, config.agent_uid))
                     _background.add(task)
                     task.add_done_callback(_background.discard)
+                    continue
+                if config.trainer and (msg_type.startswith("result.") or msg_type == "system.skill_blocked") and chain_id in _subtasks:
+                    _level_intake(msg, msg_type, chain_id, config, inject, before_task)
                     continue
                 if config.level and _level_intake(msg, msg_type, chain_id, config, inject, before_task):
                     continue
