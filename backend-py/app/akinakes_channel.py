@@ -32,7 +32,7 @@ from uuid import uuid4
 
 import httpx
 
-from app import akinakes_maintainer
+from app import akinakes_maintainer, akinakes_people
 from app.logging_setup import log_event
 from app.task_supervisor import supervise
 
@@ -1089,6 +1089,81 @@ async def level_post(chain_id: str, text: str, room_id: str = "") -> int:
     return seq
 
 
+async def _read_room(room_id: str, after_seq: int) -> list[dict[str, Any]]:
+    assert _config is not None and _http is not None
+    resp = await _http.get(f"{_config.chat_url}/rooms/{room_id}/messages", headers={"X-User-Email": _config.agent_uid},
+                           params={"after_seq": after_seq, "limit": CHAT_HISTORY_LIMIT}, timeout=15)
+    resp.raise_for_status()
+    data = resp.json()
+    return data if isinstance(data, list) else data.get("messages") or []
+
+
+async def _post_room(room_id: str, text: str) -> int:
+    assert _config is not None and _http is not None
+    resp = await _http.post(
+        f"{_config.chat_url}/internal/rooms/{room_id}/agent_message",
+        json={"sender_uid": _config.agent_uid, "sender_type": "agent", "msg_type": "agent_message", "payload": {"text": text}},
+        headers={"x-internal-key": _config.chat_key}, timeout=15)
+    resp.raise_for_status()
+    data = resp.json() if resp.content else {}
+    return int((data or {}).get("seq") or 0) if isinstance(data, dict) else 0
+
+
+async def level_ask_people(chain_id: str, uids: list[str], text: str, room_id: str = "", remind_after_hours: float = 0) -> dict[str, Any]:
+    """Asks people of the room (or of a nested room) for their part of the work. The question is posted in the room and
+    kept; the turn ends, and when they have answered (or the reminders have run out) the secretary gets a new turn."""
+    assert _config is not None
+    state = _level_state(chain_id)
+    target = await _work_room(chain_id, room_id)
+    people = {m.get("uid") for m in await _room_members(target) if m.get("ptype") != "agent"}
+    wrong = [u for u in uids if u not in people]
+    if not uids or wrong:
+        raise ValueError(f'These are not people of the room: {", ".join(wrong) or "(none given)"}. Its people are: {", ".join(sorted(people)) or "none"}.')
+    if not text.strip():
+        raise ValueError("The question is empty.")
+    seq = await _post_room(target, f'{", ".join(uids)}: {text}')
+    original = _pending.get(chain_id) or {}
+    payload = original.get("payload") or {}
+    record = akinakes_people.add({
+        "chain_id": chain_id, "room_id": target, "uids": list(uids), "text": text, "seq": seq,
+        "level": _config.level, "level_room": state["room"], "origin": state["origin"],
+        "sender_uid": (original.get("envelope") or {}).get("senderUid") or CHAT_SECRETARY_UID,
+        "asked_by": payload.get("asked_by") or payload.get("user_uid"),
+        "request_text": payload.get("text") or payload.get("original_text") or "", "request_room_id": payload.get("room_id"),
+    }, remind_after_hours * 3600 if remind_after_hours else None)
+    return {"ask_id": record["id"], "asked": uids, "room_id": target}
+
+
+async def _resume_people(ask: dict[str, Any], answers: dict[str, list[str]], missing: list[str]) -> None:
+    """A new turn for the secretary: the people answered, or did not."""
+    assert _config is not None and _inject is not None
+    chain_id = ask["chain_id"]
+    if chain_id in _pending:
+        return  # a turn of this chain is still running; the next pass of the check comes back to it
+    msg = make_message(ask["sender_uid"], LEVEL_REQUEST, chain_id=chain_id, room_id=ask.get("request_room_id"),
+                       text=ask.get("request_text"), asked_by=ask.get("asked_by"))
+    _pending[chain_id] = msg
+    _answered.discard(chain_id)
+    _level[chain_id] = {"room": ask["level_room"], "origin": ask["origin"], "why": "the people it asked have answered"}
+    said = "\n".join(f"- {u}: " + " / ".join(t) for u, t in answers.items()) or "(nothing)"
+    extra = (f'\n\n[Earlier you asked {", ".join(ask["uids"])} in room {ask["room_id"]}:\n<<<\n{ask["text"]}\n>>>\n'
+             f"What they wrote:\n{said}\n"
+             + (f'{", ".join(missing)} did not answer after {ask["reminders"]} reminders: say so, do not guess their part.\n' if missing else "")
+             + "Use their words: give the work that follows to the agents (level_publish_subtask), record the outcome of the "
+               "bureau's work (bureau_add_summary or bureau_capture_decision), and publish the result.]")
+    log_event("plugin:akinakes-channel", "people_turn", chain_id=chain_id, answered=list(answers), missing=missing)
+    if await refuse_if_engine_unready(chain_id):
+        _level.pop(chain_id, None)
+        return
+    _inject(chain_id, render_level_text(msg, ask["level"], ask["level_room"], ask["origin"], "") + extra, requester_words(msg))
+
+
+async def _people_forever() -> None:
+    while True:
+        await akinakes_people.check(_read_room, _post_room, _resume_people)
+        await asyncio.sleep(akinakes_people.CHECK_EVERY_S)
+
+
 async def level_publish_subtask(chain_id: str, agent_uid: str, task_type: str, fields: dict[str, Any],
                                 room_id: str = "") -> dict[str, Any]:
     """A part of the work for an agent member of the level's room (or of a room nested in it), addressed to it; its
@@ -1496,4 +1571,7 @@ def start_akinakes_channel(inject: InjectFn, before_task: BeforeTaskFn | None = 
     async def _beat() -> None:
         await _heartbeat_forever(client, config)
 
-    return [supervise("akinakes_channel_poll", _poll), supervise("akinakes_channel_heartbeat", _beat)]
+    tasks = [supervise("akinakes_channel_poll", _poll), supervise("akinakes_channel_heartbeat", _beat)]
+    if config.level:
+        tasks.append(supervise("akinakes_people_check", _people_forever))
+    return tasks

@@ -880,3 +880,74 @@ def test_a_team_secretary_exists_and_reaches_the_bureaus_inside_its_team(monkeyp
     assert [r["id"] for r in run(ch._nested_rooms("t1"))] == ["b1", "t2"]
     text = ch.render_level_text(level_request(), "team", {"id": "t1", "name": "Finance"}, {"id": "t1"}, "")
     assert "keeps no records of its own" in text and "secretary of this team" in text
+
+
+# --- people take part ----------------------------------------------------------------------------------------------
+
+def test_a_question_to_people_is_kept_reminded_and_resumed(monkeypatch, tmp_path):
+    from app import akinakes_people as ap
+    monkeypatch.setenv("AKINAKES_STATE_DIR", str(tmp_path))
+    http = bureau_secretary(monkeypatch)
+    http.answers["http://chat/internal/rooms/b1/agent_message"] = {"seq": 5}
+    with pytest.raises(ValueError, match="not people of the room: writerAgent"):
+        run(ch.level_ask_people("L1", ["writerAgent"], "Figures?"))
+    done = run(ch.level_ask_people("L1", ["alice"], "Send the Q3 figures"))
+    assert done["asked"] == ["alice"] and "Send the Q3 figures" in http.posted[-1][1]["payload"]["text"]
+    resumed, posted, room = [], [], {"msgs": []}
+
+    async def read(room_id, after):
+        return room["msgs"]
+
+    async def post(room_id, text):
+        posted.append(text)
+        return 6
+
+    async def resume(ask, answers, missing):
+        resumed.append((answers, missing))
+
+    t0 = ap.open_asks()[0]["asked_at"]
+    run(ap.check(read, post, resume, now=t0 + 60))          # too early: nothing
+    assert posted == [] and resumed == []
+    run(ap.check(read, post, resume, now=t0 + 5 * 3600))    # silent for hours: one reminder
+    assert len(posted) == 1 and "Reminder (1 of 3)" in posted[0] and resumed == []
+    room["msgs"] = [{"sender_uid": "alice", "payload": {"text": "Q3: 120k"}}, {"sender_uid": "bureauSecretary", "payload": {"text": "x"}}]
+    run(ap.check(read, post, resume, now=t0 + 6 * 3600))    # answered: the turn resumes, once
+    assert resumed == [({"alice": ["Q3: 120k"]}, [])] and ap.open_asks() == []
+    run(ap.check(read, post, resume, now=t0 + 7 * 3600))
+    assert len(resumed) == 1
+
+
+def test_a_silent_person_ends_the_wait_after_the_reminders(monkeypatch, tmp_path):
+    from app import akinakes_people as ap
+    monkeypatch.setenv("AKINAKES_STATE_DIR", str(tmp_path))
+    ap.add({"chain_id": "L1", "room_id": "b1", "uids": ["alice"], "text": "Figures?", "seq": 1}, remind_after_s=10)
+    got, posted = [], []
+
+    async def read(*_a):
+        return []
+
+    async def post(room_id, text):
+        posted.append(text)
+        return 2
+
+    async def resume(ask, answers, missing):
+        got.append(missing)
+
+    base = ap.open_asks()[0]["asked_at"]
+    for i in range(1, 6):
+        run(ap.check(read, post, resume, now=base + 11 * i))
+    assert len(posted) == ap.MAX_REMINDERS and got == [["alice"]] and ap.open_asks() == []
+
+
+def test_the_resumed_turn_gets_the_words_of_the_people(monkeypatch, tmp_path):
+    http = bureau_secretary(monkeypatch)
+    ch._pending.clear()
+    injected = []
+    monkeypatch.setattr(ch, "_inject", lambda key, text, request, relay=False: injected.append((key, text)))
+    ask = {"chain_id": "L1", "room_id": "b1", "uids": ["alice", "bob"], "text": "Figures?", "reminders": 3, "level": "bureau",
+           "level_room": {"id": "b1", "name": "Accounting"}, "origin": {"id": "b1"}, "sender_uid": "chatSecretary",
+           "asked_by": "alice", "request_text": "Prepare the Q3 report", "request_room_id": "b1"}
+    run(ch._resume_people(ask, {"alice": ["Q3: 120k"]}, ["bob"]))
+    (key, text), = injected
+    assert key == "L1" and "alice: Q3: 120k" in text and "bob did not answer after 3 reminders" in text
+    assert "Prepare the Q3 report" in text and ch._level["L1"]["room"]["id"] == "b1"

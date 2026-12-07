@@ -47,6 +47,19 @@ async def level_publish_subtask(args: dict[str, Any], _report_progress: Any) -> 
     return {"text": "Published. The agent's result comes back to you; wait_for_level_results collects it."}
 
 
+async def level_ask_people(args: dict[str, Any], _report_progress: Any) -> dict[str, Any]:
+    try:
+        uids = args.get("uids") or []
+        if not isinstance(uids, list):
+            raise ValueError("uids must be a list of people's uids.")
+        result = await akinakes_channel.level_ask_people(_chain(args), [str(u) for u in uids], str(args.get("text") or ""),
+                                                         str(args.get("room_id") or ""), float(args.get("remind_after_hours") or 0))
+    except Exception as exc:  # noqa: BLE001
+        return _failure(exc)
+    return {"text": json.dumps(result, ensure_ascii=False) + "\nAsked and kept. End this turn now: publish a result that tells the "
+            "requester you are waiting for these people. When they have answered you get a new turn with their words."}
+
+
 async def wait_for_level_results(args: dict[str, Any], _report_progress: Any) -> dict[str, Any]:
     try:
         result = await akinakes_channel.wait_for_level_results(_chain(args), float(args.get("seconds") or 300))
@@ -82,6 +95,16 @@ PLUGIN = None if _config is None or not _config.level or not _config.chat_url el
                                                                   "fields": {"type": "object"}},
                                   "required": ["to_agent", "task_type"]},
                    handler=level_publish_subtask),
+        PluginTool(name="level_ask_people",
+                   description="Ask people of the room for their part of the work (an answer, a figure, a decision, a piece of text). The "
+                               "question goes into the room and is kept; end your turn after it. People answer in hours, not minutes: "
+                               "a reminder is posted if they are silent, and when they have answered you get a new turn with their words.",
+                   input_schema={"type": "object", "properties": {**_CHAIN, **_ROOM,
+                                                                  "uids": {"type": "array", "items": {"type": "string"}, "description": "The people asked (uids from level_room)."},
+                                                                  "text": {"type": "string", "description": "The question, in the language of the request."},
+                                                                  "remind_after_hours": {"type": "number", "description": "Optional; the default is 4."}},
+                                  "required": ["uids", "text"]},
+                   handler=level_ask_people),
         PluginTool(name="wait_for_level_results",
                    description="Wait (up to 600 s) until every agent you gave a part to has returned its result; returns the results, "
                                "who is still working, and what was said in the room since you posted there.",
