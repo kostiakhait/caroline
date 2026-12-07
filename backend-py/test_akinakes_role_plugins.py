@@ -293,3 +293,28 @@ def test_dropbox_is_opened_with_the_token_of_the_person_who_asked(monkeypatch, t
     assert "T-alice@x.org" in run(dp.dropbox_list_folder({}, None))["text"] and asked == ["alice@x.org"]
     assert '"content": "hello"' in run(dp.dropbox_read_file({"path": "/a.md"}, None))["text"]
     assert "not found" in run(dp.dropbox_read_file({"path": "/gone"}, None))["content"][0]["text"]
+
+
+def test_the_builder_starts_a_new_agent_only_through_the_incubator(monkeypatch):
+    import httpx
+    from app.plugins import akinakes_training_plugin as tp
+
+    monkeypatch.delenv("INCUBATOR_URL", raising=False)
+    assert run(tp.builder_create_agent({"uid": "taxAgent"}, None))["is_error"]
+    posted = []
+
+    class Client:
+        def __init__(self, **_kw): pass
+        async def __aenter__(self): return self
+        async def __aexit__(self, *a): return False
+
+        async def post(self, url, json=None, headers=None):
+            posted.append((url, json, headers))
+            return type("R", (), {"status_code": 201, "text": "", "json": lambda self: {"uid": json["uid"]}})()
+
+    monkeypatch.setenv("INCUBATOR_URL", "http://incubator:8010/")
+    monkeypatch.setenv("INCUBATOR_TOKEN", "tok")
+    monkeypatch.setattr(httpx, "AsyncClient", Client)
+    out = run(tp.builder_create_agent({"uid": "taxAgent", "role": "tax", "description": "d", "persona_name": "T", "persona_bio": "b", "accepts": []}, None))
+    assert posted[0][0] == "http://incubator:8010/agents" and posted[0][2] == {"X-Internal-Token": "tok"} and "accepts" not in posted[0][1]
+    assert "taxAgent" in out["text"]

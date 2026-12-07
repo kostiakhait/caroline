@@ -8,7 +8,10 @@ a type it takes, and the builder reads what came back and judges it. Not loaded 
 from __future__ import annotations
 
 import json
+import os
 from typing import Any
+
+import httpx
 
 from app import akinakes_channel as ch
 from app.plugins.loader import Plugin, PluginTool
@@ -32,6 +35,23 @@ async def builder_agents(args: dict[str, Any], _rp: Any) -> dict[str, Any]:
     rows = [{"uid": uid, "role": a.get("role"), "description": a.get("description"),
              "accepts": [t.get("type") for t in a.get("accepts") or []]} for uid, a in known.items()]
     return {"text": json.dumps(rows, ensure_ascii=False, indent=2)}
+
+
+async def builder_create_agent(args: dict[str, Any], _rp: Any) -> dict[str, Any]:
+    """A new plain Caroline container, through the incubator (the only service allowed to start containers)."""
+    base = (os.environ.get("INCUBATOR_URL") or "").rstrip("/")
+    if not base:
+        return _failure(RuntimeError("No incubator is configured: a new agent cannot be started here."))
+    body = {k: args.get(k) for k in ("uid", "role", "description", "persona_name", "persona_bio", "specialization", "accepts", "actions", "scope_room")
+            if args.get(k) not in (None, "", [])}
+    try:
+        async with httpx.AsyncClient(timeout=60) as client:
+            resp = await client.post(f"{base}/agents", json=body, headers={"X-Internal-Token": os.environ.get("INCUBATOR_TOKEN", "")})
+    except Exception as exc:  # noqa: BLE001
+        return _failure(exc)
+    if resp.status_code != 201:
+        return _failure(RuntimeError(f"The incubator refused ({resp.status_code}): {resp.text[:400]}"))
+    return {"text": json.dumps(resp.json(), ensure_ascii=False) + "\nStarted as a plain Caroline. It registers on the bus in a minute (builder_agents shows it); then teach it with builder_teach and try it with builder_trial."}
 
 
 async def builder_teach(args: dict[str, Any], _rp: Any) -> dict[str, Any]:
@@ -72,6 +92,18 @@ PLUGIN = None if _config is None or not _config.trainer else Plugin(
     tools=[
         PluginTool(name="builder_agents", description="The active agents: uid, role, description and the tasks each takes.",
                    input_schema={"type": "object", "properties": {}, "required": []}, handler=builder_agents),
+        PluginTool(name="builder_create_agent",
+                   description="Start a new plain Caroline agent (a clean container of the organization's agent image), when no existing agent "
+                               "can be taught the job. You give only its identity: uid (letters and digits), role, a one-line description, "
+                               "persona_name and persona_bio, the task types it takes (accepts, optional), and action sets it may use "
+                               "(actions, optional: users, workspaces, projects, teams, rooms, documents, images, ui, agents, skills, coder). "
+                               "Everything it can do beyond that you teach it with builder_teach.",
+                   input_schema={"type": "object", "properties": {"uid": {"type": "string"}, "role": {"type": "string"}, "description": {"type": "string"},
+                                                                  "persona_name": {"type": "string"}, "persona_bio": {"type": "string"},
+                                                                  "specialization": {"type": "array", "items": {"type": "string"}},
+                                                                  "accepts": {"type": "array", "items": {"type": "string"}},
+                                                                  "actions": {"type": "array", "items": {"type": "string"}}, "scope_room": {"type": "string"}},
+                                 "required": ["uid", "role", "description", "persona_name", "persona_bio"]}, handler=builder_create_agent),
         PluginTool(name="builder_teach",
                    description="Teach one agent something to keep: kind instruction (its role, how it works, a rule; kept in every one of "
                                "its turns) or knowledge (a fact or text it should know). The agent stores it itself and answers what it "
