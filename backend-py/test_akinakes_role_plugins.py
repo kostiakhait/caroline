@@ -270,3 +270,26 @@ def test_the_trainer_teaches_an_agent_and_reads_its_answer(monkeypatch):
     assert sent[-1]["payload"]["type"] == "task.train" and sent[-1]["envelope"]["routing"]["route"] == ["writerAgent"]
     assert sent[-1]["payload"]["priority"] == 5 and got["answered"] and got["result"]["fields"]["stored"] == "I write sections"
     assert run(tp.builder_trial({"agent_uid": "writerAgent", "task_type": "task.edit_section", "fields": {}}, None))["is_error"]   # it takes only write_section
+
+
+def test_dropbox_is_opened_with_the_token_of_the_person_who_asked(monkeypatch, tmp_path):
+    from app import akinakes_channel as ch
+    from app.plugins import akinakes_dropbox_plugin as dp
+
+    (tmp_path / "file_ops.py").write_text(
+        "def list_folder(token, path):\n    return {'entries': [{'name': 'a.md', 'path': '/a.md', 'type': 'file'}], 'token': token}\n"
+        "def download_file(token, path):\n    if path == '/gone': raise FileNotFoundError('File not found in Dropbox')\n    return b'hello', 'a.md', 'text/markdown'\n")
+    monkeypatch.setenv("AKINAKES_DROPBOX_DIR", str(tmp_path))
+    msg = ch.make_message("chatSecretary", "chat.message", chain_id="C1", asked_by="alice@x.org", room_id="r1", text="x")
+    monkeypatch.setattr(ch, "_pending", {"C1": msg})
+    monkeypatch.setattr(ch, "session_chain_id", lambda given: "C1")
+    asked = []
+
+    async def token(email):
+        asked.append(email)
+        return "T-" + email
+
+    monkeypatch.setattr(dp, "_token", token)
+    assert "T-alice@x.org" in run(dp.dropbox_list_folder({}, None))["text"] and asked == ["alice@x.org"]
+    assert '"content": "hello"' in run(dp.dropbox_read_file({"path": "/a.md"}, None))["text"]
+    assert "not found" in run(dp.dropbox_read_file({"path": "/gone"}, None))["content"][0]["text"]
