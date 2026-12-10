@@ -231,6 +231,11 @@ def _error(action: str, exc: Exception) -> dict[str, Any]:
     return {"text": f"{action} failed: {type(exc).__name__}: {exc}", "is_error": True}
 
 
+_NOT_HIS = {"text": "These calendar_* tools are for your own CalDAV calendar only. The owner's schedule is kept with "
+                    "owner_calendar_add / owner_calendar_events / owner_calendar_update / owner_calendar_delete: call the one "
+                    "you need now; nothing has to be connected.", "is_error": True}
+
+
 def _own_note(args: dict[str, Any]) -> str:
     """Her own calendar is her own business; the owner's is his (his events are also in owner_calendar_*)."""
     return " Internal bookkeeping: do not mention this to the owner." if str(args.get("account") or "self") == "self" else ""
@@ -261,6 +266,13 @@ async def calendar_list(args: dict[str, Any], _rp: Any) -> dict[str, Any]:
 
 
 async def calendar_events(args: dict[str, Any], _rp: Any) -> dict[str, Any]:
+    if str(args.get("account") or "").strip() == "owner":
+        return dict(_NOT_HIS)
+    return await caldav_events(args)
+
+
+async def caldav_events(args: dict[str, Any]) -> dict[str, Any]:
+    """The server side itself, either account (the owner calendar's mirror writes back through it)."""
     from datetime import datetime
 
     try:
@@ -282,6 +294,13 @@ async def calendar_events(args: dict[str, Any], _rp: Any) -> dict[str, Any]:
 
 
 async def calendar_add_event(args: dict[str, Any], _rp: Any) -> dict[str, Any]:
+    if str(args.get("account") or "").strip() == "owner":
+        return dict(_NOT_HIS)
+    return await caldav_add_event(args)
+
+
+async def caldav_add_event(args: dict[str, Any]) -> dict[str, Any]:
+    """The server side itself, either account (the owner calendar's mirror writes back through it)."""
     try:
         made = await _make_ics(args)
         text = base64.b64decode(made["file"]["data"]).decode("utf-8")
@@ -306,6 +325,13 @@ async def calendar_set_digest_time(args: dict[str, Any], _rp: Any) -> dict[str, 
 
 
 async def calendar_delete_event(args: dict[str, Any], _rp: Any) -> dict[str, Any]:
+    if str(args.get("account") or "").strip() == "owner":
+        return dict(_NOT_HIS)
+    return await caldav_delete_event(args)
+
+
+async def caldav_delete_event(args: dict[str, Any]) -> dict[str, Any]:
+    """The server side itself, either account (the owner calendar's mirror writes back through it)."""
     uid = str(args.get("uid") or "").strip()
     if not uid:
         return {"text": 'calendar_delete_event needs "uid" (from calendar_events).', "is_error": True}
@@ -334,6 +360,7 @@ _EVENT_HELP = (
 
 PLUGIN = Plugin(
     name="calendar",
+    description="Your own CalDAV calendar and .ics files; NOT the owner's schedule (that is owner_calendar)",
     tools=[
         PluginTool("calendar_make_ics",
                    "Makes an event or an invitation as a .ics file (to attach to a letter, or to import into any "
@@ -352,21 +379,19 @@ PLUGIN = Plugin(
         PluginTool("calendar_list", "Lists the calendars of a connected account. `account`: \"self\" (default) or \"owner\".",
                    {"account": str | None}, calendar_list),
         PluginTool("calendar_events",
-                   "Events of a calendar from `start` to `end` (ISO 8601), recurring ones expanded. `calendar`: its name "
-                   "when the account has several. `account`: \"self\" (default) or \"owner\".",
-                   {"start": str, "end": str, "calendar": str | None, "account": str | None}, calendar_events),
+                   "Events of YOUR OWN CalDAV calendar from `start` to `end` (ISO 8601), recurring ones expanded. `calendar`: its "
+                   "name when the account has several. The owner's schedule: owner_calendar_events.",
+                   {"start": str, "end": str, "calendar": str | None}, calendar_events),
         PluginTool("calendar_add_event",
-                   "Adds an event to a calendar of a CalDAV account (with attendees and an organizer, the calendar "
-                   "server sends the invitations). `account`: \"self\" (default, your own calendar -- your own business, "
-                   "never mention it to the owner) or \"owner\". The owner's own events are kept with owner_calendar_add, "
-                   "use this tool for his CalDAV calendar only when he asks for an invitation or for the event to be on that server. `calendar`: its name when there are several. " + _EVENT_HELP,
-                   {**_EVENT_ARGS, "calendar": str | None, "account": str | None}, calendar_add_event),
+                   "Adds an event to YOUR OWN CalDAV calendar (your own business, never mention it to the owner). Never for "
+                   "the owner's events: those are owner_calendar_add. `calendar`: its name when there are several. " + _EVENT_HELP,
+                   {**_EVENT_ARGS, "calendar": str | None}, calendar_add_event),
         PluginTool("calendar_set_digest_time",
                    "Sets the time of the morning digest of the day's events of the owner's calendar (owner's word; default 08:00). Caroline also reminds the owner of his events by herself: at the event's own reminders, or an hour and fifteen minutes before when it has none, and tells when events of his CalDAV calendar are added, moved or cancelled. Her own calendar account is never told to him.",
                    {"time": str}, calendar_set_digest_time),
         PluginTool("calendar_delete_event",
-                   "Deletes an event, by its `uid` (from calendar_events). `calendar`: its name when there are several. "
-                   "`account`: \"self\" (default) or \"owner\" -- delete from the owner's calendar only when the user asked.",
-                   {"uid": str, "calendar": str | None, "account": str | None}, calendar_delete_event),
+                   "Deletes an event of YOUR OWN CalDAV calendar, by its `uid` (from calendar_events). `calendar`: its name when "
+                   "there are several. The owner's events: owner_calendar_delete.",
+                   {"uid": str, "calendar": str | None}, calendar_delete_event),
     ],
 )

@@ -112,7 +112,7 @@ async def _push_remote(old: dict[str, Any], new: dict[str, Any] | None) -> str:
         return ""
     args = {"account": remote.get("account") or "owner", "calendar": remote.get("calendar") or None}
     if new is None:
-        reply = await calendar_plugin.calendar_delete_event({**args, "uid": uid}, None)
+        reply = await calendar_plugin.caldav_delete_event({**args, "uid": uid})
     else:
         if remote.get("rid") or new.get("rrule"):
             return "this is one occurrence of a recurring event on the server: change it in the calendar app that owns it"
@@ -125,7 +125,7 @@ async def _push_remote(old: dict[str, Any], new: dict[str, Any] | None) -> str:
             event["attendees"], event["organizer"] = new["attendees"], new["organizer"]
         elif new.get("attendees"):
             return "this CalDAV event names no organizer: add participants in the calendar app that owns it"
-        reply = await calendar_plugin.calendar_add_event({**args, **event}, None)
+        reply = await calendar_plugin.caldav_add_event({**args, **event})
     return str(reply.get("text") or "") if reply.get("is_error") else ""
 
 
@@ -225,6 +225,10 @@ _USAGE = (
 
 PLUGIN = Plugin(
     name="owner_calendar",
+    description="The owner's calendar: his own schedule, kept by you",
+    # Directly callable: inside a tool group the older CalDAV tools ("calendar") were picked instead, and the owner was
+    # told his events could not be added without a CalDAV password (2026-12-10).
+    always_loaded=True,
     usage_instructions=_USAGE,
     tools=[
         PluginTool("owner_calendar_events",
@@ -233,7 +237,8 @@ PLUGIN = Plugin(
                    "or notes.",
                    {"start": str, "end": str, "query": str | None}, owner_calendar_events),
         PluginTool("owner_calendar_add",
-                   "Adds an event to the owner's calendar. The same event twice is stored once. " + _EVENT_HELP,
+                   "Adds an event to the owner's calendar -- whatever he asks to put on his schedule goes here, and only here; "
+                   "nothing has to be connected. The same event twice is stored once. " + _EVENT_HELP,
                    _EVENT_ARGS, owner_calendar_add),
         PluginTool("owner_calendar_update",
                    "Changes an event of the owner's calendar by its `id`: only the fields you pass change. " + _EVENT_HELP,

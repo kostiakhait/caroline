@@ -918,7 +918,9 @@ def event_memory_check_first_instruction() -> str:
     return (
         "When the user asks about HIS OWN schedule -- a meeting, an appointment, a deadline, what is on, when he is "
         "free -- call owner_calendar_events FIRST: his calendar is the one place his own events live (whatever way "
-        "they reached you). Only for something YOU arranged for your own work -- anything you scheduled a reminder "
+        "they reached you). Whatever he asks to put on his schedule goes there with owner_calendar_add: nothing has to "
+        "be connected, and never into another calendar (CalDAV, Google, Outlook, an app connector) unless he names that "
+        "calendar. Only for something YOU arranged for your own work -- anything you scheduled a reminder "
         "for -- call event_memory_recall, before searching Notes or reconstructing it from old conversation. Setting "
         "or cancelling your own reminders and recording events there is your internal business: never tell the user "
         "about it. You don't need to log anything in event memory yourself for reminders -- schedule_reminder "

@@ -137,3 +137,12 @@ def test_not_connected_says_how_to_connect(monkeypatch, server, tmp_path):
     monkeypatch.setattr(c, "_find_vault_note", no_note)
     text = run(c.calendar_list({"account": "owner"}, None))["text"]
     assert 'calendar_connect(account="owner"' in text
+
+
+def test_the_owners_events_are_not_kept_with_these_tools(account):
+    for tool, args in ((c.calendar_add_event, {"title": "x", "start": "2026-11-03T15:00"}),
+                       (c.calendar_events, {"start": "2026-11-01T00:00", "end": "2026-11-30T00:00"}),
+                       (c.calendar_delete_event, {"uid": "u1"})):
+        reply = run(tool({**args, "account": "owner"}, None))
+        assert reply["is_error"] and "owner_calendar_add" in reply["text"]
+    assert not account.list[0].saved and not account.list[0].events[0].deleted

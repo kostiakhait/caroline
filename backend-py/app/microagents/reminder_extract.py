@@ -47,7 +47,8 @@ _PROMPT = (
     "links, and anything else used within minutes or hours of arriving. If you still list such a thing, set "
     "\"one_time_credential\" to true.\n"
     "For each item give: \"note\" -- the event's title, in one clear sentence in the language of the text, "
-    "with who/where/the link or phone if the text has it, understandable by itself weeks later (names, not \"the "
+    "with who/where/the link or phone if the text has it, WITHOUT the date and time words (no \"tomorrow at 12:30\": "
+    "the calendar shows when), understandable by itself weeks later (names, not \"the "
     "birthday\" or \"the letter\"). The title is read by the OWNER: it names the event or what is due, and is never an "
     "order or request to the secretary (no \"check the status of ...\", \"inform the owner ...\"); \"start_iso\" -- when "
     "the event itself begins, with the UTC offset of the owner's time zone, and in the future; for a deadline or an "
@@ -115,7 +116,7 @@ def verify_reminder_extract(input: Any, output: Any) -> Optional[str]:
 def llm_agents() -> List["M.Agent"]:
     return [
         M.Agent(
-            REMINDER_EXTRACT, "4",
+            REMINDER_EXTRACT, "5",
             "Finds significant dated events and deadlines in a message or letter, for the owner's calendar.",
             input_schema=_object({"text": _STRING, "source": _STRING, "now": _STRING, "context": _STRING}, required=["text"]),
             output_schema=_object({"reminders": {"type": "array", "items": {"type": "object"}}}),

@@ -151,19 +151,19 @@ def test_a_mirrored_event_is_changed_on_the_server_and_refused_when_the_server_r
     event, _ = uc.add(ws, {"title": "Mirrored", "start": _at(hours=2), "remote": {"account": "owner", "uid": "srv-1", "rid": "", "calendar": "Main"}})
     sent = []
 
-    async def refuse(args, _rp):
+    async def refuse(args):
         sent.append(("delete", args))
         return {"text": "Deleting the event failed: 403", "is_error": True}
 
-    monkeypatch.setattr(calendar_plugin, "calendar_delete_event", refuse)
+    monkeypatch.setattr(calendar_plugin, "caldav_delete_event", refuse)
     refused = asyncio.run(plugin.owner_calendar_delete({"id": event["id"]}, None))
     assert refused["is_error"] and uc.get(ws, event["id"]) is not None and sent[0][1]["uid"] == "srv-1"
 
-    async def accept(args, _rp):
+    async def accept(args):
         sent.append(("delete", args))
         return {"text": "Deleted the event srv-1."}
 
-    monkeypatch.setattr(calendar_plugin, "calendar_delete_event", accept)
+    monkeypatch.setattr(calendar_plugin, "caldav_delete_event", accept)
     assert not asyncio.run(plugin.owner_calendar_delete({"id": event["id"]}, None)).get("is_error")
     assert uc.get(ws, event["id"]) is None
 
@@ -202,3 +202,16 @@ def test_a_digest_is_not_told_in_the_afternoon(tmp_path):
     assert not any("digest" in n for n in told)
     asyncio.run(cw.tick(ws, told.append, now=NOW.replace(hour=14, minute=5), sync=False))
     assert not any("digest" in n for n in told)                                          # and it is not made up for later today
+
+
+def test_adding_on_request_takes_over_what_was_read_in_the_background(tmp_path):
+    ws = str(tmp_path)
+    auto, _ = uc.add(ws, {"auto": True, "title": "Отвести Мишу к психологу завтра в 13:00", "start": _at(days=1)})
+    event, created = uc.add(ws, {"title": "Миша к психологу", "start": auto["start"]})
+    assert not created and event["id"] == auto["id"] and event["title"] == "Миша к психологу"
+    assert len(uc.all_events(ws)) == 1
+
+
+def test_the_calendar_tools_are_directly_callable():
+    from app.plugins import owner_calendar_plugin
+    assert owner_calendar_plugin.PLUGIN.always_loaded

@@ -124,7 +124,7 @@ def _fields_of(item: dict[str, Any], source: str) -> dict[str, Any]:
     """The calendar event an extracted item describes."""
     from app import user_calendar
 
-    fields: dict[str, Any] = {"title": str(item["note"]).strip(), "start": str(item["start_iso"]).strip(),
+    fields: dict[str, Any] = {"auto": True, "title": str(item["note"]).strip(), "start": str(item["start_iso"]).strip(),
                               "allDay": bool(item.get("all_day")), "location": str(item.get("location") or "").strip(),
                               "source": _source_kind(source)}
     if str(item.get("end_iso") or "").strip():

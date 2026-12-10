@@ -371,17 +371,42 @@ def find_same(workspace_dir: str, event: dict[str, Any]) -> dict[str, Any] | Non
     return None
 
 
+def _stems(text: str) -> set[str]:
+    return {w[:4] for w in _words(text) if len(w) > 3 and not w.isdigit()}
+
+
+def _found_by_itself(events: list[dict[str, Any]], event: dict[str, Any]) -> dict[str, Any] | None:
+    """The event the background reading stored from the very words that are now being added deliberately: marked
+    "auto", about the same time, with a word in common ("Мише к психологу" / "Отвести Мишу к психологу")."""
+    start = _start_dt(event)
+    for other in events:
+        if other.get("auto") and not other.get("rrule") and bool(other.get("allDay")) == bool(event.get("allDay")) \
+                and abs((_start_dt(other) - start).total_seconds()) <= (0 if event.get("allDay") else 30 * 60) \
+                and _stems(other["title"]) & _stems(event["title"]):
+            return other
+    return None
+
+
 def add(workspace_dir: str, fields: dict[str, Any]) -> tuple[dict[str, Any], bool]:
     """Stores a new event; returns (event, created). The same event stored already comes back as it is, created False.
     Raises ValueError for a bad field."""
     event = normalize(fields)
     with _lock:
+        if not fields.get("auto"):
+            events = _load(workspace_dir)
+            kept = _found_by_itself(events, event)
+            if kept is not None:   # the deliberate words and times replace the ones read in the background
+                kept.update({k: v for k, v in event.items() if v not in (None, "", []) and k != "source"})
+                kept.pop("auto", None)
+                kept["updatedAt"] = _now_iso()
+                _save(workspace_dir, events)
+                return kept, False
         same = find_same(workspace_dir, event)
         if same is not None:
             return same, False
         event["id"] = uuid.uuid4().hex
         event["createdAt"] = event["updatedAt"] = _now_iso()
-        for key in ("remote", "sent"):
+        for key in ("remote", "sent", "auto"):
             if fields.get(key):
                 event[key] = fields[key]
         events = _load(workspace_dir)
