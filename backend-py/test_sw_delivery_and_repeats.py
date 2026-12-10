@@ -35,7 +35,11 @@ def session(tmp_path, monkeypatch):
     async def nothing(*args, **kwargs):
         return False
 
+    async def kept(text, real_user_turn):
+        return text
+
     monkeypatch.setattr(s, "_reviewed", same)
+    monkeypatch.setattr(s, "_without_repeated_reminders", kept)      # its own gate, not this file's subject
     monkeypatch.setattr(s, "_check_permission_guard", nothing)
     monkeypatch.setattr("app.chat_session_mixins.small_model_turn._append_small_model_turn_to_session", lambda *a, **k: None)
     return s
@@ -116,11 +120,63 @@ def test_a_stopped_or_failed_turn_leaves_no_record(session):
 
 # --- the repeat gate ----------------------------------------------------------------------
 
+def stub_judge(monkeypatch, verdict):
+    """reply.repeat.check: what it was asked, and its verdict."""
+    asked = []
+
+    async def judge(earlier, new):
+        asked.append(new)
+        return verdict
+
+    monkeypatch.setattr("app.microagents.reply_repeat_check.says_nothing_new", judge)
+    return asked
+
+
 def test_a_repeated_reply_to_an_internal_message_is_not_shown(session, monkeypatch):
     stub_verifier(monkeypatch, None)
+    asked = stub_judge(monkeypatch, True)
     dl.append(session.workspace_dir, "2", dl.ASSISTANT, SHOWN, dl.SHOWN)
     finish(session, REPEAT, real=False)
-    assert texts(session) == []
+    assert texts(session) == [] and asked == [REPEAT]
+
+
+# 2026-12-10, live: the owner dictated three points of a letter; each was acknowledged, then the letter itself was
+# withheld three times as a repeat of the acknowledgements while the completeness check kept asking for it.
+POINTS = "Поняла: завтра утром ты привезёшь Мишель. Куртки дети оставили у Оксаны в прошлый раз, рюкзаки попробуете вычистить."
+LETTER = "Оксана, здравствуйте.\n\nЗавтра утром привезу Мишель. Куртки дети в прошлый раз оставили у вас. Рюкзаки попробуем вычистить.\n\nКонстантин"
+
+
+def test_equal_words_alone_do_not_withhold_a_draft(session, monkeypatch):
+    stub_verifier(monkeypatch, None)
+    asked = stub_judge(monkeypatch, False)
+    dl.append(session.workspace_dir, "2", dl.ASSISTANT, POINTS, dl.SHOWN)
+    assert session._recent_repeat_of(LETTER) is True                 # the words are the same ...
+    finish(session, LETTER, real=False)
+    assert texts(session) == [LETTER] and asked == [LETTER]          # ... the judge decides, and a draft is new
+
+
+def test_content_a_check_found_missing_is_never_withheld(session, monkeypatch):
+    stub_verifier(monkeypatch, None)
+    asked = stub_judge(monkeypatch, True)
+    dl.append(session.workspace_dir, "2", dl.ASSISTANT, POINTS, dl.SHOWN)
+    session._owe_content()                                           # the completeness check asked for it
+    session._take_owed_content(False, new_turn=True)                 # the internal turn that answers it
+    finish(session, LETTER, real=False)
+    assert texts(session) == [LETTER] and asked == []
+    session._take_owed_content(False, new_turn=True)                 # the next internal turn is judged as before
+    finish(session, LETTER, real=False)
+    assert texts(session) == [LETTER] and asked == [LETTER]
+
+
+def test_a_quoted_draft_not_shown_yet_is_never_withheld(session, monkeypatch):
+    stub_verifier(monkeypatch, None)
+    asked = stub_judge(monkeypatch, True)
+    dl.append(session.workspace_dir, "2", dl.ASSISTANT, POINTS, dl.SHOWN)
+    draft = "Письмо:\n\n> " + LETTER.replace("\n", "\n> ") + "\n\nОтправить от твоего имени?"
+    finish(session, draft, real=False)
+    assert texts(session) == [draft] and asked == []
+    finish(session, draft, real=False)                               # the same draft again is judged
+    assert texts(session) == [draft] and asked == [draft]
 
 
 def test_the_user_always_gets_the_answer_even_if_it_repeats(session, monkeypatch):
@@ -132,6 +188,7 @@ def test_the_user_always_gets_the_answer_even_if_it_repeats(session, monkeypatch
 
 def test_an_internal_reply_about_another_matter_is_shown(session, monkeypatch):
     stub_verifier(monkeypatch, None)
+    stub_judge(monkeypatch, False)
     dl.append(session.workspace_dir, "2", dl.ASSISTANT, SHOWN, dl.SHOWN)
     finish(session, "Письмо Оксане отправлено, копия сохранена в Отправленных.", real=False)
     assert len(texts(session)) == 1

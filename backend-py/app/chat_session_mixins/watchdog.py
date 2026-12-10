@@ -335,6 +335,7 @@ class WatchdogMixin:
         if action != "up":
             return
         self._awaiting_post_turn_check_reply = True
+        self._owe_content()
         self.inject_proactive(f"{nudge}\n\nAn independent check found: {note or 'the work is not finished'}.")
     # edition:end
     async def _check_hang(self) -> None:

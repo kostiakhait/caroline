@@ -143,6 +143,11 @@ def _stub_the_pipeline(session, monkeypatch):
 
 def test_a_repeated_reply_to_an_internal_message_is_dropped_but_a_real_answer_is_not(session, monkeypatch):
     _stub_the_pipeline(session, monkeypatch)
+
+    async def judge(earlier, new):      # reply.repeat.check confirms what the equal words suggest
+        return True
+
+    monkeypatch.setattr("app.microagents.reply_repeat_check.says_nothing_new", judge)
     dl.append(session.workspace_dir, "2", dl.ASSISTANT, SHOWN, dl.SHOWN)
     session.pending_is_real_user = False
     assert run(session._translate_wire_visible_text(_wire(REPEAT))) is None          # the burst of reports of one finished job

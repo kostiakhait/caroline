@@ -25,7 +25,9 @@ _PROMPT = (
     "An assistant is about to show its user a NEW message. EARLIER is what the user was just shown. Decide: does NEW "
     "only say again what EARLIER already said -- the same acknowledgement, answer, promise or question, in whatever "
     "words or language -- with nothing the user does not already know? A new fact, result, document, question or "
-    "change of state means it is NOT a repeat.\n\n"
+    "change of state means it is NOT a repeat. A draft or a written text (a letter, a message to someone, a document) "
+    "is NOT a repeat even when it is made of points EARLIER only acknowledged or listed -- unless EARLIER already "
+    "showed that same draft.\n\n"
     "EARLIER:\n<<<\n{earlier}\n>>>\n\nNEW:\n<<<\n{new}\n>>>\n\n"
     'Reply with JSON: {{"repeat": true}} or {{"repeat": false}}'
 )

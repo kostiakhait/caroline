@@ -246,7 +246,7 @@ class DialogueTranscriptMixin:
             is_silent = _NO_UPDATE_SENTINEL in text or _is_silent_reply_paraphrase(text)
             # A reply to an internal message (a finished background task, a check) that only repeats what the user was told
             # a moment ago is not shown (2026-10-26: one finished job was reported three times in 40 seconds).
-            if not is_silent and not self.pending_is_real_user and (self._recent_repeat_of(text) or await self._says_nothing_new(text)):
+            if not is_silent and await self._only_repeats(text, self.pending_is_real_user):
                 log_event("engine", "repeat_reply_suppressed", tab_id=self.tab_id, text=text[:300])
                 is_silent = True
             # Per explicit instruction (2026-10-13): current_language_name(tab_id)
@@ -483,6 +483,7 @@ class DialogueTranscriptMixin:
             return
         self._last_delivery_correction_at = now
         log_event("engine", "delivery_incomplete", tab_id=self.tab_id, missing=missing)
+        self._owe_content()
         pointer = result.get("pointer") or ""
         # Rewritten 2026-11-17 (explicit instruction): the note never orders new content. It only repairs a promise the
         # message itself made, and only when the user asked for that content; it never asks for a new draft or task.

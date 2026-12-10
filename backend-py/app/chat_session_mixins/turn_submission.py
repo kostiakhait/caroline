@@ -135,6 +135,7 @@ class TurnSubmissionMixin:
             self.current_turn_started_at_ms = time.time() * 1000
             self._turn_last_visible_text = None
             self._turn_tool_call_count = 0
+        self._take_owed_content(is_real_user, new_turn=is_real_user or not self.turn_pending)
         # Same "only a genuinely new turn" guard as pending_is_real_user
         # just above -- see current_turn_suppress_narration's own __init__
         # comment for why this must never retroactively silence narration
@@ -490,6 +491,7 @@ class TurnSubmissionMixin:
             if is_real_user:
                 self.turn_is_voice = self.turn_is_voice or is_voice
             log_event("engine", "small_model_live_comment_queued", tab_id=self.tab_id, text_len=len(text), is_real_user=is_real_user)
+            self._take_owed_content(is_real_user, new_turn=False)
             self.small_model_pending_comments.append(text if is_real_user else f"{_SYNTHETIC_TURN_MARKER}{text}")
             return
         self._start_small_model_turn(text, attachments, is_real_user, is_voice, suppress_narration, request_text, relay)
