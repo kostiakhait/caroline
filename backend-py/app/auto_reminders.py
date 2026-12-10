@@ -1,16 +1,20 @@
-"""Automatic reminders from the owner's dialogue and from the correspondence (2026-11-20, owner's order): significant
-events are never left to chance. A reminder is set at once (no question), and the owner gets one line about it.
+"""Events of the owner's life, found by themselves (2026-11-20, owner's order; 2026-12-09: they go into his calendar).
+
+Significant events are never left to chance. What the owner says in the dialogue, a letter or a messenger note Caroline
+read, is judged (reminder.extract); an event it holds is put into the owner's calendar (app/user_calendar.py) -- the one
+place his own events live; the calendar watch reminds of it (app/calendar_watch.py). Nothing is announced: the owner
+sees it in his calendar, and is reminded when the time comes.
 
 2026-12-04, owner: too many junk reminders. The owner's message is judged together with the dialogue before it (an order
-to do something now, a quote of Caroline's report, a thing reported done is no reminder); of a messenger note only the
+to do something now, a quote of Caroline's report, a thing reported done is no event); of a messenger note only the
 correspondents' own words are judged, never Caroline's instructions to herself; a one-time code or a short-lived
-sign-in or password link never becomes a reminder; the notice says it is the owner who will be reminded, and when.
+sign-in or password link never becomes an event.
 
 Flow: the text (a message of the owner; a letter or messenger note Caroline read) -> reminder.extract judges what is
-significant -> code schedules each through the scheduler (whose reminder.advisor refuses a duplicate of an existing
-reminder) -> one notice line to the tab's window. A text is looked at once: its hash is remembered
-(<workspace>/auto-reminders-seen.json). Fail-open and silent on any error: a missed auto-reminder is a missed
-convenience, never a broken turn."""
+significant -> code stores each in the calendar (an event already there is not stored twice: by its time and title, and
+by reminder.advisor for the same thing told in other words). A text is looked at once: its hash is remembered
+(<workspace>/auto-reminders-seen.json). Fail-open and silent on any error: a missed event is a missed convenience,
+never a broken turn."""
 
 from __future__ import annotations
 
@@ -18,7 +22,7 @@ import asyncio
 import hashlib
 import json
 import re
-from datetime import datetime
+from datetime import datetime, timedelta
 from pathlib import Path
 from typing import Any
 
@@ -99,11 +103,6 @@ def is_credential(item: dict[str, Any]) -> bool:
     return item.get("one_time_credential") is True or bool(_CREDENTIAL_LINK.search(str(item.get("note") or "")))
 
 
-def _notice_line(item: dict[str, Any]) -> str:
-    when = datetime.fromisoformat(item["remind_at_iso"]).astimezone().strftime("%Y-%m-%d %H:%M")
-    return f"⏰ I will remind you on {when}: {item['note']} ({item['event']})."
-
-
 async def _extract(text: str, source: str, context: str = "") -> list[dict[str, Any]]:
     from app.microagents.reminder_extract import REMINDER_EXTRACT
     from app.plugins.voice_api import _run_local_microagent
@@ -116,31 +115,54 @@ async def _extract(text: str, source: str, context: str = "") -> list[dict[str, 
     return [i for i in items if isinstance(i, dict)] if isinstance(items, list) else []
 
 
-async def _notice(tab_id: str, lines: list[str]) -> None:
-    """One short line per set reminder, in the owner's language, into the tab's window."""
-    from app.chat_session_shared import current_language_name, get_owner_profile, get_persona_gender
-    from app.plugins.voice_api import translate_text
-    from app.session_context import get_send_for_tab
-    from app.workspace_dir import WORKSPACE_DIR
+def _source_kind(source: str) -> str:
+    text = source.lower()
+    return "dialogue" if "owner to the secretary" in text else "message" if "correspondent" in text else "letter"
 
-    send = get_send_for_tab(tab_id)
-    if send is None or not lines:
-        return
-    text = "\n".join(lines)
-    try:
-        text = await translate_text(text, current_language_name(tab_id), gender=get_persona_gender(WORKSPACE_DIR),
-                                    addressee_gender=get_owner_profile(WORKSPACE_DIR).gender) or text
-    except Exception:  # noqa: BLE001 -- the English line is still better than none
-        pass
-    wire = {"type": "assistant", "message": {"content": [{"type": "text", "text": text}]}}
-    await send({"type": "sdk_message", "message": wire, "isVoice": False, "isDeliveryReport": True})
+
+def _fields_of(item: dict[str, Any], source: str) -> dict[str, Any]:
+    """The calendar event an extracted item describes."""
+    from app import user_calendar
+
+    fields: dict[str, Any] = {"title": str(item["note"]).strip(), "start": str(item["start_iso"]).strip(),
+                              "allDay": bool(item.get("all_day")), "location": str(item.get("location") or "").strip(),
+                              "source": _source_kind(source)}
+    if str(item.get("end_iso") or "").strip():
+        fields["end"] = str(item["end_iso"]).strip()
+    remind = str(item.get("remind_at_iso") or "").strip()
+    if remind and not fields["allDay"]:
+        start = user_calendar.parse_moment(fields["start"])
+        minutes = round((start - user_calendar.parse_moment(remind)).total_seconds() / 60)
+        if minutes >= 0:
+            fields["alarms"] = [minutes]
+    return fields
+
+
+async def _already_there(workspace_dir: str, fields: dict[str, Any]) -> bool:
+    """The same event stored already -- by its time and title, or, when one is near in time, by what reminder.advisor
+    makes of the two (the same thing in other words, in another language)."""
+    from app import user_calendar
+    from app.plugins.scheduler_plugin import _advise
+
+    event = user_calendar.normalize(fields)
+    if user_calendar.find_same(workspace_dir, event) is not None:
+        return True
+    start = user_calendar.parse_moment(event["start"])
+    start = start if isinstance(start, datetime) else datetime.combine(start, datetime.min.time()).astimezone()
+    near = user_calendar.expand(workspace_dir, start - timedelta(hours=36), start + timedelta(hours=36))
+    if not near:
+        return False
+    pending = [{"id": o["id"], "note": o["title"] + (f" ({o['location']})" if o["location"] else ""), "dueAtIso": o["start"]} for o in near]
+    advice = await _advise(f"{event['title']}" + (f" ({event['location']})" if event["location"] else ""),
+                           f"once at {event['start']}", pending)
+    return bool(advice and advice.get("decision") == "update")
 
 
 async def consider(text: str, source: str, tab_id: str | None, workspace_dir: str | None = None,
                    owners_message: bool = False) -> int:
-    """Looks at one text; returns how many reminders were set. Never raises."""
+    """Looks at one text; returns how many events were put into the calendar. Never raises."""
     try:
-        from app.plugins.scheduler_plugin import schedule_reminder
+        from app import user_calendar
         from app.workspace_dir import WORKSPACE_DIR
 
         ws = workspace_dir or WORKSPACE_DIR
@@ -148,21 +170,20 @@ async def consider(text: str, source: str, tab_id: str | None, workspace_dir: st
             return 0
         context = recent_dialogue(ws, tab_id, text) if owners_message else ""
         items = await _extract(text, source, context)
-        notices = []
+        added = 0
         for item in items:
             if is_credential(item):
                 log_event("engine", "auto_reminder_credential_dropped", tab_id=tab_id, source=source[:60])
                 continue
-            reply = await schedule_reminder({"due_at_iso": item["remind_at_iso"], "note": item["note"], "event_type": "user",
-                                             "priority": "priority"}, None)
-            ok = not reply.get("is_error") and str(reply.get("text", "")).startswith("Scheduled")
-            log_event("engine", "auto_reminder", tab_id=tab_id, source=source[:60], ok=ok, when=item["remind_at_iso"],
-                      note=item["note"][:200], result=str(reply.get("text"))[:160])
-            if ok:
-                notices.append(_notice_line(item))
-        if notices and tab_id:
-            await _notice(tab_id, notices)
-        return len(notices)
+            fields = _fields_of(item, source)
+            if await _already_there(ws, fields):
+                log_event("engine", "auto_event_already_in_calendar", tab_id=tab_id, source=source[:60], note=fields["title"][:200])
+                continue
+            event, created = user_calendar.add(ws, fields)
+            added += 1 if created else 0
+            log_event("engine", "auto_event_added", tab_id=tab_id, source=source[:60], created=created, when=event["start"],
+                      note=event["title"][:200])
+        return added
     except Exception as exc:  # noqa: BLE001
         log_event("engine", "auto_reminder_failed", tab_id=tab_id, error=str(exc)[:200], error_type=type(exc).__name__)
         return 0

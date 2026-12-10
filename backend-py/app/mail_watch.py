@@ -71,7 +71,7 @@ def note_for(address: str, role: str, letter: dict[str, Any]) -> str:
 
 
 async def tick(workspace_dir: str, deliver: Callable[[str], None], list_messages: Any = None,
-               latest_uid: Any = None) -> None:
+               latest_uid: Any = None, calendar_parts: Any = None) -> None:
     """One reading of every mailbox: a cheap look at its newest uid, and the list only when something came."""
     from app import mail_reports
 
@@ -79,6 +79,8 @@ async def tick(workspace_dir: str, deliver: Callable[[str], None], list_messages
         from app.plugins.email_plugin import email_list_messages as list_messages
     if latest_uid is None:
         from app.plugins.email_plugin import email_latest_uid as latest_uid
+    if calendar_parts is None:
+        from app.plugins.email_plugin import email_calendar_parts as calendar_parts
     state = _load(workspace_dir)
     for address, role, creds in mailboxes(workspace_dir):
         last = state.get(address)
@@ -105,6 +107,12 @@ async def tick(workspace_dir: str, deliver: Callable[[str], None], list_messages
             log_event("engine", "mail_watch_initialized", address=address, newest_uid=state[address])
             continue
         fresh = [m for m in letters if str(m.get("uid", "")).isdigit() and int(m["uid"]) > int(last)]
+        if role == "owner":   # invitations and answers reach his calendar whether or not the letter is important
+            for letter in fresh:
+                try:
+                    await calendar_parts({**creds, "folder": FOLDER, "uid": int(letter["uid"])}, None)
+                except Exception as exc:  # noqa: BLE001
+                    log_event("engine", "mail_watch_calendar_failed", address=address, error=f"{type(exc).__name__}: {exc}"[:200])
         told = [m for m in sorted(fresh, key=lambda m: int(m["uid"])) if m.get("important") and m.get("reportCode") == "new"]
         for letter in told:
             deliver(note_for(address, role, letter))

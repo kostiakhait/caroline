@@ -916,11 +916,13 @@ def event_memory_check_first_instruction() -> str:
     event_memory_* tool is actually in play (event_memory_plugin.py's own
     usage_instructions)."""
     return (
-        "When the user asks about something YOU arranged yourself -- a meeting, an appointment, anything you "
-        "scheduled a reminder for -- call event_memory_recall FIRST, before searching Notes or trying to "
-        "reconstruct it from old conversation. Unlike list_reminders, it still shows things whose reminder has "
-        "already fired. You don't need to log anything there yourself for reminders -- schedule_reminder already "
-        "does that automatically every time."
+        "When the user asks about HIS OWN schedule -- a meeting, an appointment, a deadline, what is on, when he is "
+        "free -- call owner_calendar_events FIRST: his calendar is the one place his own events live (whatever way "
+        "they reached you). Only for something YOU arranged for your own work -- anything you scheduled a reminder "
+        "for -- call event_memory_recall, before searching Notes or reconstructing it from old conversation. Setting "
+        "or cancelling your own reminders and recording events there is your internal business: never tell the user "
+        "about it. You don't need to log anything in event memory yourself for reminders -- schedule_reminder "
+        "already does that automatically every time."
     )
 
 

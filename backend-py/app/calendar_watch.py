@@ -1,8 +1,8 @@
-"""The calendar watch: Caroline as the owner's calendar (owner's order, 2026-12-02).
+"""The calendar watch: Caroline as the owner's calendar (owner's order, 2026-12-02; 2026-12-09).
 
-Nothing used to read the connected calendars unless the model was asked to: she never reminded of a meeting in them.
-Now every connected CalDAV account (the owner's and her own, app/plugins/calendar_plugin.py) is read every few
-minutes, and the owner is told:
+The owner's calendar is app/user_calendar.py -- the one source of truth for his own events, however they reached her.
+His CalDAV calendar (app/plugins/calendar_plugin.py, account "owner") is read every few minutes and mirrored into it;
+her own CalDAV account is her own business and is never read out to him. From the calendar, the owner is told:
 
   * at each reminder the event itself carries (its VALARMs, as a calendar app would);
   * for an event with none: an hour before and fifteen minutes before it starts (owner's choice);
@@ -29,6 +29,9 @@ from app.logging_setup import log_event
 DEFAULT_LEADS = (timedelta(hours=1), timedelta(minutes=15))
 LOOK_BACK = timedelta(days=1)
 FIRED_KEEP = timedelta(days=3)
+LATE_AT_START = timedelta(minutes=10)   # a reminder at the very start still comes this long after it
+DIGEST_LATE = timedelta(hours=4)        # later than this after its time the day's digest is skipped
+LOCAL_EVERY_S = 30.0                    # the owner's own calendar is read from disk this often
 
 
 def _path(workspace_dir: str) -> Path:
@@ -81,6 +84,13 @@ def _local(value: Any) -> datetime | date:
     return value
 
 
+def _person(value: Any) -> dict[str, str]:
+    address = str(value)
+    address = address[7:] if address.lower().startswith("mailto:") else address
+    params = getattr(value, "params", {}) or {}
+    return {"email": address, "name": str(params.get("CN") or ""), "status": str(params.get("PARTSTAT") or "").lower()}
+
+
 def events_from_ics(text: str | bytes, calendar_name: str = "") -> list[dict[str, Any]]:
     """Every VEVENT of a calendar object: uid, rid (recurrence id, "" for a single event), summary, location, start,
     end (aware local datetimes, or dates for all-day events), allDay, and alarms (the moments its VALARMs ring)."""
@@ -110,7 +120,15 @@ def events_from_ics(text: str | bytes, calendar_name: str = "") -> list[dict[str
                     alarms.append(base + value)
             elif isinstance(value, datetime):
                 alarms.append(_local(value))
-        out.append({"uid": str(comp.get("UID") or ""), "rid": rid, "summary": str(comp.get("SUMMARY") or "(no title)"),
+        listed = comp.get("ATTENDEE")
+        listed = [] if listed is None else listed if isinstance(listed, list) else [listed]
+        organizer = comp.get("ORGANIZER")
+        rrule = comp.get("RRULE")
+        out.append({"attendees": [_person(a) for a in listed],
+                    "organizer": _person(organizer) if organizer is not None else None,
+                    "sequence": int(comp.get("SEQUENCE") or 0),
+                    "rrule": rrule.to_ical().decode() if rrule is not None else "",
+                    "uid": str(comp.get("UID") or ""), "rid": rid, "summary": str(comp.get("SUMMARY") or "(no title)"),
                     "location": str(comp.get("LOCATION") or ""), "start": start, "end": end, "allDay": all_day,
                     "alarms": alarms, "calendar": calendar_name})
     return out
@@ -145,17 +163,21 @@ def _brief(event: dict[str, Any]) -> dict[str, str]:
 
 def due_reminders(events: list[dict[str, Any]], fired: dict[str, float], now: datetime,
                   leads: tuple[timedelta, ...] = DEFAULT_LEADS) -> list[tuple[str, dict[str, Any], datetime]]:
-    """(fired-key, event, moment) for every reminder whose moment has come and whose event has not started yet."""
+    """(fired-key, event, moment) for every reminder whose moment has come and whose event has not started yet -- or,
+    for a reminder at the very start (a reminder the owner asked for at a time), has started not long ago."""
     due = []
     for event in events:
         start = event["start"]
-        if event["allDay"] or not isinstance(start, datetime) or start <= now:
+        if event["allDay"] or not isinstance(start, datetime) or event.get("noReminder"):
             continue
         moments = event["alarms"] or [start - lead for lead in leads]
         for moment in moments:
             key = f"{_key(event)}|{start.isoformat()}|{moment.isoformat()}"
-            if moment <= now and key not in fired:
-                due.append((key, event, moment))
+            if moment > now or key in fired:
+                continue
+            if start <= now and not (moment >= start and now - moment <= LATE_AT_START):
+                continue
+            due.append((key, event, moment))
     return due
 
 
@@ -210,8 +232,10 @@ ACCOUNT_LABEL = {"owner": "the owner's calendar", "self": "your own calendar"}
 
 
 async def tick(workspace_dir: str, deliver: Callable[[str], None], read: Callable[..., list[dict[str, Any]]] | None = None,
-               now: datetime | None = None) -> None:
-    """One reading of every connected account, and whatever it calls for told to the owner."""
+               now: datetime | None = None, sync: bool = True) -> None:
+    """One look at the owner's calendar, and whatever it calls for told to him. `sync`: first read his CalDAV calendar
+    and bring it into the calendar (the local file is read every time, the server only now and then)."""
+    from app import user_calendar
     from app.plugins import calendar_plugin
 
     now = now or datetime.now().astimezone()
@@ -222,48 +246,50 @@ async def tick(workspace_dir: str, deliver: Callable[[str], None], read: Callabl
     ahead = timedelta(days=float(_setting(workspace_dir, "calendar.changes_ahead_days")))
     leads = _leads(workspace_dir)
     window_end_before = datetime.fromtimestamp(state.get("readAt") or now.timestamp()).astimezone() + ahead
-    all_events: list[dict[str, Any]] = []
     notes: list[str] = []
-    for account in calendar_plugin.ACCOUNTS:
-        creds = calendar_plugin._load_local(account)
-        if not creds or not all(creds.get(k) for k in ("url", "username", "password")):
-            continue
+    account = "owner"
+    creds = calendar_plugin._load_local(account) if sync else None
+    if creds and all(creds.get(k) for k in ("url", "username", "password")):
         try:
             events = await asyncio.to_thread(read, creds, now - LOOK_BACK, now + ahead)
-        except Exception as exc:  # noqa: BLE001 -- one account's trouble never stops the other
+        except Exception as exc:  # noqa: BLE001 -- a trouble with the server never stops the owner's own events
             log_event("engine", "calendar_watch_read_failed", account=account, error=f"{type(exc).__name__}: {exc}"[:200])
-            continue
-        for event in events:
-            event["account"] = account
-        all_events += events
-        for key, event, moment in due_reminders(events, fired, now, leads):
-            fired[key] = now.timestamp()
-            minutes = max(0, round((event["start"] - now).total_seconds() / 60))
-            late = (now - moment) > timedelta(minutes=10)
-            notes.append(
-                f"[Calendar reminder ({ACCOUNT_LABEL[account]}{', calendar ' + event['calendar'] if event['calendar'] else ''}): "
-                f"\"{event['summary']}\" starts at {event['start'].strftime('%H:%M')} ({_when(event['start'])}), in {minutes} "
-                f"minute(s){', at ' + event['location'] if event['location'] else ''}"
-                + (" -- this reminder is late: Caroline was not running at its moment" if late else "")
-                + ". Tell the owner now, in one short message.]")
-        if account in snapshots:
-            lines = changes(snapshots[account], events, now, window_end_before)
-            if lines:
-                notes.append(f"[Calendar changes in {ACCOUNT_LABEL[account]} since the last reading:\n- " + "\n- ".join(lines)
-                             + "\nTell the owner in one short message.]")
-        snapshots[account] = {_key(e): _brief(e) for e in events}
+            events = None
+        if events is not None:
+            counts = user_calendar.mirror(workspace_dir, account, events, now - LOOK_BACK, now + ahead)
+            if any(counts.values()):
+                log_event("engine", "calendar_watch_mirrored", account=account, **counts)
+            if account in snapshots:
+                lines = changes(snapshots[account], events, now, window_end_before)
+                if lines:
+                    notes.append(f"[Calendar changes in {ACCOUNT_LABEL[account]} since the last reading:\n- " + "\n- ".join(lines)
+                                 + "\nTell the owner in one short message.]")
+            snapshots[account] = {_key(e): _brief(e) for e in events}
+            state["readAt"] = now.timestamp()
+    all_events = user_calendar.to_watch_events(workspace_dir, now - LOOK_BACK, now + ahead)
+    for key, event, moment in due_reminders(all_events, fired, now, leads):
+        fired[key] = now.timestamp()
+        minutes = round((event["start"] - now).total_seconds() / 60)
+        late = (now - moment) > timedelta(minutes=10)
+        when = f"in {minutes} minute(s)" if minutes > 0 else "now"
+        notes.append(
+            f"[Calendar reminder ({ACCOUNT_LABEL[account]}): "
+            f"\"{event['summary']}\" starts at {event['start'].strftime('%H:%M')} ({_when(event['start'])}), {when}"
+            f"{', at ' + event['location'] if event['location'] else ''}"
+            + (" -- this reminder is late: Caroline was not running at its moment" if late else "")
+            + ". Tell the owner now, in one short message.]")
     hh, mm = (int(p) for p in digest_time(workspace_dir).split(":"))
     today = now.date()
     if state.get("digestDate") != today.isoformat() and (now.hour, now.minute) >= (hh, mm) \
-            and any(a in snapshots for a in calendar_plugin.ACCOUNTS):
-        lines = day_digest(all_events, today)
-        notes.append(f"[Morning calendar digest for {today.isoformat()}: "
-                     + ("\n- " + "\n- ".join(lines) if lines else "no events today")
-                     + "\nTell the owner in one short message: the day's events in order.]")
+            and (account in snapshots or user_calendar.has_any(workspace_dir)):
+        if now - now.replace(hour=hh, minute=mm, second=0, microsecond=0) <= DIGEST_LATE:   # a morning digest is not an afternoon one
+            lines = day_digest(all_events, today)
+            notes.append(f"[Morning calendar digest for {today.isoformat()}: "
+                         + ("\n- " + "\n- ".join(lines) if lines else "no events today")
+                         + "\nTell the owner in one short message: the day's events in order.]")
         state["digestDate"] = today.isoformat()
     cutoff = (now - FIRED_KEEP).timestamp()
     state["fired"] = {k: v for k, v in fired.items() if v >= cutoff}
-    state["readAt"] = now.timestamp()
     save(workspace_dir, state)
     for note in notes:
         log_event("engine", "calendar_watch_told", note=note[:160])
@@ -276,14 +302,18 @@ def start_calendar_watch(workspace_dir: str, deliver: Callable[[str], None],
     from app.task_supervisor import supervise
 
     async def _loop() -> None:
+        next_sync = 0.0
         while True:
             if not ready():
                 await asyncio.sleep(10.0)
                 continue
+            due_sync = time.time() >= next_sync
             try:
-                await tick(workspace_dir, deliver)
+                await tick(workspace_dir, deliver, sync=due_sync)
             except Exception as exc:  # noqa: BLE001 -- a bad reading never kills the watch
                 log_event("engine", "calendar_watch_tick_failed", error=f"{type(exc).__name__}: {exc}"[:200])
-            await asyncio.sleep(float(_setting(workspace_dir, "calendar.check_every_minutes")) * 60)
+            if due_sync:
+                next_sync = time.time() + float(_setting(workspace_dir, "calendar.check_every_minutes")) * 60
+            await asyncio.sleep(LOCAL_EVERY_S)
 
     return supervise("calendar_watch", _loop)

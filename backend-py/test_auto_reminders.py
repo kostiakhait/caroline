@@ -1,4 +1,4 @@
-"""Automatic reminders (app/auto_reminders.py, microagents/reminder_extract.py). Run: python -m pytest test_auto_reminders.py -q"""
+"""Events found by themselves, into the owner's calendar (app/auto_reminders.py, microagents/reminder_extract.py). Run: python -m pytest test_auto_reminders.py -q"""
 
 import asyncio
 
@@ -21,56 +21,70 @@ def test_machine_text_and_scraps_are_skipped():
     assert ar.worth_looking_at(TEXT)
 
 
-def test_verify_wants_future_times_with_offsets():
-    ok = {"note": "Session with Anita at 1 PM", "remind_at_iso": "2026-11-20T12:15:00-05:00", "event": "Fri 1 PM"}
+def test_verify_wants_a_future_start_with_an_offset_or_a_date():
+    ok = {"note": "Session with Anita at 1 PM", "start_iso": "2026-11-20T13:00:00-05:00", "all_day": False, "event": "Fri 1 PM"}
     inp = {"now": NOW}
     assert rx.verify_reminder_extract(inp, {"reminders": [ok]}) is None
     assert rx.verify_reminder_extract(inp, {"reminders": []}) is None
-    assert rx.verify_reminder_extract(inp, {"reminders": [{**ok, "remind_at_iso": "2026-11-20T10:00:00-05:00"}]})   # past
-    assert rx.verify_reminder_extract(inp, {"reminders": [{**ok, "remind_at_iso": "2026-11-20T12:15:00"}]})        # no offset
+    assert rx.verify_reminder_extract(inp, {"reminders": [{**ok, "start_iso": "2026-11-20T10:00:00-05:00"}]})   # past
+    assert rx.verify_reminder_extract(inp, {"reminders": [{**ok, "start_iso": "2026-11-20T13:00:00"}]})        # no offset
     assert rx.verify_reminder_extract(inp, {"reminders": [ok] * 4})
+    deadline = {"note": "Visa form due", "start_iso": "2026-12-01", "all_day": True, "event": "1 Dec"}
+    assert rx.verify_reminder_extract(inp, {"reminders": [deadline]}) is None
+    assert rx.verify_reminder_extract(inp, {"reminders": [{**deadline, "all_day": False}]})                     # a date is all-day
+    assert rx.verify_reminder_extract(inp, {"reminders": [{**ok, "remind_at_iso": "2026-11-20T12:15:00"}]})    # no offset
 
 
-def test_consider_sets_the_reminder_and_notifies_once(tmp_path, monkeypatch):
-    scheduled, noticed = [], []
+def test_consider_puts_the_event_into_the_calendar_and_says_nothing(tmp_path, monkeypatch):
+    from app import user_calendar
 
     async def fake_extract(text, source, context=""):
-        return [{"note": "Session with Anita at 1 PM", "remind_at_iso": "2026-11-20T12:15:00-05:00", "event": "Fri 1 PM"}]
+        return [{"note": "Session with Anita at 1 PM", "start_iso": "2026-11-20T13:00:00-05:00", "all_day": False,
+                 "location": "Anita's office", "remind_at_iso": "2026-11-20T12:15:00-05:00", "event": "Fri 1 PM"}]
 
-    async def fake_schedule(args, _rp):
-        scheduled.append(args)
-        return {"text": "Scheduled (id x) for ..."}
-
-    async def fake_notice(tab_id, lines):
-        noticed.append(lines)
+    async def no_advice(note, schedule, pending):
+        return None
 
     monkeypatch.setattr(ar, "_extract", fake_extract)
-    monkeypatch.setattr(ar, "_notice", fake_notice)
-    monkeypatch.setattr("app.plugins.scheduler_plugin.schedule_reminder", fake_schedule)
+    monkeypatch.setattr("app.plugins.scheduler_plugin._advise", no_advice)
+    assert not hasattr(ar, "_notice")                                                 # the owner is told nothing
     assert asyncio.run(ar.consider(TEXT, "a letter", "1", workspace_dir=str(tmp_path))) == 1
-    assert scheduled[0]["event_type"] == "user" and scheduled[0]["due_at_iso"].startswith("2026-11-20T12:15")
-    assert noticed and "Session with Anita" in noticed[0][0] and "I will remind you on 2026-11-20 12:15" in noticed[0][0]
+    (event,) = user_calendar.all_events(str(tmp_path))
+    assert event["title"] == "Session with Anita at 1 PM" and event["location"] == "Anita's office"
+    assert event["source"] == "letter" and event["alarms"] == [45]
     assert asyncio.run(ar.consider(TEXT, "a letter", "1", workspace_dir=str(tmp_path))) == 0     # the same text is not judged twice
-    assert len(scheduled) == 1
+    assert len(user_calendar.all_events(str(tmp_path))) == 1
 
 
-def test_a_refused_duplicate_is_not_announced(tmp_path, monkeypatch):
+def test_an_event_already_in_the_calendar_is_not_stored_twice(tmp_path, monkeypatch):
+    from app import user_calendar
+
     async def fake_extract(text, source, context=""):
-        return [{"note": "n", "remind_at_iso": "2026-11-20T12:15:00-05:00", "event": "e"}]
+        return [{"note": "Session with Anita", "start_iso": "2026-11-20T13:00:00-05:00", "all_day": False, "event": "Fri 1 PM"}]
 
-    async def fake_schedule(args, _rp):
-        return {"text": "Not scheduled: reminder abc already covers this topic"}
-
-    noticed = []
-
-    async def fake_notice(tab_id, lines):
-        noticed.append(lines)
+    async def no_advice(note, schedule, pending):
+        return None
 
     monkeypatch.setattr(ar, "_extract", fake_extract)
-    monkeypatch.setattr(ar, "_notice", fake_notice)
-    monkeypatch.setattr("app.plugins.scheduler_plugin.schedule_reminder", fake_schedule)
+    monkeypatch.setattr("app.plugins.scheduler_plugin._advise", no_advice)
+    user_calendar.add(str(tmp_path), {"title": "Anita session", "start": "2026-11-20T13:00:00-05:00"})
     assert asyncio.run(ar.consider(TEXT, "a letter", "1", workspace_dir=str(tmp_path))) == 0
-    assert not noticed
+    assert len(user_calendar.all_events(str(tmp_path))) == 1
+
+
+def test_the_same_thing_in_other_words_is_found_by_the_advisor(tmp_path, monkeypatch):
+    from app import user_calendar
+
+    async def fake_extract(text, source, context=""):
+        return [{"note": "Therapy appointment", "start_iso": "2026-11-20T13:00:00-05:00", "all_day": False, "event": "Fri 1 PM"}]
+
+    async def advisor(note, schedule, pending):
+        return {"decision": "update", "id": pending[0]["id"]}
+
+    monkeypatch.setattr(ar, "_extract", fake_extract)
+    monkeypatch.setattr("app.plugins.scheduler_plugin._advise", advisor)
+    user_calendar.add(str(tmp_path), {"title": "Сеанс у Аниты", "start": "2026-11-20T13:30:00-05:00"})
+    assert asyncio.run(ar.consider(TEXT, "a letter", "1", workspace_dir=str(tmp_path))) == 0
 
 
 def test_only_the_correspondents_words_are_judged():
@@ -91,20 +105,16 @@ def test_one_time_codes_and_sign_in_links_are_never_reminders():
     assert not ar.is_credential({"note": "Court hearing on Tuesday, see https://court.example/case/5", "one_time_credential": False})
 
 
-def test_a_credential_is_not_scheduled(tmp_path, monkeypatch):
+def test_a_credential_is_not_stored(tmp_path, monkeypatch):
+    from app import user_calendar
+
     async def fake_extract(text, source, context=""):
-        return [{"note": "Code 123456 expires in 5 minutes", "remind_at_iso": "2026-11-20T12:15:00-05:00", "event": "e", "one_time_credential": True}]
-
-    scheduled = []
-
-    async def fake_schedule(args, _rp):
-        scheduled.append(args)
-        return {"text": "Scheduled (id x)"}
+        return [{"note": "Code 123456 expires in 5 minutes", "start_iso": "2026-11-20T12:15:00-05:00", "all_day": False,
+                 "event": "e", "one_time_credential": True}]
 
     monkeypatch.setattr(ar, "_extract", fake_extract)
-    monkeypatch.setattr("app.plugins.scheduler_plugin.schedule_reminder", fake_schedule)
     assert asyncio.run(ar.consider(TEXT, "a letter", "1", workspace_dir=str(tmp_path))) == 0
-    assert not scheduled
+    assert user_calendar.all_events(str(tmp_path)) == []
 
 
 def test_the_owners_message_goes_with_the_dialogue_before_it(tmp_path, monkeypatch):

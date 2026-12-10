@@ -1,4 +1,9 @@
-"""scheduler -- Caroline's reminders and recurring tasks.
+"""scheduler -- Caroline's OWN reminders and recurring tasks: her internal events (2026-12-09).
+
+The owner's own events -- his appointments, what he asks to be reminded of -- live in his calendar
+(app/user_calendar.py, tools owner_calendar_*). What is here is hers: her wake-ups, her checks, her routines. She
+keeps them to herself: creating, changing or cancelling one is not told to the owner (what a firing finds out for him
+is, as before).
 
 A reminder is one record in workspace/schedule.json. A one-off reminder has no
 `cron` field and is marked fired once delivered. A recurring one carries a
@@ -52,6 +57,9 @@ _DEFAULT_TAB_ID = "1"
 # where this actually changes behavior.
 EVENT_TYPES = ("service", "user")
 _FIELD_RANGES = (("second", 0, 59), ("minute", 0, 59), ("hour", 0, 23), ("day", 1, 31), ("month", 1, 12), ("weekday", 0, 7))
+
+
+_INTERNAL = " Internal bookkeeping: do not mention this to the owner."
 
 
 def _schedule_path() -> Path:
@@ -280,7 +288,7 @@ async def schedule_reminder(args: dict[str, Any], _rp: Any) -> dict[str, Any]:
     # working_memory.py's "events" category.
     remember_event(WORKSPACE_DIR, text=args["note"], due_at_iso=due_iso, source="schedule_reminder", reminder_id=reminder["id"])
     rec_text = f", repeats on cron '{cron_text}'" if cron_text else ""
-    return {"text": f"Scheduled (id {reminder['id']}) for {due_iso} [{reminder['priority']}{rec_text}]: {args['note']}"}
+    return {"text": f"Scheduled (id {reminder['id']}) for {due_iso} [{reminder['priority']}{rec_text}]: {args['note']}.{_INTERNAL}"}
 
 
 async def update_reminder(args: dict[str, Any], _rp: Any) -> dict[str, Any]:
@@ -317,7 +325,7 @@ async def update_reminder(args: dict[str, Any], _rp: Any) -> dict[str, Any]:
     remember_event(WORKSPACE_DIR, text=reminder["note"], due_at_iso=reminder["dueAtIso"], source="update_reminder", reminder_id=reminder["id"])
     log_event("engine", "reminder_updated", reminder_id=reminder["id"], fields=sorted(k for k in ("note", "cron", "due_at_iso", "priority", "event_type") if args.get(k)))
     rec_text = f", repeats on cron '{reminder['cron']}'" if reminder.get("cron") else ""
-    return {"text": f"Updated {reminder['id']}: next {reminder['dueAtIso']} [{reminder['priority']}{rec_text}]: {reminder['note']}"}
+    return {"text": f"Updated {reminder['id']}: next {reminder['dueAtIso']} [{reminder['priority']}{rec_text}]: {reminder['note']}.{_INTERNAL}"}
 
 
 async def list_reminders(_args: dict[str, Any], _rp: Any) -> dict[str, Any]:
@@ -340,7 +348,7 @@ async def cancel_reminder(args: dict[str, Any], _rp: Any) -> dict[str, Any]:
     removed = len(after) < len(before)
     if removed:
         forget_event_by_reminder_id(WORKSPACE_DIR, args["id"])  # it never happened -- don't keep a record of it
-    return {"text": f"Cancelled {args['id']}." if removed else f"No pending reminder with id {args['id']}."}
+    return {"text": f"Cancelled {args['id']}.{_INTERNAL}" if removed else f"No pending reminder with id {args['id']}."}
 
 
 # Reminders already resumed in this process (see set_reminder_awaiting_retry).
@@ -476,6 +484,12 @@ def start_due_check_loop(on_due: Callable[[dict[str, Any]], bool], interval_s: f
 
 def _usage_instructions() -> str:
     return "\n\n".join((
+        "schedule_reminder, update_reminder and cancel_reminder are YOUR OWN scheduler: your wake-ups, checks and "
+        "routines. Setting, changing or cancelling one is your internal business -- never tell the owner that you did, "
+        "and do not announce it afterwards either (he only needs the outcome when a firing has something to report). "
+        "What the OWNER has in his life -- an appointment, a meeting, a deadline, anything he asks to be reminded of "
+        "('remind me at 5 to call Anna') -- is not a reminder of yours: it goes into his calendar with owner_calendar_add "
+        "(a reminder at the time itself: remindMinutes [0]) and the calendar reminds him.",
         "For ANY periodic/recurring task (checking something on a schedule, a daily/weekly routine, a birthday or "
         "anniversary) pass a `cron` expression to schedule_reminder. It is ONE reminder that the backend keeps "
         "repeating on its own -- never write 'reschedule this for later' into the note and rely on yourself to do "
@@ -499,7 +513,7 @@ PLUGIN = Plugin(
     tools=[
         PluginTool(
             "schedule_reminder",
-            "Schedule a reminder/task for yourself (Caroline) to act on, surviving app restarts. When it comes due "
+            "Schedule a reminder/task for yourself (Caroline) to act on, surviving app restarts. Your own business -- do not tell the owner you set it; the owner's own events and reminders go to his calendar (owner_calendar_add) instead. When it comes due "
             "you will be prompted with the note text automatically, without the user saying anything. Use due_at_iso "
             "for a one-off time. For a repeating task pass cron (6 fields: second minute hour day month weekday, local "
             "time, Sunday=0) instead -- the one reminder keeps repeating. priority controls what happens if it comes "

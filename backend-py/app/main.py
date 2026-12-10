@@ -1225,6 +1225,11 @@ async def post_openai_cancel() -> JSONResponse:
 
 # edition:end
 # --- the start-up wizard (app/wizard.py; page app/assets/wizard.html) -----------
+# The owner's calendar page (/calendar) and its API (2026-12-09): app/user_calendar_api.py.
+from app.user_calendar_api import router as _user_calendar_router
+app.include_router(_user_calendar_router)
+
+
 # Served by the backend itself so the page and its API share one origin -- the shells only open
 # http://127.0.0.1:<port>/wizard in a window of their own.
 

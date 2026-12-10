@@ -225,6 +225,27 @@ def _truncate_body(data: dict[str, Any], body_offset: int) -> None:
             data[field] = window
 
 
+async def _calendar_parts(args: dict[str, Any], message: dict[str, Any]) -> str:
+    """Invitations, cancellations and answers attached to a letter, put into the owner's calendar (app/invitations.py)."""
+    from app import invitations
+
+    async def download(index: int) -> bytes:
+        result = await _sessions.with_session(lambda session: call_v2(
+            "email:downloadAttachment", session=session, folder=args["folder"], uid=args["uid"],
+            attachmentIndex=index, **_creds_kwargs(args)))
+        return base64.b64decode(result["content"])
+
+    return await invitations.read_letter(WORKSPACE_DIR, str(args.get("address") or ""), message, download)
+
+
+@_with_saved_credentials
+async def email_calendar_parts(args: dict[str, Any], _rp: Any) -> dict[str, Any]:
+    """Not a tool: the mail watch's look into a new letter for an invitation or an answer to one."""
+    message = await _sessions.with_session(lambda session: call_v2(
+        "email:getMessage", session=session, folder=args["folder"], uid=args["uid"], **_creds_kwargs(args)))
+    return {"text": await _calendar_parts(args, message)}
+
+
 @_with_saved_credentials
 async def email_get_message(args: dict[str, Any], _rp: Any) -> dict[str, Any]:
     async def do(session: str) -> Any:
@@ -263,6 +284,7 @@ async def email_get_message(args: dict[str, Any], _rp: Any) -> dict[str, Any]:
     # set no reminder), so its own words are taken out of whatever form it came in.
     auto_reminders.consider_in_background(
         email_thread.letter_for_reminders(data), f"a letter in the mailbox {args.get('address') or ''}", get_tab_id())
+    text += await _calendar_parts(args, data)
     return {"text": text}
 
 
@@ -600,6 +622,8 @@ async def email_send(args: dict[str, Any], _rp: Any) -> dict[str, Any]:
         return await call_v2("email:send", **extra)
 
     result = await _sessions.with_session(do)
+    from app import invitations
+    invitations.on_sent(WORKSPACE_DIR, args.get("attachments"))
     # Per explicit instruction (2026-10-13): save every actual recipient of a message Caroline
     # sends -- see upsert_contacts_from_emails' own docstring. to/cc/bcc are model-supplied
     # strings, either bare addresses or "Name <addr>" -- getaddresses handles both. Excludes the
