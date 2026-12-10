@@ -35,11 +35,7 @@ def session(tmp_path, monkeypatch):
     async def nothing(*args, **kwargs):
         return False
 
-    async def kept(text, real_user_turn):
-        return text
-
     monkeypatch.setattr(s, "_reviewed", same)
-    monkeypatch.setattr(s, "_without_repeated_reminders", kept)      # its own gate, not this file's subject
     monkeypatch.setattr(s, "_check_permission_guard", nothing)
     monkeypatch.setattr("app.chat_session_mixins.small_model_turn._append_small_model_turn_to_session", lambda *a, **k: None)
     return s

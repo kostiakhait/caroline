@@ -164,16 +164,9 @@ class DeliveryReportMixin:
         """True when `text` shows a draft (a quoted run) that no message of the last day showed: a draft is new content
         even when it is made of words the user was just shown."""
         from app import dialogue_log
-        from app.own_identity_gate import normalize, split_quoted
+        from app.own_identity_gate import shows_new_draft
 
-        drafts = [normalize(chunk) for quoted, chunk in split_quoted(text) if quoted and chunk.strip()]
-        if not drafts:
-            return False
-        cutoff = (time.time() - 24 * 3600) * 1000
-        shown = [normalize(e["text"]) for e in dialogue_log.read_entries(self.workspace_dir, self.tab_id)
-                 if e.get("role") == dialogue_log.ASSISTANT and e.get("kind") in (dialogue_log.SHOWN, dialogue_log.REPORT)
-                 and e.get("ms", 0) >= cutoff]
-        return any(not any(draft in s for s in shown) for draft in drafts)
+        return shows_new_draft(text, dialogue_log.shown_texts(self.workspace_dir, self.tab_id, 24 * 3600))
 
     async def _only_repeats(self, text: str, real_user_turn: bool) -> bool:
         """Whether a reply is withheld as a repeat of what the user was just shown. Never the answer to the user's own
@@ -199,6 +192,11 @@ class DeliveryReportMixin:
     async def _without_repeated_reminders(self, text: str, real_user_turn: bool) -> str:
         """`text` without reminders of questions already waiting (app/open_questions.py); "" when nothing is left."""
         if getattr(self, "headless", False):
+            return text
+        if getattr(self, "_turn_owes_content", False):
+            # The content a check found missing is shown whole: the reminder judge cut the body out of an unquoted
+            # letter, judging its paragraphs one by one (2026-12-10).
+            log_event("engine", "reminder_check_skipped_owed_content", tab_id=self.tab_id)
             return text
         try:
             from app.open_questions import without_repeated_reminders

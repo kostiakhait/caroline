@@ -134,6 +134,13 @@ def read_entries(workspace_dir: str, tab_id: str) -> list[dict[str, Any]]:
     return entries
 
 
+def shown_texts(workspace_dir: str, tab_id: str, within_s: float) -> list[str]:
+    """What the assistant showed the user (answers and reports) in the last `within_s` seconds, oldest first."""
+    cutoff = (time.time() - within_s) * 1000
+    return [e["text"] for e in read_entries(workspace_dir, tab_id)
+            if e.get("role") == ASSISTANT and e.get("kind") in (SHOWN, REPORT) and e.get("ms", 0) >= cutoff]
+
+
 def is_incoming(entry: dict[str, Any]) -> bool:
     return str(entry.get("track") or "").startswith(("incoming:", "internal:"))
 

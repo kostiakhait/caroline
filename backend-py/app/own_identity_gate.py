@@ -53,6 +53,16 @@ def split_quoted(text: str) -> list[tuple[bool, str]]:
     return [(q, "".join(lines)) for q, lines in runs]
 
 
+def shows_new_draft(text: str, shown: list[str]) -> bool:
+    """True when `text` shows a draft (a quoted run) that none of the `shown` messages showed: new content, even when
+    it is made of words the user was just shown, and the question under it is asked for the first time (2026-12-10)."""
+    drafts = [normalize(chunk) for quoted, chunk in split_quoted(text) if quoted and chunk.strip()]
+    if not drafts:
+        return False
+    seen = [normalize(s) for s in shown]
+    return any(not any(draft in s for s in seen) for draft in drafts)
+
+
 # A blank left in a draft: [вариант], [your name], {date}, ____ (2026-11-27, tab 1: a letter under the owner's name was
 # shown to him with "[вариант]" in it, among points he had not asked for). A markdown link and a bare number are not blanks.
 _PLACEHOLDER = re.compile(r"\[(?!\d+\])[^\[\]\n]{1,80}\](?!\()|\{[^{}\n]{1,60}\}|_{3,}")

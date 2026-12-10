@@ -48,7 +48,9 @@ _QUESTIONS_PROMPT = (
     "dialogue. Which paragraphs do NOTHING but remind the user of a question, a request for approval or a decision "
     "that EARLIER already put to the user and the user has not settled -- in whatever words or language?\n\n"
     "NOT such a paragraph: one that asks something for the first time; one that adds a new fact, result or draft "
-    "about that question; one about what the user's CURRENT message asks for or works on.\n\n"
+    "about that question; one about what the user's CURRENT message asks for or works on; one that asks about a "
+    "draft, text or result shown in the other paragraphs of NEW itself, unless EARLIER already showed that same "
+    "draft and asked about it -- the paragraphs are one message, a question under a new draft is a new question.\n\n"
     "EARLIER:\n<<<\n{earlier}\n>>>\n\nCURRENT MESSAGE OF THE USER (empty: none):\n<<<\n{asked}\n>>>\n\n"
     "NEW:\n{paragraphs}\n\n"
     'Reply with JSON: {{"reminders": []}} with the numbers of such paragraphs'
