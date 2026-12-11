@@ -542,6 +542,13 @@ class TurnSubmissionMixin:
         if self.ended:
             return False
         attachments = attachments or []
+        # No internal note carries encoded data or outgrows a compacted context (2026-12-11: a 1.1M-character
+        # note with a base64 screenshot in it compacted one session 88 times in 90 minutes).
+        from app.operations import cap_internal_text
+        capped = cap_internal_text(text, self.workspace_dir)
+        if len(capped) != len(text):
+            log_event("engine", "proactive_inject_capped", tab_id=self.tab_id, text_len=len(text), capped_len=len(capped))
+        text = capped
         log_event("engine", "proactive_inject", tab_id=self.tab_id, text_len=len(text), attachment_count=len(attachments))
         asyncio.create_task(self.send({"type": "proactive_turn_queued"}))
         if text.startswith("[New "):   # an incoming messenger note: a date in it may deserve a reminder (2026-11-20)
