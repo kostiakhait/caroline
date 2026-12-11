@@ -18,7 +18,9 @@ import contextvars
 from typing import Any, Awaitable, Callable
 
 SendFn = Callable[[dict[str, Any]], Awaitable[None]]
-InjectProactiveFn = Callable[[str], bool]
+# (text) or (text, attachments): attachments are {name, mimeType, dataBase64} dicts, e.g. a finished
+# background screenshot's picture (operations._notify_operation_completed).
+InjectProactiveFn = Callable[..., bool]
 CliPidSinkFn = Callable[[int], None]
 PermissionBlockerFn = Callable[[str, "dict[str, Any]"], "str | None"]
 SendActionGuardFn = Callable[[str, "dict[str, Any]"], Awaitable["str | None"]]

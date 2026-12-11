@@ -24,9 +24,11 @@ from __future__ import annotations
 
 import asyncio
 import json
+import re
 import time
 import uuid
 from dataclasses import dataclass, field
+from pathlib import Path
 from typing import Any, Awaitable, Callable
 
 from claude_agent_sdk import McpServerConfig, SdkMcpTool, create_sdk_mcp_server, tool as sdk_tool
@@ -97,6 +99,85 @@ NOTIFY_GRACE_S = 10.0
 # 169 times in one day, each poll ~740k tokens of context. Under the sw engine's
 # STALL_TIMEOUT_S (120 s of no progress) so a wait never reads as a stalled turn.
 CHECK_OPERATION_WAIT_S = 60.0
+
+# A tool result's pictures reach the model as pictures, never as their encoded text (2026-12-11, root-caused
+# on a builder's logs: a background viewer_screenshot finished, its completion notice wrote the result with
+# str(), and the 1.1M-character base64 PNG went into one internal turn; the session compacted 88 times in
+# 90 minutes trying to fit it). Every path a result takes into a turn goes through split_media().
+_IMAGE_MIME_RE = r"image/(?:png|jpeg|jpg|gif|webp)"
+_DATA_URL_RE = re.compile(r"data:(" + _IMAGE_MIME_RE + r");base64,([A-Za-z0-9+/=]+)")
+_ANY_DATA_URL_RE = re.compile(r"data:[\w.+/-]+;base64,[A-Za-z0-9+/=]{200,}")
+_LONG_BASE64_RE = re.compile(r"[A-Za-z0-9+/]{2000,}={0,2}")
+# The most text one internal turn carries; a longer note is cut, and its whole text saved to a file it names.
+INTERNAL_TEXT_MAX_CHARS = 60_000
+
+
+def _image_block(data: str, mime: str) -> dict[str, Any]:
+    return {"type": "image", "data": data, "mimeType": "image/jpeg" if mime == "image/jpg" else mime}
+
+
+def _strip_text(text: str, images: list[dict[str, Any]]) -> str:
+    def take(m: re.Match[str]) -> str:
+        images.append(_image_block(m.group(2), m.group(1)))
+        return f"[image {len(images)} attached]"
+    text = _DATA_URL_RE.sub(take, text)
+    text = _ANY_DATA_URL_RE.sub(lambda m: f"[{len(m.group(0))} characters of encoded data left out]", text)
+    return _LONG_BASE64_RE.sub(lambda m: f"[{len(m.group(0))} characters of encoded data left out]", text)
+
+
+def split_media(value: Any, images: list[dict[str, Any]] | None = None) -> tuple[Any, list[dict[str, Any]]]:
+    """(value without its pictures and encoded blobs, the pictures as MCP image blocks). Finds an
+    image_base64 field (with mime_type), MCP image blocks in a content list, data: URLs in any string,
+    and replaces any other long base64 run with a note of its length."""
+    images = [] if images is None else images
+    if isinstance(value, str):
+        return _strip_text(value, images), images
+    if isinstance(value, dict):
+        if value.get("type") == "image" and isinstance(value.get("data"), str):
+            images.append(_image_block(value["data"], str(value.get("mimeType") or "image/png")))
+            return {"type": "text", "text": f"[image {len(images)} attached]"}, images
+        out: dict[str, Any] = {}
+        for key, item in value.items():
+            if key == "image_base64" and isinstance(item, str):
+                images.append(_image_block(item, str(value.get("mime_type") or "image/png")))
+                out[key] = f"[image {len(images)} attached]"
+            else:
+                out[key] = split_media(item, images)[0]
+        return out, images
+    if isinstance(value, (list, tuple)):
+        return [split_media(item, images)[0] for item in value], images
+    return value, images
+
+
+def images_as_attachments(images: list[dict[str, Any]], stem: str) -> list[dict[str, Any]]:
+    """MCP image blocks as the attachments a turn takes (name, mimeType, dataBase64)."""
+    out = []
+    for i, block in enumerate(images, 1):
+        ext = block["mimeType"].split("/", 1)[1]
+        out.append({"name": f"{stem}-{i}.{ext}", "mimeType": block["mimeType"], "dataBase64": block["data"]})
+    return out
+
+
+def cap_internal_text(text: str, workspace_dir: str | None = None) -> str:
+    """An internal turn's text without encoded blobs and at most INTERNAL_TEXT_MAX_CHARS long: a longer one
+    keeps its head, and its whole text is saved under uploads/ with the path named, so nothing is lost and
+    no note can outgrow a compacted context."""
+    stripped = _strip_text(text, [])
+    if len(stripped) <= INTERNAL_TEXT_MAX_CHARS:
+        return stripped
+    note = ""
+    try:
+        directory = Path(workspace_dir or WORKSPACE_DIR) / "uploads"
+        directory.mkdir(parents=True, exist_ok=True)
+        path = directory / f"internal-note-{uuid.uuid4().hex[:12]}.txt"
+        path.write_text(text, encoding="utf-8")
+        note = f" The whole text is saved at {path}; read the parts you need from there."
+    except OSError as exc:
+        log_event("engine", "internal_note_save_failed", error=str(exc)[:200])
+    log_event("engine", "internal_note_cut", text_len=len(text), kept=INTERNAL_TEXT_MAX_CHARS)
+    return (stripped[:INTERNAL_TEXT_MAX_CHARS]
+            + f"\n[... {len(stripped) - INTERNAL_TEXT_MAX_CHARS} more characters cut: an internal note is at most "
+            f"{INTERNAL_TEXT_MAX_CHARS} characters.{note}]")
 
 # Per explicit instruction (2026-10-12): every tool whose successful
 # completion means "Caroline just sent a message on a channel" -- the hook
@@ -238,8 +319,11 @@ def _notify_operation_completed(plugin_name: str, op: Operation) -> None:
     inject = get_inject_proactive()
     if inject is None:
         return
+    images: list[dict[str, Any]] = []
     if op.status == "done":
-        outcome = f"finished successfully. Result: {op.result}"
+        result, images = split_media(op.result)
+        outcome = f"finished successfully. Result: {result}" + (
+            f" ({len(images)} image(s) of the result are attached to this note.)" if images else "")
     elif op.status == "error":
         outcome = f"failed with an error: {op.error}"
     else:
@@ -254,13 +338,17 @@ def _notify_operation_completed(plugin_name: str, op: Operation) -> None:
         known = context_block(WORKSPACE_DIR, owner, get_sessions_getter()) if owner else ""
     except Exception:  # noqa: BLE001
         pass
-    inject(
+    text = (
         f"[Internal: a background operation you started earlier (tool: {op.tool_name}, "
         f"operation_id: {op.id}) just {outcome} You never checked back on this one directly -- "
         "react to it now ONLY if the user has not been told what it shows yet (see the record below, if there is one) and "
         "it matters to them; if they have been told, or it changes nothing for them, reply exactly [[NO_UPDATE]]."
         + (f"\n\n{known}" if known else "") + "]"
     )
+    if images:
+        inject(text, images_as_attachments(images, f"{op.tool_name}-{op.id[:8]}"))
+    else:
+        inject(text)
     log_event(f"plugin:{plugin_name}", "operation_completion_notified", tool=op.tool_name, operation_id=op.id, status=op.status, error=op.error)
 
 
@@ -527,7 +615,8 @@ async def check_operation_status(args: dict[str, Any]) -> dict[str, Any]:
         log_event("engine", "check_operation_status_final", operation_id=op.id, tool=op.tool_name, status=op.status, error=op.error)
         op.collected = True
         REGISTRY.forget(op.id)
-    return {"content": [{"type": "text", "text": str(body)}]}
+    body, images = split_media(body)
+    return {"content": [{"type": "text", "text": str(body)}, *images]}
 
 
 @sdk_tool(

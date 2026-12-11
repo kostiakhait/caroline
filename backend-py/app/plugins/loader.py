@@ -33,7 +33,7 @@ from claude_agent_sdk import _build_input_schema as _sdk_build_input_schema
 
 from app import tool_groups
 from app.logging_setup import log_event
-from app.operations import ToolHandler, build_operations_mcp_server, dispatch
+from app.operations import ToolHandler, build_operations_mcp_server, dispatch, split_media
 import types as _types
 import typing as _typing
 
@@ -148,7 +148,9 @@ def _envelope_to_mcp_response(envelope: dict[str, Any]) -> dict[str, Any]:
             blocks.append({"type": "text", "text": result["text"]})
         blocks.append({"type": "image", "data": result["image_base64"], "mimeType": result.get("mime_type", "image/png")})
         return {"content": blocks, **({"isError": True} if result.get("is_error") else {})}
-    return {"content": [{"type": "text", "text": str(envelope)}]}
+    # Pictures anywhere else in a result (a data: URL, a nested image field) go as image blocks, never as text.
+    text_envelope, images = split_media(envelope)
+    return {"content": [{"type": "text", "text": str(text_envelope)}, *images]}
 
 
 def wrap_tool(plugin_name: str, plugin_tool: PluginTool) -> SdkMcpTool[Any]:

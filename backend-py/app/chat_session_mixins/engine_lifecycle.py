@@ -553,8 +553,8 @@ class EngineLifecycleMixin:
     async def _run_loop(self) -> None:
         set_send(lambda message: self.send(message))
         set_tab_id(self.tab_id)
-        set_inject_proactive(lambda text: self.inject_proactive(text))
-        register_inject_proactive(self.tab_id, lambda text: self.inject_proactive(text))
+        set_inject_proactive(lambda text, attachments=None: self.inject_proactive(text, attachments))
+        register_inject_proactive(self.tab_id, lambda text, attachments=None: self.inject_proactive(text, attachments))
         register_permission_blocker(self.tab_id, self._on_permission_block_checked)
         register_send_action_guard(self.tab_id, self._check_action_before_send)
         register_file_transfer_guard(self.tab_id, self._check_file_transfer)
