@@ -39,7 +39,7 @@ from app.session_context import get_send
 ENABLED = os.environ.get("CAROLINE_FERRET_EDITOR") == "1"
 CALL_TIMEOUT_S = 300.0                       # a build or a GPU wait can take minutes; the longest tool waits ~3 minutes itself
 
-_TYPES: dict[str, Any] = {"string": str, "number": float, "boolean": bool, "object": dict, "string[]": list[str], "number[]": list[float]}
+_TYPES: dict[str, Any] = {"string": str, "number": float, "boolean": bool, "object": dict, "string[]": list[str], "number[]": list[float], "object[]": list[dict]}
 
 # name -> (description, input), the input as {field: "type" or "type?"}
 _TABLE: list[tuple[str, str, dict[str, str]]] = [
@@ -116,9 +116,13 @@ _TABLE: list[tuple[str, str, dict[str, str]]] = [
      "which is paid from their wallet. Only after their yes to the cloud pass where:'cloud'. If they refuse, say you cannot do it without; put no stand-in in its place. Do not judge from your memory whether the app is there: call the tool. Never say why a job failed beyond what the answer's `error`/`log` say. "
      "{dir?, entry?, width?, height?, seconds?, fps?, format?, out?}: `dir` is the folder holding the page (default the whole project), "
      "`entry` its HTML file (default index.html); format 'png' (one picture after `seconds`, default; the answer then CONTAINS the picture and a `picture` verdict: EMPTY means the page drew nothing, see `pageProblems`) or 'mp4' (a recording of `seconds` "
-     "at `fps`); results go to `out` (default renders/); `where`: leave it out, or 'cloud' after the person's yes. Waits up to ~3 minutes, then answers with the job id for gpu_status.",
+     "at `fps`); results go to `out` (default renders/); `where`: leave it out, or 'cloud' after the person's yes. Waits up to ~3 minutes, then answers with the job id for gpu_status. "
+     "PLAYING AND PICTURES OF A GAME BELONG HERE, not to viewer_screenshot (a hidden editor tab draws nothing): `steps` plays the page as a player would, in order, and the answer holds `steps` (what each did, errors, results) and the pictures. "
+     "A step is one of: {wait: seconds} {click: 'visible text'} or {click: {selector}} or {click: {x, y}} {key: 'Space', hold?: seconds} {mouse: {x, y, toX?, toY?}} (toX/toY drags) "
+     "{command: {name, args?}} (the game's own command in its <ferret-player>: input.hold, scene.node ...) {shot: 'name'} {waitFor: {text?: regex of the page text, console?: regex of a log line, seconds?: 10}, shot?: 'name'} "
+     "(a picture the moment it happens: a hit, a score) {burst: {name, count, every}}. Start with the menu button at once, as a player does; at most 300 steps, 40 pictures, 600 s.",
      {"dir": "string?", "entry": "string?", "width": "number?", "height": "number?", "seconds": "number?", "fps": "number?",
-      "format": "string?", "out": "string?", "where": "string?"}),
+      "format": "string?", "out": "string?", "where": "string?", "steps": "object[]?"}),
     ("gpu_video", "Make or convert a video on the GPU (ffmpeg with the hardware encoder). {inputs?: [project paths], images?: "
      "'frames/f_%04d.png' (a numbered picture sequence from the project), output: 'name.mp4', fps?, video?: {codec: "
      "h264|h265|av1|vp9|gif|copy, quality?, scale?: 'WxH', start?, duration?}, audio?: {codec: aac|opus|mp3|copy|none, kbps?}, out?}. "
