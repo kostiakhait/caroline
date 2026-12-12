@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 from app.chat_session_shared import *  # noqa: F401,F403 -- see that module's own header
+from app import tab_profile
 
 # Per explicit special order (2026-10-19): a reaction score below this magnitude
 # is treated as "no real reaction" -- most real messages score very close to 0.0.
@@ -441,7 +442,7 @@ class PermissionGuardMixin:
                 self.action_registry.touch(matched_id)
             else:
                 from app.memory_topics import get_current_topic
-                track_hint = get_current_topic(self.workspace_dir, self.tab_id)
+                track_hint = get_current_topic(tab_profile.state_dir(self.workspace_dir, self.tab_id), self.tab_id)
                 action = self.action_registry.open_new(facts.get("action_summary") or summary, track_hint=track_hint)
                 # Per explicit instruction (2026-10-20), confirmed live: the user's
                 # own real message gave a direct, explicit command to do exactly
@@ -573,7 +574,7 @@ class PermissionGuardMixin:
                         log_event("engine", "final_text_gate", tab_id=self.tab_id, tool=tool_name, allowed=True,
                                   permission=permission_id)
                         continue
-                shown, answers = gate.approval_window(entries, body, action_ledger.last_sent_ms(self.workspace_dir, body, gate.normalize))
+                shown, answers = gate.approval_window(entries, body, action_ledger.last_sent_ms(tab_profile.state_dir(self.workspace_dir, self.tab_id), body, gate.normalize))
                 approved = False
                 if shown and answers:
                     approved = await check_shown_approval(
@@ -694,7 +695,7 @@ class PermissionGuardMixin:
             log_event("engine", "reaction_skipped", tab_id=self.tab_id, reason="no previous turn")
             return
         open_actions_wire = [{"id": a.id, "summary": a.summary} for a in self.action_registry.open_actions()]
-        track_id = get_current_topic(self.workspace_dir, self.tab_id)
+        track_id = get_current_topic(tab_profile.state_dir(self.workspace_dir, self.tab_id), self.tab_id)
         candidate_track_ids = [track_id] if track_id else []
 
         try:

@@ -390,7 +390,7 @@ class TurnSubmissionMixin:
     async def _fast_lane_ahead_body(
         self, persona: Any, text: str, lines: list[str], language: str,
     ) -> tuple[str | None, int | None, str | None, asyncio.Task[str | None] | None]:
-        fast, start_tier, first_remark = await try_fast_answer(self.workspace_dir, persona, text, lines, language, True)
+        fast, start_tier, first_remark = await try_fast_answer(self.workspace_dir, persona, text, lines, language, True, self.tab_id)
         # The answer's review as well, inside the window: it is the text that will be
         # reviewed when the turn starts (the review comes before any translation).
         if fast:
@@ -464,7 +464,7 @@ class TurnSubmissionMixin:
                 return await task
             log_event("engine", "fast_lane_ahead_discarded", tab_id=self.tab_id)
             task.cancel()
-        fast, start_tier, first_remark = await try_fast_answer(self.workspace_dir, persona, text, lines, language, is_voice)
+        fast, start_tier, first_remark = await try_fast_answer(self.workspace_dir, persona, text, lines, language, is_voice, self.tab_id)
         return fast, start_tier, first_remark, None
     def _flush_held_user_messages(self) -> None:
         held, self._held_user_messages = self._held_user_messages, []

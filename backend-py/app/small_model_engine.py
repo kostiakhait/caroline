@@ -82,7 +82,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Awaitable, Callable
 
-from app import model_billing, product_role, rung_advice, session_context, skills, sw_tier_stats, tool_groups
+from app import model_billing, product_role, rung_advice, session_context, skills, sw_tier_stats, tab_profile, tool_groups
 from app.durability import load_tab_continuity_archive
 from app.logging_setup import log_event
 from app.model_key_provisioning import get_model_provider_key
@@ -614,7 +614,7 @@ async def _resolve_agentic_with_watchdog(
             if stalled_for > STALL_TIMEOUT_S:
                 attempt_cancel.set()
                 raise _TurnStalled(stalled_for, "stall")
-            if now - started > ABSOLUTE_TURN_TIMEOUT_S and product_role.turn_ceiling_applies():
+            if now - started > ABSOLUTE_TURN_TIMEOUT_S and product_role.turn_ceiling_applies(session_context.get_tab_id()):
                 tracker.cancelled.set()
                 attempt_cancel.set()
                 raise _TurnStalled(now - started, "absolute")
@@ -645,7 +645,7 @@ def _persona_system_message(persona: Persona) -> str:
     else:
         agreement = "Use grammatical forms matching your stated gender when replying in a language that grammatically marks gender."
     bio_line = persona.biography or persona.bio
-    role = product_role.role_text()  # opt-in (app/product_role.py): a host of one product gives her role there instead of "personal assistant"
+    role = product_role.role_text(session_context.get_tab_id())  # opt-in (app/product_role.py): a host of one product gives her role there instead of "personal assistant"
     if role:
         return f"You are {persona.name}, {persona.age}, {persona.gender}.\n{agreement}\n{role}"
     return (
@@ -1547,7 +1547,7 @@ def _with_groups(executor_fn: Callable[[str, dict[str, Any]], str], registry: "T
     return run
 
 
-def build_tool_registry() -> ToolRegistry:
+def build_tool_registry(tab_id: str | None = None) -> ToolRegistry:
     """Every tool every plugin exposes, in OpenAI/Camerlengo format -- per
     explicit instruction, tools are fully shared between this path and the
     SDK path, not a curated subset; see to_openai_tool_def()'s own doc
@@ -1561,13 +1561,13 @@ def build_tool_registry() -> ToolRegistry:
     Confirmed live as the actual cause of a placeholder note being left
     behind while the model told the user it was "preparing" the real one."""
     # Opt-in (the Ferret editor host sets CAROLINE_NO_NATIVE_TOOLS=1; nothing sets it elsewhere): no web search of its own -- only the tools the loaded plugins hand it.
-    _web_search_defs = [] if os.environ.get("CAROLINE_NO_NATIVE_TOOLS") == "1" else list(_WEB_SEARCH_TOOL_DEFS)
+    _web_search_defs = [] if tab_profile.no_native_tools(tab_id) else list(_WEB_SEARCH_TOOL_DEFS)
     tool_defs: list[dict[str, Any]] = list(_OPERATIONS_TOOL_DEFS) + list(_PLAN_TOOL_DEFS) + list(_STAGE_TOOL_DEFS) + _web_search_defs
     lookup: dict[str, tuple[str, PluginTool]] = {}
     tool_instructions: dict[str, str] = {}
     own_plugins: list[dict[str, Any]] = []
     plugins_left: list[Any] = []
-    for plugin in discover_plugins():
+    for plugin in discover_plugins(tab_id):
         plugin_tools_for_summary = []
         allowed = [t for t in plugin.tools if t.name not in _DISALLOWED_TOOL_NAMES]
         plugins_left.append(dataclasses.replace(plugin, tools=allowed))
@@ -3260,6 +3260,7 @@ def answer_is_in_language(text: str, language: str) -> bool:
 
 async def try_fast_answer(
     workspace_dir: str, persona: Persona, user_text: str, recent_dialogue_lines: list[str], language: str, is_voice: bool,
+    tab_id: str | None = None,
 ) -> tuple[str | None, int | None, str | None]:
     """(answer, None, None) when the fast lane answered; (None, start tier, first
     remark) when it declined -- the tier is 1 for a COMPLEX request, else 0, for
@@ -3273,7 +3274,7 @@ async def try_fast_answer(
     a separate complexity estimator before that; the gate's weak model sent clearly
     multi-step tasks (find an email, summarize it, reply) to the weakest tier, which
     failed them. The fast model was benchmarked best at exactly this decision."""
-    if not FAST_LANE_ENABLED or not product_role.fast_lane_applies() or camerlengo_ai is None:
+    if not FAST_LANE_ENABLED or not product_role.fast_lane_applies(tab_id) or camerlengo_ai is None:
         return None, None, None
     started = time.monotonic()
     try:
@@ -3443,6 +3444,7 @@ async def run_small_model_turn(
     if given, is polled once per resolve_agentic() iteration so a long turn stays
     responsive to what the user says while it runs.
     """
+    session_context.set_tab_id(tab_id)      # this turn's task: the tab's profile (app/tab_profile.py) applies to everything it does
     log_event("engine", "small_model_turn_started", tab_id=tab_id, text_len=len(user_text))
     if camerlengo_ai is None:
         log_event("engine", "small_model_engine_unavailable", tab_id=tab_id)
@@ -3492,13 +3494,13 @@ async def run_small_model_turn(
         "sw", rung_ladder, request, "\n".join(recent_dialogue_lines[-8:]), workspace_dir, tab_id,
     )) if formalize_request and not relay else None
 
-    registry = build_tool_registry()
+    registry = build_tool_registry(tab_id)
     system = "\n\n".join([
         _persona_system_message(persona),
         owner_profile_system_prompt_clause(get_owner_profile(workspace_dir)),
         instruction_memory_system_prompt_clause(workspace_dir),
-        working_memory_system_prompt_clause(load_working_memory(workspace_dir)),
-        memory_topics_system_prompt_clause(workspace_dir, tab_id),
+        working_memory_system_prompt_clause(load_working_memory(tab_profile.state_dir(workspace_dir, tab_id))),
+        memory_topics_system_prompt_clause(tab_profile.state_dir(workspace_dir, tab_id), tab_id),
         _engine_instructions(language),
         _ACT_DO_NOT_ASK_INSTRUCTION,
         _shared_policy_text(workspace_dir, tab_id),

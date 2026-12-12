@@ -29,7 +29,7 @@ from app.chat_session import ChatSession, STARTUP_GREETING_NUDGE_TEMPLATE, clear
 # edition:cut claude cli
 from app.cli_control import auth_logout as cli_auth_logout, mcp_add as cli_mcp_add, mcp_list as cli_mcp_list, mcp_remove as cli_mcp_remove, open_web_url as cli_open_web_url, spawn_auth_login as cli_spawn_auth_login
 # edition:end
-from app import product_role
+from app import product_role, tab_profile
 from app.filler_packs import ensure_filler_packs
 from app.durability import forget_unfinished_work, clear_pending_api_retry, clear_pending_one_shot_followup, clear_pending_operation, dehydrated_dir, has_chat_mode, load_chat_mode,load_tab_session_id, peek_pending_api_retry, peek_pending_one_shot_followup, peek_pending_operations, peek_pending_turn, save_chat_mode, unwrap_resume_note
 from app.archive_prune import prune_workspace_archives
@@ -1850,10 +1850,11 @@ async def _handle_control_request_inner(
         log_event("engine", "tts_done", request_id=request_id, audio_bytes=len(audio_b64))
         return {"type": "control_response", "op": op, "ok": True, "stdout": audio_b64, "requestId": request_id}
     if op == "ferret_tool_result":
-        # The Ferret browser editor's page answering a tool call of plugins/ferret_editor_plugin.py. Only a backend started with
-        # CAROLINE_FERRET_EDITOR=1 ever sends the call, so on every other deployment nothing waits and nothing sends this.
+        # The Ferret browser editor's page answering a tool call of plugins/ferret_editor_plugin.py. Only a constructor tab (the
+        # whole backend with CAROLINE_FERRET_EDITOR=1, or a tab with the constructor profile, app/tab_profile.py) ever sends the call, so on any
+        # other tab nothing waits and nothing sends this. An answer from another tab than the caller is not taken.
         from app.plugins import ferret_editor_plugin
-        taken = bool(request_id) and ferret_editor_plugin.resolve(request_id, bool(parsed.get("ok")), parsed.get("result"), parsed.get("error"))
+        taken = bool(request_id) and ferret_editor_plugin.resolve(request_id, bool(parsed.get("ok")), parsed.get("result"), parsed.get("error"), session.tab_id if session is not None else None)
         return {"type": "control_response", "op": op, "ok": taken, "stderr": None if taken else "no ferret tool call is waiting for this answer", "requestId": request_id}
     if op == "editor_result":
         outcome, path = parsed.get("outcome"), parsed.get("path")
@@ -2486,7 +2487,7 @@ async def _handle_control_request_inner(
             return {"type": "control_response", "op": op, "ok": False, "stderr": "find_attachment requires attachmentName and attachmentTs", "requestId": request_id}
         try:
             candidates: list[tuple[str, float]] = []
-            for directory in (Path(WORKSPACE_DIR) / "uploads", dehydrated_dir(WORKSPACE_DIR)):
+            for directory in (Path(tab_profile.state_dir(WORKSPACE_DIR, session.tab_id if session is not None else None)) / "uploads", dehydrated_dir(WORKSPACE_DIR)):
                 if not directory.exists():
                     continue
                 for f in directory.iterdir():
@@ -2666,7 +2667,7 @@ async def ws_endpoint(websocket: WebSocket) -> None:
     # this time: peek ONCE, before either decision, and have both branches
     # share that single result, so there is no second read left to disagree
     # with the first.
-    if not product_role.self_resume_applies():      # the constructor: what was left unfinished is dropped, not taken up again
+    if not product_role.self_resume_applies(tab_id):      # the constructor: what was left unfinished is dropped, not taken up again
         forget_unfinished_work(WORKSPACE_DIR, tab_id)
     pending_turn_for_primary = peek_pending_turn(WORKSPACE_DIR, PRIMARY_TAB_ID) if tab_id == PRIMARY_TAB_ID else None
     if tab_id == PRIMARY_TAB_ID and not _has_greeted and not pending_turn_for_primary and _startup_greeting_wanted(tab_id):

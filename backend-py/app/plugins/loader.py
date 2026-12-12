@@ -31,7 +31,7 @@ from typing import Any
 from claude_agent_sdk import McpServerConfig, SdkMcpTool, create_sdk_mcp_server, tool as sdk_tool
 from claude_agent_sdk import _build_input_schema as _sdk_build_input_schema
 
-from app import tool_groups
+from app import session_context, tab_profile, tool_groups
 from app.logging_setup import log_event
 from app.operations import ToolHandler, build_operations_mcp_server, dispatch, split_media
 import types as _types
@@ -212,15 +212,16 @@ def _with_account_rule(tool: PluginTool) -> PluginTool:
     return dataclasses.replace(tool, description=f"{tool.description} {SENDING_ACCOUNT_RULE}")
 
 
-def discover_plugins() -> list[Plugin]:
+def discover_plugins(tab_id: str | None = None) -> list[Plugin]:
     """Imports every module directly under app/plugins/ (except this loader
     and any module starting with "_") and collects their PLUGIN object.
     Called fresh on every query() build -- see this module's own doc
     comment for why that alone is enough for hot-plugging."""
     plugins: list[Plugin] = []
-    excluded = excluded_plugin_names()
-    only = only_plugin_names()
-    left_out_tools = excluded_tool_names()
+    excluded = excluded_plugin_names(tab_id)
+    only = only_plugin_names(tab_id)
+    left_out_tools = excluded_tool_names(tab_id)
+    constructor_tab = tab_profile.is_constructor(tab_id)
     package_dir = Path(__file__).parent
     for module_info in pkgutil.iter_modules([str(package_dir)]):
         if module_info.name in ("loader",) or module_info.name.startswith("_"):
@@ -247,6 +248,10 @@ def discover_plugins() -> list[Plugin]:
             log_event("engine", "plugin_import_failed", module=module_info.name, error=str(exc), error_type=type(exc).__name__)
             continue
         plugin = getattr(module, "PLUGIN", None)
+        if plugin is None and constructor_tab:
+            # A plugin that exists only for the Ferret constructor (ferret_editor_plugin): the process is not one (no
+            # CAROLINE_FERRET_EDITOR), but this tab is.
+            plugin = getattr(module, "CONSTRUCTOR_TAB_PLUGIN", None)
         if plugin is None:
             log_event("engine", "plugin_skipped", module=module_info.name, reason="no PLUGIN object")
             continue
@@ -261,32 +266,27 @@ def discover_plugins() -> list[Plugin]:
     return plugins
 
 
-def excluded_plugin_names() -> set[str]:
+def excluded_plugin_names(tab_id: str | None = None) -> set[str]:
     """Plugin names this deployment leaves out, from CAROLINE_EXCLUDED_PLUGINS (comma separated, plugin.name values).
     Unset means nothing is left out, so the desktop app is unaffected. A headless deployment (the akinakes agent
     containers) lists what cannot work without a display, e.g. "voice-playback,visual-models"."""
-    raw = os.environ.get("CAROLINE_EXCLUDED_PLUGINS", "")
-    return {name.strip() for name in raw.split(",") if name.strip()}
+    return tab_profile.excluded_plugins(tab_id)      # the variable, plus what this tab's profile leaves out (app/tab_profile.py)
 
 
-def only_plugin_names() -> set[str] | None:
+def only_plugin_names(tab_id: str | None = None) -> set[str] | None:
     """When CAROLINE_ONLY_PLUGINS is set (comma separated plugin.name values), exactly these plugins are loaded and every other one
     is left out; unset means no such limit, so every other deployment is unaffected. A hosted deployment with a fixed, small tool
     set (the Ferret browser editor) lists its plugins here, so a plugin added later never joins it unasked."""
-    raw = os.environ.get("CAROLINE_ONLY_PLUGINS")
-    if raw is None or not raw.strip():
-        return None
-    return {name.strip() for name in raw.split(",") if name.strip()}
+    return tab_profile.only_plugins(tab_id)
 
 
-def excluded_tool_names() -> set[str]:
+def excluded_tool_names(tab_id: str | None = None) -> set[str]:
     """Tool names (not plugins) this deployment takes out of the plugins it loads, from CAROLINE_EXCLUDED_TOOLS (comma separated).
     Unset means no tool is taken out."""
-    raw = os.environ.get("CAROLINE_EXCLUDED_TOOLS", "")
-    return {name.strip() for name in raw.split(",") if name.strip()}
+    return tab_profile.excluded_tools(tab_id)
 
 
-def build_mcp_servers() -> dict[str, McpServerConfig]:
+def build_mcp_servers(tab_id: str | None = None) -> dict[str, McpServerConfig]:
     """Returns the mcp_servers dict for the NEXT query() -- one in-process
     SDK MCP server per discovered plugin. One discover_plugins() call, so
     a plugin's "plugin_loaded" log line appears exactly once per turn.
@@ -311,11 +311,16 @@ def build_mcp_servers() -> dict[str, McpServerConfig]:
     fresh, since which plugins exist can differ across installs and even
     across a single install's own history as plugins are added/removed.
     """
-    plugins = discover_plugins()
+    token = session_context.set_tab_id(tab_id) if tab_id is not None else None      # the tab this build is for
+    try:
+        plugins = discover_plugins()
+    finally:
+        if token is not None:
+            session_context._current_tab_id.reset(token)
     tool_instructions: dict[str, str] = {}
     own_plugins: list[dict[str, Any]] = []
     mcp_servers: dict[str, McpServerConfig] = {}
-    tool_groups.remember_catalog(plugins)
+    tool_groups.remember_catalog(plugins, tab_profile.kind_key(tab_id))
     for plugin in plugins:
         server_name = f"caroline-{plugin.name}"
         if not tool_groups.is_grouped(plugin):

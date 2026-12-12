@@ -426,7 +426,7 @@ class WatchdogMixin:
             and not self.turn_tool_outcomes and self.turn_pending_since is not None
             and not self.turn_joined_running
         )
-        turn_too_long = turn_ceiling_applies() and turn_elapsed_s >= HANG_ABSOLUTE_CEILING_MS / 1000
+        turn_too_long = turn_ceiling_applies(self.tab_id) and turn_elapsed_s >= HANG_ABSOLUTE_CEILING_MS / 1000
         past_absolute_ceiling = (
             turn_too_long
             or connecting_elapsed_s >= HANG_ABSOLUTE_CEILING_MS / 1000

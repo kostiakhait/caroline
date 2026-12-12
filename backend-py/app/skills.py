@@ -112,9 +112,10 @@ def _skill_folders(root: Path) -> list[Path]:
 
 def _roots(workspace_dir: str) -> list[tuple[Path, str]]:
     roots: list[tuple[Path, str]] = [(Path(workspace_dir) / "Skills", "workspace")]
-    for entry in (os.environ.get("CAROLINE_SKILL_DIRS") or "").split(os.pathsep):
-        if entry.strip():
-            roots.append((Path(entry.strip()), "CAROLINE_SKILL_DIRS"))
+    from app import tab_profile
+
+    for entry in tab_profile.skill_dirs():       # CAROLINE_SKILL_DIRS, and the folders of this tab's own profile
+        roots.append((Path(entry), "CAROLINE_SKILL_DIRS"))
     for source, folders in list(_sources.items()):
         try:
             roots.extend((Path(f), source) for f in folders())

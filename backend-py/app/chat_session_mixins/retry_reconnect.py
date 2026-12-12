@@ -24,7 +24,7 @@ class RetryReconnectMixin:
     def _schedule_api_retry(self, reason: str, is_voice: bool) -> None:
         if self._stopped_by_user("api_retry", reason):
             return
-        if not product_role.self_resume_applies():
+        if not product_role.self_resume_applies(self.tab_id):
             log_event("engine", "api_retry_not_armed_here", tab_id=self.tab_id, reason=reason)
             return
         if self.api_retry_timer:
@@ -95,7 +95,7 @@ class RetryReconnectMixin:
         other than another cap report) comes through."""
         if self._stopped_by_user("one_shot_followup", reason):
             return
-        if not product_role.self_resume_applies():
+        if not product_role.self_resume_applies(self.tab_id):
             log_event("engine", "one_shot_followup_not_armed_here", tab_id=self.tab_id, reason=reason)
             return
         if self.one_shot_followup_timer:

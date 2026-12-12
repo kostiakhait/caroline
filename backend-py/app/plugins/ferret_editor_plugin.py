@@ -1,8 +1,9 @@
 """ferret_editor -- Caroline's tools for the Ferret browser editor (ferret/plans/PLAN-PLAYER.md, section 10.3 and 10.6).
 
-Only for that deployment. The module is inert everywhere else: it exposes no PLUGIN unless CAROLINE_FERRET_EDITOR=1 is set in the
+Only for the constructor. The module is inert everywhere else: it exposes no PLUGIN unless CAROLINE_FERRET_EDITOR=1 is set in the
 environment of the backend process (the hosted backend the editor talks to), so the desktop apps, the Linux build, the Xopek
-desktops and the Beroun OS neither load nor see any of it.
+desktops and the Beroun OS neither load nor see any of it. CONSTRUCTOR_TAB_PLUGIN is the same plugin for a process that is not one:
+the loader (plugins/loader.py) takes it for a tab whose profile is the constructor (app/tab_profile.py, RoCat decision 15) and for no other.
 
 The tools work on the project the editor page holds (its files, its compiler, its viewer, the GPU jobs). The backend runs on a
 server, so a call crosses to the page: the handler sends the frame {"type": "ferret_tool", "id", "name", "args"} over the tab's own
@@ -34,7 +35,8 @@ from typing import Any
 from app.logging_setup import log_event
 from app.operations import WAITS_FOR
 from app.plugins.loader import Plugin, PluginTool
-from app.session_context import get_send
+from app import tab_profile
+from app.session_context import get_send, get_tab_id
 
 ENABLED = os.environ.get("CAROLINE_FERRET_EDITOR") == "1"
 CALL_TIMEOUT_S = 300.0                       # a build or a GPU wait can take minutes; the longest tool waits ~3 minutes itself
@@ -197,7 +199,7 @@ _TABLE: list[tuple[str, str, dict[str, str]]] = [
     ("ue_cancel", "Stop a UE job. {id}", {"id": "string"}),
 ]
 
-_waiting: dict[str, asyncio.Future] = {}
+_waiting: dict[str, tuple[str | None, asyncio.Future]] = {}      # call id -> (the tab that made it, its answer)
 
 
 def _schema(fields: dict[str, str]) -> dict[str, Any]:
@@ -209,11 +211,13 @@ def _schema(fields: dict[str, str]) -> dict[str, Any]:
     return out
 
 
-def resolve(request_id: str, ok: bool, result: Any = None, error: str | None = None) -> bool:
-    """The page's answer to a call (the control op `ferret_tool_result`). False when nothing waits for it any more."""
-    future = _waiting.get(request_id)
-    if future is None or future.done():
+def resolve(request_id: str, ok: bool, result: Any = None, error: str | None = None, tab_id: str | None = None) -> bool:
+    """The page's answer to a call (the control op `ferret_tool_result`). False when nothing waits for it any more, or when it comes
+    from another tab than the one that made the call (tab_id given)."""
+    entry = _waiting.get(request_id)
+    if entry is None or entry[1].done() or (tab_id is not None and entry[0] is not None and entry[0] != tab_id):
         return False
+    future = entry[1]
     future.set_result({"ok": bool(ok), "result": result, "error": error})
     return True
 
@@ -221,7 +225,7 @@ def resolve(request_id: str, ok: bool, result: Any = None, error: str | None = N
 async def _call_page(name: str, args: dict[str, Any]) -> dict[str, Any]:
     request_id = uuid.uuid4().hex
     future: asyncio.Future = asyncio.get_running_loop().create_future()
-    _waiting[request_id] = future
+    _waiting[request_id] = (get_tab_id(), future)
     try:
         await get_send()({"type": "ferret_tool", "id": request_id, "name": name, "args": {k: v for k, v in args.items() if v is not None}})
         answer = await asyncio.wait_for(future, CALL_TIMEOUT_S)
@@ -253,7 +257,7 @@ _UPLOAD_PREFIX = re.compile(r"^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[
 
 def _uploads_dir() -> Path:
     from app import workspace_dir          # read when called: the workspace is the backend's own (CAROLINE_WORKSPACE_DIR)
-    return Path(workspace_dir.WORKSPACE_DIR) / "uploads"
+    return Path(tab_profile.state_dir(workspace_dir.WORKSPACE_DIR)) / "uploads"      # a tab with a profile of its own sees only its own files
 
 
 def _uploaded() -> list[Path]:
@@ -403,7 +407,7 @@ _LOCAL = [
 ]
 
 # What the person waits for while a slow tool runs: the progress narrator says it instead of "I am waiting" (2026-11-27).
-if ENABLED:
+if True:       # the names are the constructor's own, so another tab never meets them
     WAITS_FOR.update({
         "viewer_restart": "the game being built again and started in the viewer, to run it with the latest changes",
         "viewer_level": "a level loading in the viewer",
@@ -429,9 +433,10 @@ if ENABLED:
         "project_add": "a scene, a project or a model being added to the open project",
     })
 
-PLUGIN = Plugin(
+CONSTRUCTOR_TAB_PLUGIN = Plugin(
     name="ferret-editor",
     description="The open Ferret project in the browser editor: its files, check and build, the viewer, GPU jobs",
     always_loaded=True,
     tools=[_tool(*row) for row in _TABLE] + _LOCAL,
-) if ENABLED else None
+)
+PLUGIN = CONSTRUCTOR_TAB_PLUGIN if ENABLED else None

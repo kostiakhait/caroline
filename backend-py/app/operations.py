@@ -33,7 +33,7 @@ from typing import Any, Awaitable, Callable
 
 from claude_agent_sdk import McpServerConfig, SdkMcpTool, create_sdk_mcp_server, tool as sdk_tool
 
-from app import memory_nudge
+from app import memory_nudge, tab_profile
 from app.durability import clear_pending_operation, save_pending_operation
 from app.logging_setup import log_event
 from app.file_facts import file_transfers_in
@@ -548,7 +548,7 @@ def _record_finished_send(tab_id: str | None, tool_name: str, args: dict[str, An
     try:
         from app import action_ledger
 
-        entry = action_ledger.append(WORKSPACE_DIR, tab_id, tool_name, args)
+        entry = action_ledger.append(tab_profile.state_dir(WORKSPACE_DIR, tab_id), tab_id, tool_name, args)
         if entry is None:
             return
         log_event("engine", "action_recorded", tab_id=tab_id, tool=tool_name, to=entry.get("to"), subject=entry.get("subject"))

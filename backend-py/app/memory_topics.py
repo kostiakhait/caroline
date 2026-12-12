@@ -63,7 +63,9 @@ MAX_DESCRIPTION_CHARS = 160
 
 
 def _path(workspace_dir: str) -> Path:
-    return Path(workspace_dir) / "memory_topics.json"
+    from app import tab_profile      # a tab with a profile of its own keeps its own topic list
+
+    return Path(tab_profile.state_dir(workspace_dir)) / "memory_topics.json"
 
 
 def _load(workspace_dir: str) -> dict[str, Any]:

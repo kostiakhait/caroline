@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 from app.chat_session_shared import *  # noqa: F401,F403 -- see that module's own header
+from app import tab_profile
 
 DELIVERY_CORRECTION_COOLDOWN_S = 300.0
 # What is left of a message after its repeated question is cut is shown only when it says something on its own.
@@ -463,7 +464,7 @@ class DialogueTranscriptMixin:
         dialogue = self._gather_recent_dialogue_for_permission_guard()
         from app import action_ledger
 
-        done = action_ledger.checker_note(self.workspace_dir)
+        done = action_ledger.checker_note(tab_profile.state_dir(self.workspace_dir, self.tab_id))
         if done:
             dialogue = dialogue + chr(10) * 2 + done
         try:

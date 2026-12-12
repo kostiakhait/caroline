@@ -28,7 +28,9 @@ SUBJECT_KEYS = ("subject", "title")
 
 
 def ledger_path(workspace_dir: str) -> Path:
-    return Path(workspace_dir) / "action-ledger.jsonl"
+    from app import tab_profile      # a tab with a profile of its own keeps its own ledger
+
+    return Path(tab_profile.state_dir(workspace_dir)) / "action-ledger.jsonl"
 
 
 def _first(args: dict[str, Any], keys: tuple[str, ...]) -> Any:

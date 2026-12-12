@@ -47,7 +47,9 @@ class Instruction:
 
 
 def _path(workspace_dir: str) -> Path:
-    return Path(workspace_dir) / "instruction_memory.json"
+    from app import tab_profile      # a tab with a profile of its own keeps its own standing instructions
+
+    return Path(tab_profile.state_dir(workspace_dir)) / "instruction_memory.json"
 
 
 def load_instructions(workspace_dir: str) -> list[Instruction]:

@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 from app.chat_session_shared import *  # noqa: F401,F403 -- see that module's own header
-from app import action_ledger, product_role, skills
+from app import action_ledger, product_role, skills, tab_profile
 
 
 class EngineLifecycleMixin:
@@ -612,7 +612,7 @@ class EngineLifecycleMixin:
         try:
             from app.library_advisor import enabled, library_block
 
-            if not enabled():
+            if not enabled(self.tab_id):
                 return
             dialogue = await asyncio.to_thread(
                 _read_recent_dialogue_lines, self.last_saved_session_id, self.tab_id, self.workspace_dir, 6,
@@ -842,7 +842,7 @@ class EngineLifecycleMixin:
                 self._recent_24h_dialogue_file_path = str(_recent_24h_dialogue_path(self.workspace_dir, self.tab_id))
                 self._schedule_recent_24h_dialogue_refresh()
 
-                mcp_servers = build_mcp_servers()
+                mcp_servers = build_mcp_servers(self.tab_id)
                 # Dynamic backstop (2026-09-22), zero hardcoded names or
                 # keywords -- see compute_foreign_tool_overlap's own
                 # docstring. What THIS turn disallows is exactly what the
@@ -855,12 +855,12 @@ class EngineLifecycleMixin:
                 self._system_prompt_language = current_language_name(self.tab_id)
                 system_prompt_parts = [
                     persona_system_prompt_append(get_persona(self.workspace_dir)),
-                    product_role.role_clause(),  # opt-in: CAROLINE_PRODUCT_ROLE_FILE, set only by a host of one product (app/product_role.py)
+                    product_role.role_clause(self.tab_id),  # opt-in: CAROLINE_PRODUCT_ROLE_FILE, set only by a host of one product (app/product_role.py)
                     owner_profile_system_prompt_clause(get_owner_profile(self.workspace_dir)),
                     self._remember_instructions_in_prompt(),
-                    working_memory_system_prompt_clause(load_working_memory(self.workspace_dir)),
-                    action_ledger.system_prompt_clause(self.workspace_dir),
-                    memory_topics_system_prompt_clause(self.workspace_dir, self.tab_id),
+                    working_memory_system_prompt_clause(load_working_memory(tab_profile.state_dir(self.workspace_dir, self.tab_id))),
+                    action_ledger.system_prompt_clause(tab_profile.state_dir(self.workspace_dir, self.tab_id)),
+                    memory_topics_system_prompt_clause(tab_profile.state_dir(self.workspace_dir, self.tab_id), self.tab_id),
                     *[fn() for fn in ALWAYS_ON_INSTRUCTIONS],
                     continuity_pointer_instruction(load_tab_continuity_archive(self.workspace_dir, self.tab_id)),
                     recent_dialogue_history_instruction(self._recent_24h_dialogue_file_path),
@@ -914,7 +914,7 @@ class EngineLifecycleMixin:
                     # CAROLINE_NO_NATIVE_TOOLS=1 (a hosted deployment with a fixed tool set, the Ferret editor): the Claude CLI's own
                     # tools for shell and files are switched off; its web tools (WebSearch, WebFetch) stay -- the owner, 2026-11-10: the editor's
                     # Caroline in Claude mode must reach the internet. Unset: nothing changes.
-                    "extra_args": {"strict-mcp-config": None, **({"tools": "WebSearch,WebFetch"} if os.environ.get("CAROLINE_NO_NATIVE_TOOLS") == "1" else {})},
+                    "extra_args": {"strict-mcp-config": None, **({"tools": "WebSearch,WebFetch"} if tab_profile.no_native_tools(self.tab_id) else {})},
                     # Caroline's own definition of the default agent -- carries her rules, which a subagent does
                     # NOT inherit from --append-system-prompt. See agent_definitions.py.
                     "agents": caroline_agents(self.workspace_dir),
@@ -976,7 +976,7 @@ class EngineLifecycleMixin:
                 self._open_tool_calls = {}  # a new stream: no call of the old one can still answer
                 self._input_preparing = False
                 if self.engine_kind == "openai":
-                    self.client = CodexEngine(build_codex_options(self.workspace_dir, system_prompt_append, mcp_servers, resume_session_id))
+                    self.client = CodexEngine(build_codex_options(self.workspace_dir, system_prompt_append, mcp_servers, resume_session_id, self.tab_id))
                 else:
                     options = ClaudeAgentOptions(**options_kwargs)
                     self.client = ClaudeEngine(options)

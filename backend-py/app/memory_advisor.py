@@ -217,14 +217,15 @@ async def route_block(message: str, dialogue: list[str], tab_id: str | None) -> 
     split: this turn does the first, the others wait in take_split_parts for turns of their own. The owner's messages
     are filed under their matter (app/dialogue_log.py), and the earlier ones about the same matter are named to the
     engine. "" on any failure (fail-open)."""
-    from app import dialogue_log, track_importance as ti
+    from app import dialogue_log, tab_profile, track_importance as ti
     from app.memory_topics import get_current_topic, recent_topics, set_current_topic
     from app.microagents.track_route import TRACK_ROUTE, parts_of
     from app.plugins.voice_api import _run_local_microagent
     from app.workspace_dir import WORKSPACE_DIR
 
     try:
-        today, week = recent_topics(WORKSPACE_DIR)
+        topics_dir = tab_profile.state_dir(WORKSPACE_DIR, tab_id)
+        today, week = recent_topics(topics_dir)
         tracks = [{"id": t["id"], "description": (t.get("description") or "")[:160], "closed": t.get("status") == "closed",
                    "importance": ti.get(WORKSPACE_DIR, t["id"])} for t in today + week if t.get("id")]
         earlier = _earlier_owner_entries(WORKSPACE_DIR, tab_id)
@@ -232,7 +233,7 @@ async def route_block(message: str, dialogue: list[str], tab_id: str | None) -> 
         if hinted is not None:
             parts = [hinted]
         else:
-            current = get_current_topic(WORKSPACE_DIR, tab_id)
+            current = get_current_topic(topics_dir, tab_id)
             result = await _run_local_microagent(TRACK_ROUTE, "app.microagents.track_route", {
                 "message": message, "dialogue": labeled_dialogue(tab_id, dialogue), "tracks": tracks,
                 "current_id": current or "", "owner_messages": _owner_messages(WORKSPACE_DIR, tab_id)})
@@ -254,7 +255,7 @@ async def route_block(message: str, dialogue: list[str], tab_id: str | None) -> 
         if track_id:
             importance = ti.bump(WORKSPACE_DIR, track_id, explicit)
             if tab_id:
-                set_current_topic(WORKSPACE_DIR, tab_id, track_id)
+                set_current_topic(topics_dir, tab_id, track_id)
             description = next((t["description"] for t in tracks if t["id"] == track_id), matter)
             what = f'an existing track ("{description}")'
         else:

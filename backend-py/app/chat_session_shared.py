@@ -1124,7 +1124,9 @@ _ATTACHMENT_PDF_INLINE_CHAR_BUDGET = 40_000
 
 
 def _uploads_dir() -> Path:
-    return Path(WORKSPACE_DIR) / "uploads"
+    from app import tab_profile
+
+    return Path(tab_profile.state_dir(WORKSPACE_DIR)) / "uploads"      # a tab with a profile of its own keeps its own files
 
 
 def _save_attachment_to_uploads(attachment: dict[str, Any]) -> str:

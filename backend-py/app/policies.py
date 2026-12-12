@@ -1199,7 +1199,9 @@ def file_download_link_instruction() -> str:
         "saves the file on the person's own computer. Never answer only with a bare path, or with 'it is saved in ...': "
         "the link is how they get it."
     )
-    if os.environ.get("CAROLINE_FERRET_EDITOR") == "1":
+    from app import tab_profile
+
+    if tab_profile.is_constructor():
         text += (
             " In the Ferret editor the person's files are the project's: a project file is given as [name](project:path/in/project) "
             "(e.g. [shot.png](project:renders/shot.png)), and the game itself as [Game.fex](ferret-build:fex) -- or "
