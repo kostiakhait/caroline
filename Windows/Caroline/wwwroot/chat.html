@@ -119,6 +119,20 @@
         </div>
       </section>
 
+      <section class="settings-section" id="hotkeysSection" style="display:none">
+        <h4>Hotkeys</h4>
+        <p class="settings-hint">Global keys of the browser that hosts Caroline: show or hide her panel, and start or stop voice recording. A key is a letter, a digit or F1-F12; at least one modifier is needed.</p>
+        <div class="settings-field-row">
+          <div class="settings-field"><label>Show / hide</label>
+            <span id="hotkeyMods"><label class="settings-checkbox"><input type="checkbox" data-bit="2" /> Ctrl</label> <label class="settings-checkbox"><input type="checkbox" data-bit="1" /> Alt</label> <label class="settings-checkbox"><input type="checkbox" data-bit="4" /> Shift</label> <label class="settings-checkbox"><input type="checkbox" data-bit="8" /> Win</label></span>
+            <input id="hotkeyKey" maxlength="3" style="width:4em" /></div>
+          <div class="settings-field"><label>Voice recording</label>
+            <span id="hotkeyVoiceMods"><label class="settings-checkbox"><input type="checkbox" data-bit="2" /> Ctrl</label> <label class="settings-checkbox"><input type="checkbox" data-bit="1" /> Alt</label> <label class="settings-checkbox"><input type="checkbox" data-bit="4" /> Shift</label> <label class="settings-checkbox"><input type="checkbox" data-bit="8" /> Win</label></span>
+            <input id="hotkeyVoiceKey" maxlength="3" style="width:4em" /></div>
+        </div>
+        <div class="settings-row"><button id="hotkeysSaveBtn">Save hotkeys</button> <span id="hotkeysStatus" class="settings-hint"></span></div>
+      </section>
+
       <section class="settings-section">
         <h4>Window</h4>
         <label class="settings-checkbox">

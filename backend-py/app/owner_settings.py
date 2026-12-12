@@ -85,7 +85,20 @@ def _research_default() -> float:
     return web_research.RESEARCH_TIME_LIMIT_S
 
 
+def _int(low: int, high: int) -> Callable[[Any], int]:
+    def parse(value: Any) -> int:
+        if isinstance(value, bool) or int(value) != float(value) or not low <= int(value) <= high:
+            raise ValueError(f"a whole number from {low} to {high}")
+        return int(value)
+    return parse
+
+
 SETTINGS: dict[str, Setting] = {s.key: s for s in (
+    # The global hotkeys of a host that registers them (RoCat). Modifiers: Alt=1, Ctrl=2, Shift=4, Win=8; keys are Windows VK codes.
+    Setting("hotkeys.modifiers", 3, "flags", "modifiers of the hotkey that shows or hides her panel (Alt=1, Ctrl=2, Shift=4, Win=8); default Ctrl+Alt", _int(1, 15)),
+    Setting("hotkeys.virtual_key", 0x43, "VK code", "key of the hotkey that shows or hides her panel (a Windows virtual-key code); default C", _int(1, 254)),
+    Setting("hotkeys.voice_modifiers", 6, "flags", "modifiers of the voice-recording hotkey; default Ctrl+Shift", _int(1, 15)),
+    Setting("hotkeys.voice_virtual_key", 0x43, "VK code", "key of the voice-recording hotkey; default C", _int(1, 254)),
     Setting("calendar.reminder_minutes_before", [60, 15], "minutes",
             "when to remind of a calendar event that has no reminders of its own, in minutes before it starts",
             _minutes_list),

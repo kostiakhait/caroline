@@ -2553,8 +2553,43 @@
   });
 
   // edition:end
+  // Global hotkeys (backend GET/POST /api/settings/hotkeys): shown only when a host registers them (RoCat); a change tells the host.
+  const hotkeyBase = `http://127.0.0.1:${port}/api/settings/hotkeys`;
+  const vkOf = (text) => {
+    const t = text.trim().toUpperCase();
+    if (/^[A-Z0-9]$/.test(t)) return t.charCodeAt(0);
+    const f = /^F(\d{1,2})$/.exec(t);
+    return f && +f[1] >= 1 && +f[1] <= 24 ? 0x70 + +f[1] - 1 : 0;
+  };
+  const keyName = (vk) => (vk >= 0x70 && vk <= 0x87 ? `F${vk - 0x6f}` : String.fromCharCode(vk));
+  const setMods = (box, flags) => box.querySelectorAll("input").forEach((i) => { i.checked = (flags & +i.dataset.bit) !== 0; });
+  const getMods = (box) => Array.from(box.querySelectorAll("input")).reduce((a, i) => a | (i.checked ? +i.dataset.bit : 0), 0);
+  function loadHotkeys() {
+    fetch(hotkeyBase).then((r) => (r.ok ? r.json() : null)).then((h) => {
+      const section = document.getElementById("hotkeysSection");
+      if (!h || !h.hosted) { section.style.display = "none"; return; }
+      section.style.display = "";
+      setMods(document.getElementById("hotkeyMods"), h.modifiers);
+      setMods(document.getElementById("hotkeyVoiceMods"), h.voiceModifiers);
+      document.getElementById("hotkeyKey").value = keyName(h.virtualKey);
+      document.getElementById("hotkeyVoiceKey").value = keyName(h.voiceVirtualKey);
+    }).catch(() => {});
+  }
+  document.getElementById("hotkeysSaveBtn").addEventListener("click", () => {
+    const status = document.getElementById("hotkeysStatus");
+    const body = {
+      modifiers: getMods(document.getElementById("hotkeyMods")), virtualKey: vkOf(document.getElementById("hotkeyKey").value),
+      voiceModifiers: getMods(document.getElementById("hotkeyVoiceMods")), voiceVirtualKey: vkOf(document.getElementById("hotkeyVoiceKey").value),
+    };
+    fetch(hotkeyBase, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) })
+      .then((r) => r.json()).then((r) => {
+        status.textContent = r.ok ? "Saved." : (r.error || "Not saved.");
+        if (r.ok && window.chrome?.webview) window.chrome.webview.postMessage({ type: "hotkeys_changed" });
+      }).catch(() => { status.textContent = "Not saved."; });
+  });
   function openSettings(section) {
     settingsOverlay.classList.add("open");
+    loadHotkeys();
     // edition:cut claude-openai answer source (settings)
     sendControl("openai_status");
     sendControl("openai_key_get");

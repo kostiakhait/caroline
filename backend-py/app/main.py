@@ -987,7 +987,7 @@ def _update_body() -> dict[str, Any]:
 async def _visual_cors(request: Request, call_next):
     """The pages of the host (chrome://caroline) are another origin than this port: the visual routes answer the preflight and carry
     Access-Control-Allow-Origin for exactly the origins the host allowed (CAROLINE_ALLOWED_ORIGINS) and the shell's own, never a wildcard."""
-    if not request.url.path.startswith("/api/visual/"):
+    if not request.url.path.startswith(("/api/visual/", "/api/settings/hotkeys")):
         return await call_next(request)
     origin = request.headers.get("origin")
     ok = bool(origin) and not is_cross_origin_browser_request(origin, PORT)
@@ -1036,6 +1036,41 @@ async def post_visual_model_download(body: dict[str, Any]) -> JSONResponse:
 @app.get("/api/visual/model_download")
 async def get_visual_model_download(name: str) -> JSONResponse:
     return JSONResponse(visual_service.service.download_status(name))
+
+
+_HOTKEY_KEYS = {"modifiers": "hotkeys.modifiers", "virtualKey": "hotkeys.virtual_key",
+                "voiceModifiers": "hotkeys.voice_modifiers", "voiceVirtualKey": "hotkeys.voice_virtual_key"}
+
+
+def _hotkeys_body() -> dict[str, Any]:
+    from app import owner_settings
+    from app.workspace_dir import hosted
+
+    return {**{name: owner_settings.get(WORKSPACE_DIR, key) for name, key in _HOTKEY_KEYS.items()}, "hosted": hosted()}
+
+
+@app.get("/api/settings/hotkeys")
+async def get_hotkeys() -> JSONResponse:
+    """Her global hotkeys, for the host that registers them (RoCat): {modifiers, virtualKey, voiceModifiers, voiceVirtualKey}
+    (modifiers Alt=1, Ctrl=2, Shift=4, Win=8; keys are Windows VK codes; default Ctrl+Alt+C and Ctrl+Shift+C). `hosted` tells the chat
+    whether a host uses them. Kept in her workspace settings, never in the standalone shell's %APPDATA% file."""
+    return JSONResponse(_hotkeys_body())
+
+
+@app.post("/api/settings/hotkeys")
+async def post_hotkeys(body: dict[str, Any]) -> JSONResponse:
+    """Any of the four fields; a bad value changes nothing."""
+    from app import owner_settings
+
+    changes = {_HOTKEY_KEYS[k]: v for k, v in body.items() if k in _HOTKEY_KEYS}
+    try:
+        for key, value in changes.items():
+            owner_settings.SETTINGS[key].parse(value)
+    except (ValueError, TypeError) as exc:
+        return JSONResponse({"ok": False, "error": str(exc)}, status_code=400)
+    for key, value in changes.items():
+        owner_settings.set_value(WORKSPACE_DIR, key, value)
+    return JSONResponse({"ok": True, **_hotkeys_body()})
 
 
 @app.get("/api/update/status")
