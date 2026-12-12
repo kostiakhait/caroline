@@ -2569,6 +2569,10 @@ async def ws_endpoint(websocket: WebSocket) -> None:
         return
     await websocket.accept()
     log_event("ws", "connected", tab_id=tab_id)
+    # The tab's profile (/?tab=<id>&profile=constructor, app/tab_profile.py) is registered before its ChatSession exists.
+    declared = tab_profile.declare_from_connection(tab_id, websocket.query_params)
+    if declared is not None:
+        log_event("ws", "tab_profile", tab_id=tab_id, profile=declared.name)
 
     # Bug fix (2026-09-29), confirmed live: the comment below ("previous
     # connection's session is disposed on its own 'close'") assumed a

@@ -10,7 +10,7 @@ from app import (action_ledger, library_advisor, memory_topics, policies, produc
 from app.plugins import loader
 
 VARS = ("CAROLINE_FERRET_EDITOR", "CAROLINE_ONLY_PLUGINS", "CAROLINE_EXCLUDED_PLUGINS", "CAROLINE_EXCLUDED_TOOLS", "CAROLINE_NO_NATIVE_TOOLS",
-        "CAROLINE_SKILL_DIRS", "CAROLINE_PRODUCT_ROLE_FILE")
+        "CAROLINE_SKILL_DIRS", "CAROLINE_PRODUCT_ROLE_FILE", "CAROLINE_CONSTRUCTOR_ROLE_FILE", "CAROLINE_CONSTRUCTOR_SKILL_DIRS")
 
 
 @pytest.fixture(autouse=True)
@@ -189,3 +189,31 @@ def test_uploads_of_a_builder_tab_are_its_own(tmp_path, monkeypatch):
     tab_profile.register_tab_profile("builder", tab_profile.constructor_profile())
     assert in_tab("secretary", mod._uploads_dir) == tmp_path / "uploads"
     assert in_tab("builder", mod._uploads_dir) == tmp_path / tab_profile.PROFILES_DIR / "constructor" / "uploads"
+
+
+def test_connection_parameter_declares_the_profile(tmp_path, monkeypatch):
+    role = tmp_path / "role.md"
+    role.write_text("YOU MAKE GAMES", encoding="utf-8")
+    monkeypatch.setenv("CAROLINE_CONSTRUCTOR_ROLE_FILE", str(role))
+    monkeypatch.setenv("CAROLINE_CONSTRUCTOR_SKILL_DIRS", str(tmp_path))
+    assert tab_profile.declare_from_connection("b1", {"tab": "b1", "profile": "constructor"}).constructor
+    assert tab_profile.is_constructor("b1") and product_role.role_text("b1") == "YOU MAKE GAMES"
+    assert str(tmp_path) in tab_profile.skill_dirs("b1") and str(tmp_path) not in tab_profile.skill_dirs("s1")
+    assert tab_profile.declare_from_connection("s1", {"tab": "s1"}) is None and not tab_profile.is_constructor("s1")
+    # a reconnect without the parameter takes the profile away; an unknown name gives none
+    assert tab_profile.declare_from_connection("b1", {"profile": "other"}) is None and not tab_profile.is_constructor("b1")
+
+
+def test_connection_falls_back_to_the_product_role_file(tmp_path, monkeypatch):
+    role = tmp_path / "role.md"
+    role.write_text("FALLBACK ROLE", encoding="utf-8")
+    monkeypatch.setenv("CAROLINE_PRODUCT_ROLE_FILE", str(role))
+    tab_profile.declare_from_connection("b1", {"profile": "constructor"})
+    assert product_role.role_text("b1") == "FALLBACK ROLE"
+
+
+def test_ws_endpoint_registers_before_the_session_starts():
+    from pathlib import Path
+    text = (Path(__file__).parent / "app" / "main.py").read_text(encoding="utf-8")
+    src = text[text.index("async def ws_endpoint"):]      # main.py needs fastapi, which the test environment may lack
+    assert src.index("declare_from_connection") < src.index("ChatSession(tab_id=tab_id")

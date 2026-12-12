@@ -144,3 +144,24 @@ def state_dir(workspace_dir: str, tab_id: str | None = None) -> str:
     folder = path / PROFILES_DIR / profile.key()
     folder.mkdir(parents=True, exist_ok=True)
     return str(folder)
+
+
+# How a tab declares its profile: the connection parameter of its chat WebSocket, /?tab=<id>&profile=<name>. It is read before the tab's
+# ChatSession exists, and the page repeats it on every reconnect, so the profile is always known to what the session does at its start.
+PROFILE_PARAM = "profile"
+CONSTRUCTOR_ROLE_FILE_ENV = "CAROLINE_CONSTRUCTOR_ROLE_FILE"      # set by the RoCat host; falls back to CAROLINE_PRODUCT_ROLE_FILE
+CONSTRUCTOR_SKILL_DIRS_ENV = "CAROLINE_CONSTRUCTOR_SKILL_DIRS"    # os.pathsep-separated, set by the RoCat host; added to CAROLINE_SKILL_DIRS
+
+
+def profile_by_name(name: str | None) -> TabProfile | None:
+    if (name or "").strip().lower() == "constructor":
+        dirs = tuple(e.strip() for e in (os.environ.get(CONSTRUCTOR_SKILL_DIRS_ENV) or "").split(os.pathsep) if e.strip())
+        return constructor_profile(role_file=os.environ.get(CONSTRUCTOR_ROLE_FILE_ENV) or None, skill_dirs=dirs)
+    return None
+
+
+def declare_from_connection(tab_id: str, query_params) -> TabProfile | None:
+    """Registers (or, when the parameter is absent or unknown, removes) the profile of the tab that connects. Returns it."""
+    profile = profile_by_name(query_params.get(PROFILE_PARAM))
+    register_tab_profile(tab_id, profile)
+    return profile
