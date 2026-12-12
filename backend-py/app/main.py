@@ -19,7 +19,7 @@ from pathlib import Path
 from typing import Any, Awaitable, Callable
 
 from fastapi import FastAPI, Request, WebSocket, WebSocketDisconnect
-from fastapi.responses import JSONResponse, Response
+from fastapi.responses import FileResponse, JSONResponse, Response
 from pydantic import BaseModel
 
 from app import memory_turns
@@ -29,7 +29,7 @@ from app.chat_session import ChatSession, STARTUP_GREETING_NUDGE_TEMPLATE, clear
 # edition:cut claude cli
 from app.cli_control import auth_logout as cli_auth_logout, mcp_add as cli_mcp_add, mcp_list as cli_mcp_list, mcp_remove as cli_mcp_remove, open_web_url as cli_open_web_url, spawn_auth_login as cli_spawn_auth_login
 # edition:end
-from app import product_role, tab_profile
+from app import product_role, tab_profile, visual_service
 from app.filler_packs import ensure_filler_packs
 from app.durability import forget_unfinished_work, clear_pending_api_retry, clear_pending_one_shot_followup, clear_pending_operation, dehydrated_dir, has_chat_mode, load_chat_mode,load_tab_session_id, peek_pending_api_retry, peek_pending_one_shot_followup, peek_pending_operations, peek_pending_turn, save_chat_mode, unwrap_resume_note
 from app.archive_prune import prune_workspace_archives
@@ -980,6 +980,62 @@ async def get_update_activity() -> JSONResponse:
 def _update_body() -> dict[str, Any]:
     activity = _update_activity()
     return {"ok": True, **update_service.status(), **activity, "action": update_service.action(activity["busy"])}
+
+
+# ---- her visual mode as a service (app/visual_service.py): the clips are made here, the browser (RoCat) plays them -----------------------------
+@app.middleware("http")
+async def _visual_cors(request: Request, call_next):
+    """The pages of the host (chrome://caroline) are another origin than this port: the visual routes answer the preflight and carry
+    Access-Control-Allow-Origin for exactly the origins the host allowed (CAROLINE_ALLOWED_ORIGINS) and the shell's own, never a wildcard."""
+    if not request.url.path.startswith("/api/visual/"):
+        return await call_next(request)
+    origin = request.headers.get("origin")
+    ok = bool(origin) and not is_cross_origin_browser_request(origin, PORT)
+    headers = {"Access-Control-Allow-Origin": origin, "Vary": "Origin", "Access-Control-Allow-Headers": "Content-Type",
+               "Access-Control-Allow-Methods": "GET, POST, OPTIONS"} if ok else {}
+    if request.method == "OPTIONS":
+        return Response(status_code=204 if ok else 403, headers=headers)
+    response = await call_next(request)
+    response.headers.update(headers)
+    return response
+
+
+@app.post("/api/visual/config")
+async def post_visual_config(body: dict[str, Any]) -> JSONResponse:
+    """{modelPath}: warm the model (None or empty: visual mode is off)."""
+    return JSONResponse(await visual_service.service.configure(body.get("modelPath")))
+
+
+@app.post("/api/visual/render")
+async def post_visual_render(body: dict[str, Any]) -> JSONResponse:
+    """{requestId, audioBase64} -> {ok, clipUrl} (VP9 + alpha .webm served by GET /api/visual/clip/<name>) or {ok: false, error}."""
+    return JSONResponse(await visual_service.service.render(str(body.get("requestId") or ""), str(body.get("audioBase64") or "")))
+
+
+@app.get("/api/visual/clip/{name}")
+async def get_visual_clip(name: str) -> Response:
+    path = visual_service.service.clip_path(name)
+    if path is None:
+        return JSONResponse({"ok": False, "error": "no such clip"}, status_code=404)
+    return FileResponse(path, media_type="video/webm")
+
+
+@app.get("/api/visual/rest.png")
+async def get_visual_rest() -> Response:
+    path = visual_service.service.rest_path()
+    if path is None:
+        return JSONResponse({"ok": False, "error": "the model is not warm"}, status_code=404)
+    return FileResponse(path, media_type="image/png")
+
+
+@app.post("/api/visual/model_download")
+async def post_visual_model_download(body: dict[str, Any]) -> JSONResponse:
+    return JSONResponse(await visual_service.service.start_download(str(body.get("modelName") or ""), str(body.get("url") or ""), body.get("shaUrl")))
+
+
+@app.get("/api/visual/model_download")
+async def get_visual_model_download(name: str) -> JSONResponse:
+    return JSONResponse(visual_service.service.download_status(name))
 
 
 @app.get("/api/update/status")
