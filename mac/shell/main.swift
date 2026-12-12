@@ -1,7 +1,19 @@
 // Caroline's macOS shell (App.xaml.cs).
 import AppKit
+import ServiceManagement
 
 let arguments = CommandLine.arguments
+// The program that removes this app (RoCat's import of a standalone Caroline) asks it to take back its login item, which only
+// the app itself can do, and to quit at once. Info.plist names this argument (CarolineUnregisterLoginItem).
+if arguments.contains("--unregister-login-item") {
+    do {
+        try SMAppService.mainApp.unregister()
+    } catch {
+        FileHandle.standardError.write("login item: \(error)\n".data(using: .utf8)!)
+    }
+    UserDefaults.standard.removeObject(forKey: "loginItemRegistered")
+    exit(0)
+}
 if let at = arguments.firstIndex(of: "--watchdog"), arguments.count > at + 2, let pid = pid_t(arguments[at + 1]) {
     runWatchdog(pid: pid, failures: Int(arguments[at + 2]) ?? 0)
 }
