@@ -17,6 +17,8 @@ from app.update_service import UpdateService
 
 def apply(root: Path) -> str:
     update_service.HTTP_TIMEOUT_S = 15  # a start must not wait long on a server that is down
+    if update_service.disabled():
+        return "updates are off here (CAROLINE_UPDATE_DISABLE=1); Caroline stays"
     svc = UpdateService()
     state = svc.run_once()
     if state["status"] != "ready":

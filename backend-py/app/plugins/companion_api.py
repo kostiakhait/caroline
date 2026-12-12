@@ -935,7 +935,8 @@ def _desktop_settings_tab_list() -> "list[dict[str, str]] | None":
     missed while SW was down would never be re-sent; the file is always
     current."""
     import os
-    appdata = os.environ.get("APPDATA")
+    from app.workspace_dir import hosted
+    appdata = None if hosted() else os.environ.get("APPDATA")       # hosted: never the standalone app's settings
     if not appdata:
         return None
     try:

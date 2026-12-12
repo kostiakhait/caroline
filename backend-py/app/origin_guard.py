@@ -16,6 +16,8 @@ stay outside the `app` package's heavy import graph.
 
 from __future__ import annotations
 
+import os
+
 
 # The WPF shell's WebView2 frontend never actually runs at http://127.0.0.1:
 # <port> -- every window maps its wwwroot to this fixed virtual host via
@@ -32,13 +34,24 @@ CAROLINE_FRONTEND_ORIGIN = "https://caroline.local"
 # own loopback HTTP server (PAGE_PORT there) and loads the chat page from it, so the page's origin
 # is this one. Without it the whole Linux chat was refused (seen 2026-10-24 on a test box, after the
 # WebSocket check was added: "rejected ... cross-origin (http://127.0.0.1:48767)").
-LINUX_SHELL_FRONTEND_ORIGIN = "http://127.0.0.1:48767"
+LINUX_SHELL_FRONTEND_ORIGIN = "http://127.0.0.1:" + (os.environ.get("CAROLINE_SHELL_PORT") or "48767")
+
+
+def host_allowed_origins() -> set[str]:
+    """Origins a HOST gives with CAROLINE_ALLOWED_ORIGINS (comma separated, exact, e.g. "chrome://caroline,ferret://builder"): the pages of the
+    program that hosts her (RoCat). Read at every check. Nothing but exact origins: no wildcard, no scheme alone."""
+    out = set()
+    for item in (os.environ.get("CAROLINE_ALLOWED_ORIGINS") or "").split(","):
+        item = item.strip().rstrip("/")
+        if "://" in item and "*" not in item and item.split("://", 1)[1]:
+            out.add(item)
+    return out
 
 
 def is_cross_origin_browser_request(origin_header: str | None, port: int) -> bool:
     if not origin_header:
         return False
-    allowed = {f"http://127.0.0.1:{port}", f"http://localhost:{port}", CAROLINE_FRONTEND_ORIGIN, LINUX_SHELL_FRONTEND_ORIGIN}
+    allowed = {f"http://127.0.0.1:{port}", f"http://localhost:{port}", CAROLINE_FRONTEND_ORIGIN, LINUX_SHELL_FRONTEND_ORIGIN, *host_allowed_origins()}
     return origin_header not in allowed
 
 

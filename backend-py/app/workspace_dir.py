@@ -25,4 +25,31 @@ def _default_workspace_dir() -> str:
     return os.path.join(xdg_data_home, "caroline", "workspace")
 
 
-WORKSPACE_DIR = os.environ.get("CAROLINE_WORKSPACE_DIR", _default_workspace_dir())
+def hosted() -> bool:
+    """CAROLINE_HOSTED=1: a program hosts this backend (RoCat). Then every folder comes from the host's variables and nothing is built
+    from %APPDATA%, %LOCALAPPDATA% or the home folder, so a standalone Caroline on the same computer is never touched."""
+    return os.environ.get("CAROLINE_HOSTED") == "1"
+
+
+def private_temp_dir() -> str:
+    """Where this Caroline keeps what used to go to the shared temp folder (markers, update downloads): the system temp folder, or, hosted,
+    a folder of the workspace."""
+    if hosted():
+        path = os.path.join(WORKSPACE_DIR, "tmp")
+        os.makedirs(path, exist_ok=True)
+        return path
+    import tempfile
+
+    return tempfile.gettempdir()
+
+
+def _resolve_workspace_dir() -> str:
+    given = os.environ.get("CAROLINE_WORKSPACE_DIR")
+    if given:
+        return given
+    if hosted():
+        raise RuntimeError("CAROLINE_HOSTED=1 needs CAROLINE_WORKSPACE_DIR: a hosted Caroline never falls back to a folder of the standalone one")
+    return _default_workspace_dir()
+
+
+WORKSPACE_DIR = _resolve_workspace_dir()
