@@ -137,39 +137,40 @@ def _child_env() -> dict[str, str]:
     # outside the app dir, and says where they are through these two variables.
     env.setdefault("CAROLINE_MODELS_DIR", str(_ROOT_DIR / "art" / "models"))
     env.setdefault("CAROLINE_WHISPER_MODEL_PATH", str(_ROOT_DIR / "art" / "whisper-model"))
+    # The runtime paths below are defaults: a value the host (RoCat) already put in the environment wins.
     env["CAROLINE_PORT"] = str(BACKEND_PORT)
     if sys.platform == "win32":
-        env["CAROLINE_FFMPEG_PATH"] = str(_ROOT_DIR / "runtime" / "ffmpeg" / "ffmpeg.exe")
-        env["CAROLINE_CODEX_PATH"] = str(_ROOT_DIR / "runtime" / "codex" / "bin" / "codex-app-server.exe")
-        env["CAROLINE_PYTHON_PATH"] = str(_ROOT_DIR / "runtime" / "python" / "python.exe")
+        env.setdefault("CAROLINE_FFMPEG_PATH", str(_ROOT_DIR / "runtime" / "ffmpeg" / "ffmpeg.exe"))
+        env.setdefault("CAROLINE_CODEX_PATH", str(_ROOT_DIR / "runtime" / "codex" / "bin" / "codex-app-server.exe"))
+        env.setdefault("CAROLINE_PYTHON_PATH", str(_ROOT_DIR / "runtime" / "python" / "python.exe"))
         # app/signal_channel.py's signal-cli daemon (runtime + tool).
-        env["CAROLINE_JAVA_HOME"] = str(_ROOT_DIR / "runtime" / "java")
-        env["CAROLINE_SIGNAL_CLI_BAT"] = str(_ROOT_DIR / "runtime" / "signal-cli" / "bin" / "signal-cli.bat")
+        env.setdefault("CAROLINE_JAVA_HOME", str(_ROOT_DIR / "runtime" / "java"))
+        env.setdefault("CAROLINE_SIGNAL_CLI_BAT", str(_ROOT_DIR / "runtime" / "signal-cli" / "bin" / "signal-cli.bat"))
     elif sys.platform == "darwin":
         runtime = _ROOT_DIR / "runtime"
-        env["CAROLINE_FFMPEG_PATH"] = str(runtime / "ffmpeg" / "ffmpeg")
-        env["CAROLINE_CODEX_PATH"] = str(runtime / "codex" / "bin" / "codex-app-server")
-        env["CAROLINE_PYTHON_PATH"] = str(runtime / "python" / "bin" / "python3")
-        env["CAROLINE_JAVA_HOME"] = str(runtime / "java")
-        env["CAROLINE_SIGNAL_CLI_BAT"] = str(runtime / "signal-cli" / "bin" / "signal-cli")
-        env["PLAYWRIGHT_BROWSERS_PATH"] = str(_ROOT_DIR / "browsers")
+        env.setdefault("CAROLINE_FFMPEG_PATH", str(runtime / "ffmpeg" / "ffmpeg"))
+        env.setdefault("CAROLINE_CODEX_PATH", str(runtime / "codex" / "bin" / "codex-app-server"))
+        env.setdefault("CAROLINE_PYTHON_PATH", str(runtime / "python" / "bin" / "python3"))
+        env.setdefault("CAROLINE_JAVA_HOME", str(runtime / "java"))
+        env.setdefault("CAROLINE_SIGNAL_CLI_BAT", str(runtime / "signal-cli" / "bin" / "signal-cli"))
+        env.setdefault("PLAYWRIGHT_BROWSERS_PATH", str(_ROOT_DIR / "browsers"))
         # An application started from the Finder gets a bare PATH: the bundled tools go first (a Mac without the
         # developer tools has no git of its own), then what the owner has installed.
-        env["GIT_EXEC_PATH"] = str(runtime / "git" / "libexec" / "git-core")
-        env["GIT_TEMPLATE_DIR"] = str(runtime / "git" / "share" / "git-core" / "templates")
+        env.setdefault("GIT_EXEC_PATH", str(runtime / "git" / "libexec" / "git-core"))
+        env.setdefault("GIT_TEMPLATE_DIR", str(runtime / "git" / "share" / "git-core" / "templates"))
         env["PATH"] = os.pathsep.join([
             str(runtime / "git" / "bin"), str(runtime / "ffmpeg"), str(runtime / "python" / "bin"),
             env.get("PATH", ""), "/opt/homebrew/bin", "/usr/local/bin",
         ])
     else:
-        env["CAROLINE_FFMPEG_PATH"] = str(_ROOT_DIR / "runtime" / "ffmpeg" / "ffmpeg")
-        env["CAROLINE_CODEX_PATH"] = str(_ROOT_DIR / "runtime" / "codex" / "bin" / "codex-app-server")
-        env["CAROLINE_PYTHON_PATH"] = str(_ROOT_DIR / "runtime" / "python" / "bin" / "python3")
+        env.setdefault("CAROLINE_FFMPEG_PATH", str(_ROOT_DIR / "runtime" / "ffmpeg" / "ffmpeg"))
+        env.setdefault("CAROLINE_CODEX_PATH", str(_ROOT_DIR / "runtime" / "codex" / "bin" / "codex-app-server"))
+        env.setdefault("CAROLINE_PYTHON_PATH", str(_ROOT_DIR / "runtime" / "python" / "bin" / "python3"))
         # signal-cli's "-Linux-native" build (see linux-shell/provision_
         # runtime.sh) is a self-contained GraalVM native-image binary --
         # no JRE, so no CAROLINE_JAVA_HOME here; app/signal_channel.py's
         # own _require_tooling() only checks JAVA_HOME on win32.
-        env["CAROLINE_SIGNAL_CLI_BAT"] = str(_ROOT_DIR / "runtime" / "signal-cli" / "signal-cli")
+        env.setdefault("CAROLINE_SIGNAL_CLI_BAT", str(_ROOT_DIR / "runtime" / "signal-cli" / "signal-cli"))
     return env
 
 
