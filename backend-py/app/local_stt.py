@@ -114,6 +114,18 @@ def _register_cuda_dll_dirs() -> None:
                     os.add_dll_directory(bin_str)
                 except (OSError, AttributeError):
                     pass
+    # A host that keeps the CUDA libraries apart from the interpreter (RoCat: a part downloaded only for an NVIDIA computer) says where
+    # they are: <CAROLINE_CUDA_DIR>/nvidia/<package>/bin. The embedded interpreter ignores PYTHONPATH, so they are put on the DLL path here.
+    cuda_dir = os.environ.get("CAROLINE_CUDA_DIR")
+    if cuda_dir:
+        for bin_dir in sorted(Path(cuda_dir).glob("nvidia/*/bin")):
+            bin_str = str(bin_dir)
+            if bin_str not in extra:
+                extra.append(bin_str)
+                try:
+                    os.add_dll_directory(bin_str)
+                except (OSError, AttributeError):
+                    pass
     if extra:
         current = os.environ.get("PATH", "")
         additions = os.pathsep.join(p for p in extra if p not in current)
