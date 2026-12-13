@@ -114,6 +114,14 @@ def _resolve_pythonw_exe() -> str:
     console-subsystem child) -- this collapses to a single bundled
     `python3`, falling back to "python3" on PATH for the same dev/debug
     reason as the Windows branch."""
+    # A host (RoCat) keeps the runtime apart from the application (a downloaded part of its own) and names the interpreter:
+    # CAROLINE_PYTHON_PATH. A standalone install does not set it before this point (the defaults below are made for the child).
+    host = os.environ.get("CAROLINE_PYTHON_PATH")
+    if host and os.environ.get("CAROLINE_HOSTED") and os.path.exists(host):
+        if sys.platform == "win32":
+            w = Path(host).with_name("pythonw.exe")
+            return str(w if w.exists() else host)
+        return host
     if sys.platform != "win32":
         isolated = _ROOT_DIR / "runtime" / "python" / "bin" / "python3"
         return str(isolated) if isolated.exists() else "python3"
