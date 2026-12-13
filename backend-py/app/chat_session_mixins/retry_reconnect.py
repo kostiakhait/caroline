@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+import time
+
 from app import product_role
 from app.chat_session_shared import *  # noqa: F401,F403 -- see that module's own header
 
@@ -21,6 +23,23 @@ class RetryReconnectMixin:
         if clear_persisted:
             clear_pending_api_retry(self.workspace_dir, self.tab_id)
     # edition:cut claude-session code no longer reached
+    def _redo_turn_after_image_removed(self) -> None:
+        """The API dropped an image of the conversation and the CLI answered with that instead of a reply: the turn is done again
+        right away (the image is no longer there). Once per ten minutes, so a turn that keeps failing cannot loop."""
+        now = time.monotonic()
+        if now - getattr(self, "_image_redo_at", -1e9) < 600:
+            log_event("engine", "image_removed_redo_skipped", tab_id=self.tab_id)
+            return
+        self._image_redo_at = now
+        is_voice = self.turn_is_voice
+        log_event("engine", "image_removed_redo", tab_id=self.tab_id)
+        self.inject_proactive(
+            "[Internal: your previous reply was lost -- the API could not process an image in the conversation and removed it. "
+            "Do that turn again now.] "
+            f"{CONTINUE_OR_SILENT_NUDGE_TEMPLATE.format(language=current_language_name(self.tab_id))}",
+            is_voice=is_voice,
+        )
+
     def _schedule_api_retry(self, reason: str, is_voice: bool) -> None:
         if self._stopped_by_user("api_retry", reason):
             return

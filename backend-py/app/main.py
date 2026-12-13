@@ -267,6 +267,13 @@ class _WsLink:
             self.session.window_detached = False
 
 
+async def _close_quietly(websocket: WebSocket) -> None:
+    try:
+        await websocket.close(code=1000)
+    except Exception:  # noqa: BLE001 -- already gone
+        pass
+
+
 def _session_outlives_window(tab_id: str) -> bool:
     """A hosted (RoCat) secretary tab goes on working when its window is closed. A Ferret constructor tab belongs to its project's
     window and ends with it, as before; so does everything outside RoCat."""
@@ -2735,10 +2742,15 @@ async def ws_endpoint(websocket: WebSocket) -> None:
     old_session = sessions.get(tab_id)
     link: _WsLink | None = None
     kept = _window_links.get(tab_id)
-    if old_session is not None and kept is not None and kept.session is old_session and kept.websocket is None and not old_session.ended:
-        # the window came back to a session that went on without it: it is not a new session, nothing starts over
-        log_event("ws", "window_reattached", tab_id=tab_id)
+    if old_session is not None and kept is not None and kept.session is old_session and not old_session.ended:
+        # the window came back to a session that went on without it, or a new window of the tab opened while the old one's socket
+        # was still open (the RoCat panel reopened, 2026-12-13: each such reopen replaced the session and greeted again): either way
+        # it is the same session, nothing starts over; the newest window takes it and an older socket is closed
+        previous = kept.websocket
+        log_event("ws", "window_reattached", tab_id=tab_id, replaced_open_window=previous is not None)
         kept.attach(websocket)
+        if previous is not None:
+            asyncio.create_task(_close_quietly(previous))
         link = kept
         session = old_session
         old_session = None

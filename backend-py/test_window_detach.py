@@ -59,3 +59,12 @@ def test_hosted_constructor_session_ends_with_window(client, monkeypatch):
     monkeypatch.setenv("CAROLINE_HOSTED", "1")
     _open_close(client, "tab=8&profile=constructor")
     assert "8" not in main.sessions and FakeSession.instances[0].disposed == 1
+
+
+def test_hosted_new_window_while_old_is_open_takes_the_same_session(client, monkeypatch):
+    monkeypatch.setenv("CAROLINE_HOSTED", "1")
+    with client.websocket_connect("/?tab=7"):
+        s = FakeSession.instances[0]
+        with client.websocket_connect("/?tab=7"):
+            assert len(FakeSession.instances) == 1 and s.disposed == 0 and main.sessions["7"] is s
+    assert s.disposed == 0 and main.sessions["7"] is s

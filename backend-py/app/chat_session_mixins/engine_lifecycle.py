@@ -1147,6 +1147,21 @@ class EngineLifecycleMixin:
                             self._schedule_one_shot_followup_check("cc_cli_limit_message", self.turn_is_voice)
                             continue
 
+                    # --- the CLI's own text ("API Error: ...", a <synthetic> message): a status, never a chat bubble ---
+                    # Owner's rule: what Claude (the CLI) says about itself goes to the status bar, not into the dialogue. Only the
+                    # usage-cap text above and the TYPED engine errors below were caught; an untyped one went through as her reply,
+                    # translated (2026-12-13, live: "API Error: an image in the conversation could not be processed and was removed"
+                    # took the place of the important-mail notice). When the API dropped an image, the turn is done again at once:
+                    # the image is gone from the conversation, so the second try goes through.
+                    if isinstance(message, AssistantMessage) and not message.parent_tool_use_id:
+                        cli_text = cli_own_text(message)
+                        if cli_text:
+                            log_event("engine", "cli_text_to_status", tab_id=self.tab_id, error_kind=message.error, text=cli_text[:500])
+                            self._set_conn_state("engine_error", cli_text[:300], arm_ignore_next_result=True)
+                            if IMAGE_REMOVED_PATTERN.search(cli_text):
+                                self._redo_turn_after_image_removed()
+                            continue
+
                     # --- structured rate-limit event ---
                     if isinstance(message, RateLimitEvent):
                         info = message.rate_limit_info

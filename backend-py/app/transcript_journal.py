@@ -28,7 +28,7 @@ SAME_ENTRY_WINDOW_MS = 10 * 60 * 1000
 _STAMP = re.compile(r"^\[(Sent: |(Sun|Mon|Tue|Wed|Thu|Fri|Sat), )[^\]]*\]\s*", re.IGNORECASE)
 _NOISE_PREFIXES = (
     "<command-", "<local-command", "[Request interrupted", "No response requested",
-    "This session is being continued",
+    "This session is being continued", "API Error:",
 )
 # The CLI's own usage-cap report (session, weekly, monthly ... limit) is a status, shown in the status bar, never a bubble.
 _LIMIT_REPORT = re.compile(r"hit your .{0,40}\blimit\b|monthly spend limit", re.IGNORECASE)

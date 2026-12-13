@@ -573,6 +573,22 @@ RESUMED_ANSWER_MAX_NUDGES = 3
 # alone deliberately: the classifier-refusal explanation and prompt-too-long recovery
 # key off that text.
 ENGINE_ERROR_SUPPRESSED_KINDS = ("authentication_failed", "server_error", "unknown")
+# The CLI's own words in place of a reply (owner's rule: they go to the status bar, never into the dialogue).
+CLI_OWN_TEXT_PATTERN = re.compile(r"^\s*API Error:", re.IGNORECASE)
+IMAGE_REMOVED_PATTERN = re.compile(r"image .{0,80}could not be processed", re.IGNORECASE | re.DOTALL)
+
+
+def cli_own_text(message: Any) -> str | None:
+    """The text of an assistant message the CLI wrote itself (an "API Error: ..." line, or a "<synthetic>" message), else None."""
+    try:
+        text = " ".join(b.text for b in message.content if isinstance(b, TextBlock)).strip()
+    except Exception:  # noqa: BLE001
+        return None
+    if not text:
+        return None
+    if CLI_OWN_TEXT_PATTERN.search(text) or getattr(message, "model", None) == "<synthetic>":
+        return text
+    return None
 RECENT_24H_REFRESH_TIMEOUT_S = 600
 # At most one refresh worker process at a time across every tab.
 _RECENT_24H_REFRESH_SLOT = asyncio.Semaphore(1)
@@ -1929,6 +1945,9 @@ __all__ = [
     'iter_lines_reversed',
     'read_last_context_tokens',
     'CC_CLI_LIMIT_PATTERN',
+    'CLI_OWN_TEXT_PATTERN',
+    'IMAGE_REMOVED_PATTERN',
+    'cli_own_text',
     'CLASSIFIER_REFUSAL_PATTERN',
     'NOT_LOGGED_IN_PATTERN',
     'OVERSIZED_MESSAGE_PATTERN',
