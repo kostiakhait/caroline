@@ -42,6 +42,18 @@
     </div>
   </div>
 
+  <!-- 2026-12-13: a confirmation of her own, not confirm(): in RoCat's side panel confirm() shows nothing and answers "no" at
+       once, so Delete in the agents and reminders list never did anything. -->
+  <div class="confirm-overlay" id="askConfirmOverlay">
+    <div class="confirm-modal">
+      <div class="confirm-title" id="askConfirmTitle"></div>
+      <div class="confirm-actions">
+        <button id="askConfirmCancelBtn" class="secondary">Cancel</button>
+        <button id="askConfirmOkBtn" class="danger">Delete</button>
+      </div>
+    </div>
+  </div>
+
   <div class="messages" id="messages"></div>
 
   <div class="voice-controls" id="voiceControls" hidden>

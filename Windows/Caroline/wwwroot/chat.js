@@ -2673,7 +2673,7 @@
       deleteBtn.title = row.kind === "agent" ? "Delete the agent with everything tied to it, the agents it created too" : "Cancel the reminder";
       deleteBtn.addEventListener("click", () => {
         const what = row.kind === "agent" ? `the agent "${row.title}" and the agents it created` : `the reminder "${row.title}"`;
-        if (confirm(`Delete ${what}?`)) sendControl("agent_delete", { id: row.id });
+        askConfirm(`Delete ${what}?`, "Delete", () => sendControl("agent_delete", { id: row.id }));
       });
       actions.append(deleteBtn);
       box.append(title, meta, actions);
@@ -2770,6 +2770,22 @@
   // стилизованной модалкой"): the confirm modal is the ONLY thing that can
   // trigger clear_tab -- the button itself just opens it.
   window.carolineRequestClear = () => clearConfirmOverlay.classList.add("open");
+
+  // A yes/no question inside the page (confirm() shows nothing in RoCat's side panel and answers "no").
+  const askConfirmOverlay = document.getElementById("askConfirmOverlay");
+  const askConfirmTitle = document.getElementById("askConfirmTitle");
+  const askConfirmOkBtn = document.getElementById("askConfirmOkBtn");
+  let askConfirmAction = null;
+  function askConfirm(text, okLabel, onYes) {
+    askConfirmTitle.textContent = text;
+    askConfirmOkBtn.textContent = okLabel;
+    askConfirmAction = onYes;
+    askConfirmOverlay.classList.add("open");
+  }
+  const askConfirmClose = () => { askConfirmOverlay.classList.remove("open"); askConfirmAction = null; };
+  document.getElementById("askConfirmCancelBtn").addEventListener("click", askConfirmClose);
+  askConfirmOverlay.addEventListener("click", (e) => { if (e.target === askConfirmOverlay) askConfirmClose(); });
+  askConfirmOkBtn.addEventListener("click", () => { const act = askConfirmAction; askConfirmClose(); if (act) act(); });
   // edition:cut claude-openai answer source (tab header)
   window.carolineSetChatMode = (mode) => sendControl("chat_mode_set", { mode });
   // edition:end
