@@ -1812,6 +1812,18 @@ async def _handle_control_request_inner(
             return {"type": "control_response", "op": op, "ok": False, "stderr": str(exc)[:200], "requestId": request_id}
         log_event("engine", "transcript_reconcile", tab_id=history_tab, client=len(client_entries), missing=len(missing))
         return {"type": "control_response", "op": op, "ok": True, "stdout": json.dumps(missing), "requestId": request_id}
+    if op == "tab_list_get":
+        # The chat tabs of this workspace as the last host published them (companion-tab-list.json, also what an imported standalone Caroline brought):
+        # a host page whose own memory is empty (a new origin: RoCat) asks for it instead of starting with a single tab.
+        tabs: list[dict[str, str]] = []
+        try:
+            raw = json.loads((Path(WORKSPACE_DIR) / "companion-tab-list.json").read_text(encoding="utf-8"))
+            for t in raw if isinstance(raw, list) else []:
+                if isinstance(t, dict) and str(t.get("id", "")).isdigit():
+                    tabs.append({"id": str(t["id"]), "name": str(t.get("name") or f"Tab {t['id']}")})
+        except Exception:  # noqa: BLE001 -- no file or an unreadable one: no tabs known
+            tabs = []
+        return {"type": "control_response", "op": op, "ok": True, "stdout": json.dumps(tabs, ensure_ascii=False), "requestId": request_id}
     if op == "tab_list_set":
         # WPF's MainWindow.xaml.cs's own SyncTabListToBackend() -- tab id +
         # display name are otherwise known ONLY there (a WebView2 connects
