@@ -1447,7 +1447,7 @@ async def _run_parallel_stage(
                             f"Branch of step {step_index} (\"{step}\"), attempt {attempt}:\n" + ("\n".join(calls) or "  (no tools were called)")
                         )
                         return True, text.strip()
-                    last_error = "empty reply"
+                    last_error = f"unusable reply ({_unusable_reason(text)}): {text[:1000]!r}"
                 except _FundsExhaustedGivingUp:
                     raise
                 except Exception as exc:  # noqa: BLE001 -- a failed branch is a result, not a turn-ending error
@@ -1702,8 +1702,8 @@ def _make_executor_fn(
         if on_tool_start is not None:
             try:
                 on_tool_start(name, args)
-            except Exception:  # noqa: BLE001
-                pass
+            except Exception as exc:  # noqa: BLE001
+                log_event("engine", "small_model_on_tool_start_failed", tab_id=tab_id, tool=name, error=str(exc)[:300], error_type=type(exc).__name__)
         if count > REPEATED_CALL_LIMIT:
             log_event("engine", "small_model_repeated_call_detected", tab_id=tab_id, tool=name, args=args, count=count)
             raise NeedsEscalation(f"tool '{name}' called with identical arguments {count} times in a row -- likely a stuck loop")
@@ -2228,6 +2228,20 @@ def _usable(text: str) -> bool:
             and not looks_like_formalizer_output(text))
 
 
+def _unusable_reason(text: str) -> str:
+    """Why _usable(text) is False, for the log -- the same checks in the same order."""
+    from app.sw_request_spec import looks_like_formalizer_output
+
+    infra = _is_silent_infra_failure(text)
+    if infra:
+        return infra
+    if ESCALATION_SENTINEL in text:
+        return "contains the escalation sentinel"
+    if looks_like_formalizer_output(text):
+        return "looks like the request formalizer's output, not an answer"
+    return "usable"
+
+
 VERIFIER_OK = "OK"
 VERIFIER_FINAL_TAG = "final"
 # A cheaper model asked first, with the same prompt (None: off, as shipped). It can only
@@ -2522,11 +2536,15 @@ def _trace_text(lines: list[str], limit: int) -> str:
     """The last `limit` trace lines: the newest whole, older ones cut once the budget is spent."""
     kept: list[str] = []
     spent = 0
+    # Never dropped silently (2026-12-14): whoever reads this is told the earlier calls exist.
+    omitted = len(lines) - limit
     for line in reversed(lines[-limit:]):
         if spent + len(line) > TRACE_BUDGET_CHARS and len(line) > TRACE_OLD_LINE_CHARS:
             line = line[:TRACE_OLD_LINE_CHARS] + " ..."
         spent += len(line)
         kept.append(line)
+    if omitted > 0:
+        kept.append(f"- ({omitted} earlier tool calls of this request were made before these; not shown here)")
     return "\n".join(reversed(kept))
 
 
@@ -3552,14 +3570,19 @@ async def run_small_model_turn(
     # tier on escalation so it continues instead of redoing them. Cleared after each
     # handoff so no tier ever receives the same calls twice.
     tier_trace: list[str] = []
+    # Every real tool call of the whole turn, across all tiers, never cleared (2026-12-14).
+    # tier_trace is emptied at each handoff, so the last verification pass -- run when no
+    # tier produced a usable answer -- saw an empty trace and told the user "no tool calls
+    # were made" after 47 real ones (p-new-kingdom-tournament, 01:17). That pass gets this.
+    turn_trace: list[str] = []
 
     def emit(line: str) -> None:
         # Real facts for the narrator (see ChatSession.on_activity). Never lets a failure reach the turn.
         if on_activity:
             try:
                 on_activity(line)
-            except Exception:  # noqa: BLE001
-                pass
+            except Exception as exc:  # noqa: BLE001
+                log_event("engine", "small_model_on_activity_failed", tab_id=tab_id, error=str(exc)[:300], error_type=type(exc).__name__)
 
     # Ported from a teammate's branch (afb8e0f): a fact when a tool call
     # STARTS, not only once it returns -- live, the model's own thinking
@@ -3596,6 +3619,7 @@ async def run_small_model_turn(
             args = json.dumps(evt.get("args") or {}, ensure_ascii=False, default=str)[:300]
             emit(f"Tool call {evt.get('name')} (arguments: {args[:120]}); result: {str(evt.get('result', ''))[:160]}")
             tier_trace.append(_trace_line(evt.get("name"), args, evt.get("result", "")))
+            turn_trace.append(tier_trace[-1])
             tracker.recent_calls.append(_trace_line(evt.get("name"), args, str(evt.get("result", ""))[:200]))
             del tracker.recent_calls[:-20]
             # Readable, not the raw JSON text: what sw.result.facts quotes from (see its own docstring).
@@ -3807,6 +3831,7 @@ async def run_small_model_turn(
         current_model["name"] = model
         current_model["reasoning"] = TIER_REASONING_EFFORT[min(index, len(TIER_REASONING_EFFORT) - 1)]
         candidate = ""
+        tier_failure: str | None = None  # set when the attempt raised: the log names that, not "empty reply"
         try:
             candidate = await _call_with_funds_wait(
                 lambda: _resolve_agentic_with_watchdog(
@@ -3841,8 +3866,10 @@ async def run_small_model_turn(
             return _answer(_funds_exhausted_final_answer(exc.reason))
         except NeedsEscalation as exc:
             log_event("engine", "small_model_tier_escalation_mechanical", tab_id=tab_id, tier=index, model=model, reason=exc.reason)
+            tier_failure = f"mechanical escalation: {exc.reason}"
         except Exception as exc:  # noqa: BLE001 -- the cascade must never raise into chat
             log_event("engine", "small_model_tier_failed", tab_id=tab_id, tier=index, model=model, error=str(exc), error_type=type(exc).__name__)
+            tier_failure = f"{type(exc).__name__}: {str(exc)[:300]}"
 
         if _usable(candidate):
             log_event("engine", "small_model_tier_answered", tab_id=tab_id, tier=index, model=model, text_len=len(candidate), text=candidate)
@@ -3852,8 +3879,8 @@ async def run_small_model_turn(
             if on_candidate is not None:
                 try:
                     on_candidate(candidate)
-                except Exception:  # noqa: BLE001 -- a head start must never cost the turn
-                    pass
+                except Exception as exc:  # noqa: BLE001 -- a head start must never cost the turn
+                    log_event("engine", "small_model_on_candidate_failed", tab_id=tab_id, error=str(exc)[:300], error_type=type(exc).__name__)
             can_escalate = index < len(tiers) - 1
             can_deescalate = index > 0 and deescalations_used < MAX_DEESCALATIONS
             try:
@@ -3936,6 +3963,11 @@ async def run_small_model_turn(
             continue
 
         emit(f"Tier {index + 1} ({model}) did not manage; moving on to the next tier.")
+        # What the tier returned and why it was thrown away -- until 2026-12-14 this was
+        # dropped without a trace, so a model call that failed or answered unusably left
+        # nothing in the log to diagnose.
+        log_event("engine", "small_model_tier_candidate_unusable", tab_id=tab_id, tier=index, model=model,
+                  reason=tier_failure or _unusable_reason(candidate), text_len=len(candidate), text=candidate[:1000])
         log_event("engine", "small_model_tier_escalating", tab_id=tab_id, tier=index, model=model, trace_calls=len(tier_trace))
         if tier_trace:
             messages.append({"role": "user", "content": _continuation_note(tier_trace)})
@@ -3955,10 +3987,13 @@ async def run_small_model_turn(
         # mechanically) -- one last, non-escalating, non-de-escalating verification
         # pass so the user still gets a real, honest answer instead of silence.
         try:
-            verified_text, _ = await verify_candidate(final_text, can_escalate=False, can_deescalate=False, trace=tier_trace)
+            verified_text, _ = await verify_candidate(final_text, can_escalate=False, can_deescalate=False, trace=turn_trace)
         except _FundsExhaustedGivingUp as exc:
             log_event("engine", "small_model_funds_exhausted_giving_up", tab_id=tab_id, tier=None, model=None, reason=exc.reason)
             return _answer(_funds_exhausted_final_answer(exc.reason))
+        if not _usable(verified_text):
+            log_event("engine", "small_model_final_pass_unusable", tab_id=tab_id, text_len=len(verified_text),
+                      reason=_unusable_reason(verified_text), text=verified_text[:1000])
         final_text = verified_text if _usable(verified_text) else _UNAVAILABLE_ANSWER
 
     log_event("engine", "small_model_turn_answered", tab_id=tab_id, text_len=len(final_text))
