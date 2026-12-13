@@ -126,7 +126,7 @@ from app.visual_mode import (
 )
 from app.local_stt import is_local_stt_available, is_local_stt_enabled, set_local_stt_enabled, transcribe_local
 from app.window_registry import unregister_window
-from app.workspace_dir import WORKSPACE_DIR
+from app.workspace_dir import WORKSPACE_DIR, hosted as _backend_is_hosted
 
 PORT = int(os.environ.get("CAROLINE_PORT", "48765"))
 PRIMARY_TAB_ID = "1"
@@ -236,6 +236,44 @@ async def _websocket_rejection(websocket: WebSocket) -> str | None:
 
 
 sessions: dict[str, ChatSession] = {}
+
+
+class _WsLink:
+    """The window end of a tab's session: the session sends through it, so the window can go and come back without the session
+    noticing (2026-12-13, owner's critical defect: in RoCat a closed Caroline tab closed the socket, the socket's end disposed the
+    session, and every background thing -- ticks, reminders, sub-agent reports, mail and message handling, the day's work -- stopped
+    for the night; the standalone Caroline had a window that always held its socket). While no window is attached the session's
+    events are dropped here; what was said is in the dialogue files, which a window reads when it comes back."""
+
+    def __init__(self, websocket: WebSocket) -> None:
+        self.websocket: WebSocket | None = websocket
+        self.session: ChatSession | None = None
+
+    async def send(self, event: dict[str, Any]) -> None:
+        websocket = self.websocket
+        if websocket is None:
+            return
+        await websocket.send_json(event)
+
+    def detach(self, websocket: WebSocket) -> None:
+        if self.websocket is websocket:
+            self.websocket = None
+            if self.session is not None:
+                self.session.window_detached = True
+
+    def attach(self, websocket: WebSocket) -> None:
+        self.websocket = websocket
+        if self.session is not None:
+            self.session.window_detached = False
+
+
+def _session_outlives_window(tab_id: str) -> bool:
+    """A hosted (RoCat) secretary tab goes on working when its window is closed. A Ferret constructor tab belongs to its project's
+    window and ends with it, as before; so does everything outside RoCat."""
+    return _backend_is_hosted() and not tab_profile.is_constructor(tab_id)
+
+
+_window_links: dict[str, _WsLink] = {}
 update_service = UpdateService()
 # Per explicit instruction (2026-10-19): lets chat_session_mixins/watchdog.py
 # (a ChatSession mixin, which cannot import main.py -- see pseudo_tab.py's
@@ -2695,7 +2733,17 @@ async def ws_endpoint(websocket: WebSocket) -> None:
     # duplicate/overlapping connect -- whatever its cause -- can never
     # orphan one again.
     old_session = sessions.get(tab_id)
+    link: _WsLink | None = None
+    kept = _window_links.get(tab_id)
+    if old_session is not None and kept is not None and kept.session is old_session and kept.websocket is None and not old_session.ended:
+        # the window came back to a session that went on without it: it is not a new session, nothing starts over
+        log_event("ws", "window_reattached", tab_id=tab_id)
+        kept.attach(websocket)
+        link = kept
+        session = old_session
+        old_session = None
     if old_session is not None:
+        _window_links.pop(tab_id, None)
         log_event("ws", "replacing_live_session", tab_id=tab_id)
         old_session.dispose()
         if sessions.get(tab_id) is old_session:
@@ -2709,9 +2757,14 @@ async def ws_endpoint(websocket: WebSocket) -> None:
     # <id>.json), not from in-memory state surviving on some stale object.
     # The previous connection's session (if any) is disposed on its own
     # "close" below, or right above if it was still live at connect time.
-    session = ChatSession(tab_id=tab_id, workspace_dir=WORKSPACE_DIR, send=websocket.send_json)
-    sessions[tab_id] = session
-    await session.start()
+    if link is None:
+        link = _WsLink(websocket)
+        session = ChatSession(tab_id=tab_id, workspace_dir=WORKSPACE_DIR, send=link.send)
+        link.session = session
+        sessions[tab_id] = session
+        if _session_outlives_window(tab_id):
+            _window_links[tab_id] = link
+        await session.start()
 
     # Bug fix (2026-09-11): send the SAME status message (READY/WORKING/
     # RECOVERING/ERROR) the client will keep getting from here on, via the
@@ -3005,13 +3058,19 @@ async def ws_endpoint(websocket: WebSocket) -> None:
     except WebSocketDisconnect:
         log_event("ws", "disconnected", tab_id=tab_id)
     finally:
-        session.dispose()
-        if sessions.get(tab_id) is session:
-            del sessions[tab_id]
-        # Bug fix (2026-10-26), confirmed live: the resume check is once per process, but the backend can
-        # outlive the window (app restarted/updated, tab reloaded) -- the dispose above cancels the running
-        # turn, so the NEXT connect of this tab must look for its pending turn again, or the request is lost.
-        _resumed_unfinished_turn_for_tab.discard(tab_id)
+        if _window_links.get(tab_id) is link and sessions.get(tab_id) is session and not session.ended and _session_outlives_window(tab_id):
+            link.detach(websocket)  # the window is gone, the session is not
+            log_event("ws", "window_detached_session_kept", tab_id=tab_id)
+        else:
+            if _window_links.get(tab_id) is link:
+                del _window_links[tab_id]
+            session.dispose()
+            if sessions.get(tab_id) is session:
+                del sessions[tab_id]
+            # Bug fix (2026-10-26), confirmed live: the resume check is once per process, but the backend can
+            # outlive the window (app restarted/updated, tab reloaded) -- the dispose above cancels the running
+            # turn, so the NEXT connect of this tab must look for its pending turn again, or the request is lost.
+            _resumed_unfinished_turn_for_tab.discard(tab_id)
 
 
 if __name__ == "__main__":

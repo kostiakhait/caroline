@@ -20,6 +20,8 @@ class DeliveryReportMixin:
     def _dr_wrap_send(self, send):
         async def recording_send(envelope):
             result = await send(envelope)
+            if getattr(self, "window_detached", False):
+                return result  # no window got it (the tab is closed, the session goes on): not "shown", not "delivered"
             try:
                 if self._dr is not None:
                     self._dr.note_sent(envelope)
