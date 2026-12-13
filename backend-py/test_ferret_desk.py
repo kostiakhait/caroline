@@ -56,3 +56,26 @@ def test_windows_and_screenshot_answer_as_desktop_cs():
         assert res["width"] <= 320 and os.path.getsize(out) > 0
         assert res["scale"] == pytest.approx(res["screenWidth"] / res["width"]) or res["scale"] == 1
         assert {"originX", "originY", "screenHeight", "cursor"} <= set(res)
+
+
+mac = pytest.mark.skipif(sys.platform != "darwin", reason="the macOS desktop actions")
+
+
+@mac
+def test_mac_unknown_action_and_unknown_key_are_answers():
+    code, res = _run({"action": "dance"})
+    assert code == 1 and res["ok"] is False and "dance" in res["error"]
+    code, res = _run({"action": "key", "keys": "nosuchkey"})
+    assert code == 1 and res["ok"] is False and "unknown key" in res["error"]
+
+
+@mac
+def test_mac_windows_and_screenshot_answer_as_desktop_cs():
+    code, res = _run({"action": "windows"})
+    assert code == 0 and res["ok"] is True and isinstance(res["windows"], list)
+    out = os.path.join(tempfile.mkdtemp(), "s.png")
+    code, res = _run({"action": "screenshot", "out": out, "maxWidth": 800})
+    if code != 0:  # without the Screen Recording permission the answer says so
+        assert res["ok"] is False and "screen" in res["error"].lower()
+        return
+    assert res["width"] <= 800 and res["scale"] >= 1 and os.path.getsize(out) > 0
