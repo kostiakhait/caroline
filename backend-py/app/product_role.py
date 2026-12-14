@@ -39,8 +39,8 @@ def self_resume_applies(tab_id: str | None = None) -> bool:
 
 
 def secretary_duties_apply(tab_id: str | None = None) -> bool:
-    """Mail, messengers, calendar, reminders, the owner's memory and settings in Notes: the secretary's work and data. Never the Ferret
-    programmer's (owner, 2026-12-14): she is an isolated entity that shares only the accounts."""
+    """Mail, messengers, calendar, reminders, the phone, the settings kept in Notes: the secretary's work and data. Never the Ferret
+    programmer's (owner, 2026-12-14): she is an isolated entity; only the accounts, the server memory and the Notes are shared."""
     return not tab_profile.is_constructor(tab_id)
 
 

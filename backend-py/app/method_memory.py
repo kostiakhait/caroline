@@ -28,10 +28,6 @@ def work_lines(trace: list[str]) -> list[str]:
 
 async def remember_method(request: str, trace: list[str], delivered: str, tab_id: str | None) -> bool:
     """True when a method was saved. Never raises."""
-    from app import product_role
-
-    if not product_role.secretary_duties_apply(tab_id):
-        return False
     try:
         work = work_lines(trace)
         if len((request or "").strip()) == 0 or len(work) < MIN_WORK_CALLS:

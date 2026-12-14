@@ -835,8 +835,11 @@ async def _start_ratatosk_background_loops() -> None:
     # stop) and resumes every agent from where it was.
     from app import standing_agents
     standing_agents.start(sessions.get)
-    # Everything else here is the secretary's work: messengers, reminders, mail, calendar, memory, the phone. The Ferret programmer
+    # Everything else here is the secretary's work: messengers, reminders, mail, calendar, the phone. The Ferret programmer
     # (CAROLINE_FERRET_EDITOR) has none of it.
+    # The server memory is shared by both: its save queue and topic cache run for each, in its own workspace.
+    start_save_drain_loop()
+    start_topic_prefetch_loop()
     if not tab_profile.process_is_constructor():
         await _start_secretary_background()
 
@@ -859,15 +862,6 @@ async def _start_secretary_background() -> None:
     # it's actually been injected into a live session (see _on_reminder_due).
     start_due_check_loop(_on_reminder_due)
     asyncio.create_task(_migrate_past_instructions())
-    # Per explicit instruction (2026-10-13): the durable save-queue drain and
-    # the background topic-prefetch loop -- see memory_plugin.py's own
-    # start_save_drain_loop/start_topic_prefetch_loop docstrings. Plain
-    # data-layer background loops, not routed through any ChatSession/
-    # tool-call machinery (including the background/reminder-task session
-    # above) -- they only ever call memory_plugin's own _memory()-backed
-    # helpers directly, same as _refresh_topics_if_stale already does.
-    start_save_drain_loop()
-    start_topic_prefetch_loop()
     # The sw cascade's tier statistics: merged into the account's Notes hourly (app/sw_tier_stats.py).
     start_tier_stats_sync_loop(WORKSPACE_DIR)
     # Android companion app: drain phone-originated messages from

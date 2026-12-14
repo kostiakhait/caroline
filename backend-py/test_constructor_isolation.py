@@ -5,8 +5,9 @@ import pytest
 from app import constructor_isolation, policies, product_role, settings_mirror, tab_profile
 from app.plugins import loader
 
-SECRETARY = {"email", "email-batch", "messenger", "telegram", "calendar", "owner_calendar", "scheduler", "notes", "document_write",
-             "memory", "companion", "ratatosk"}
+SECRETARY = {"email", "email-batch", "messenger", "telegram", "calendar", "owner_calendar", "scheduler", "document_write",
+             "companion", "ratatosk"}
+SHARED = {"notes", "memory", "memory-search"}     # held by the server, for both
 
 
 @pytest.fixture
@@ -16,7 +17,7 @@ def programmer(monkeypatch):
 
 def test_she_has_none_of_the_secretarys_tools(programmer):
     names = {p.name for p in loader.discover_plugins()}
-    assert not (SECRETARY & names) and {"shell", "files", "ferret-editor"} <= names
+    assert not (SECRETARY & names) and SHARED | {"shell", "files", "ferret-editor"} <= names
 
 
 def test_the_secretary_keeps_them(monkeypatch):
@@ -27,7 +28,7 @@ def test_the_secretary_keeps_them(monkeypatch):
 
 def test_no_secretary_instructions_and_no_settings_but_the_account(programmer, tmp_path):
     assert not product_role.secretary_duties_apply()
-    assert policies.memory_check_first_instruction() == "" and policies.sending_account_instruction() == ""
+    assert policies.memory_check_first_instruction() and policies.sending_account_instruction() == ""
     assert {i.name for i in settings_mirror._items(str(tmp_path))} == {"subscription", "wizard"}
 
 

@@ -52,7 +52,7 @@ from pathlib import Path
 
 
 def _secretary_only(instruction):
-    """A rule about mail, sending, Notes or the owner's memory: empty for the Ferret programmer, who has none of them."""
+    """A rule about mail and sending: empty for the Ferret programmer, who has neither."""
     @functools.wraps(instruction)
     def wrapped() -> str:
         from app import product_role
@@ -889,7 +889,6 @@ def thematic_memory_convention_instruction() -> str:
     )
 
 
-@_secretary_only
 def credentials_check_notes_first_instruction() -> str:
     """Per explicit instruction (2026-09-24): "она все время забывает" --
     vault_security_instruction/notes_folder_fallback_instruction (just
@@ -916,7 +915,6 @@ def credentials_check_notes_first_instruction() -> str:
     )
 
 
-@_secretary_only
 def event_memory_check_first_instruction() -> str:
     """Per explicit instruction (2026-10-07), after a real incident: asked
     about a meeting she herself had arranged, Caroline had no durable record
@@ -944,7 +942,6 @@ def event_memory_check_first_instruction() -> str:
     )
 
 
-@_secretary_only
 def memory_check_first_instruction() -> str:
     """The always-on trigger for the microagent memory (save_info /
     request_info, plugins/memory_plugin.py; see docs/MICROAGENTS_PLAN.md).

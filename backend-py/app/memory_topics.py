@@ -232,10 +232,6 @@ def memory_topics_system_prompt_clause(workspace_dir: str, tab_id: str | None = 
     treated [closed] as anything stronger than a label. [closed] is now a
     hard gate on top of being informational: the instruction below tells
     the model not to act on one without the user's own explicit say-so."""
-    from app import product_role
-
-    if not product_role.secretary_duties_apply(tab_id):
-        return ""
     today, week = recent_topics(workspace_dir, now)
     current_id = get_current_topic(workspace_dir, tab_id)
     if not today and not week and not current_id:
