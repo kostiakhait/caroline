@@ -224,7 +224,7 @@ async def backup_now(workspace_dir: str) -> dict[str, Any]:
         for name, content in _lesson_skills(workspace_dir).items():
             wanted.append((SKILL_PREFIX + name, SKILL_PREFIX + name + "\n" + content))
         wanted = [(t, x) for t, x in wanted if state.get(t) != _digest(x)]
-        files = _local_files(workspace_dir)
+        files = await asyncio.to_thread(_local_files, workspace_dir)
         if wanted or files:
             index = await _index()
             for title, text in wanted:
@@ -248,7 +248,7 @@ async def backup_now(workspace_dir: str) -> dict[str, Any]:
                         log_event("engine", "vault_backup_attach_failed", file=name, error=str(exc)[:200])
             _save_state(workspace_dir, account, state)
         # Imported skills (skill_import.py): each one as a zip attached to its own note; replaced when its content changed.
-        digests = {n: _folder_digest(f) for n, f in _imported_skills(workspace_dir).items()}
+        digests = await asyncio.to_thread(lambda: {n: _folder_digest(f) for n, f in _imported_skills(workspace_dir).items()})
         changed = [n for n, d in digests.items() if state.get(IMPORTED_STATE + n) != d]
         if changed:
             index = await _index()

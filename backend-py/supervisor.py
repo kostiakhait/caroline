@@ -77,6 +77,9 @@ RESTART_WINDOW_S = 10 * 60
 # for the two separate real incidents each constant's value came from.
 CHECK_INTERVAL_S = 30
 BAD_CHECKS_BEFORE_ACTION = 2
+# A backend whose process is alive is busy far more often than hung (2026-12-14: killed after two slow answers, in the middle of the
+# owner's work, and she told him she had been restarted). It is ended only after this many unanswered checks in a row, about 6 minutes.
+BAD_CHECKS_WHEN_ALIVE = 10
 STARTUP_GRACE_S = 10 * 60
 STUCK_TURN_MS = 5 * 60_000
 
@@ -354,7 +357,8 @@ class Supervisor:
             "supervisor", "bad_check", reason=reason,
             count=self._consecutive_bad_checks, in_grace=in_grace,
         )
-        if in_grace or self._consecutive_bad_checks < BAD_CHECKS_BEFORE_ACTION:
+        needed = BAD_CHECKS_WHEN_ALIVE if self.is_running() else BAD_CHECKS_BEFORE_ACTION
+        if in_grace or self._consecutive_bad_checks < needed:
             return
         self._consecutive_bad_checks = 0
         await self.restart(reason)

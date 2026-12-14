@@ -38,6 +38,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 
+from app import file_cache
 from app.logging_setup import log_event
 
 TODAY_S = 24 * 3600
@@ -69,10 +70,7 @@ def _path(workspace_dir: str) -> Path:
 
 
 def _load(workspace_dir: str) -> dict[str, Any]:
-    try:
-        stored = json.loads(_path(workspace_dir).read_text(encoding="utf-8"))
-    except (FileNotFoundError, json.JSONDecodeError):
-        return {"fetched_at": 0.0, "topics": {}, "details": {}, "current_by_tab": {}}
+    stored = file_cache.read(_path(workspace_dir), json.loads, lambda: None)
     if not isinstance(stored, dict) or not isinstance(stored.get("topics"), dict):
         return {"fetched_at": 0.0, "topics": {}, "details": {}, "current_by_tab": {}}
     if not isinstance(stored.get("details"), dict):
@@ -87,6 +85,7 @@ def _save(workspace_dir: str, data: dict[str, Any]) -> None:
         path = _path(workspace_dir)
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_text(json.dumps(data, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
+        file_cache.remember(path, json.loads, data)
     except Exception as exc:
         log_event("memory_topics", "save_failed", error=str(exc))
 

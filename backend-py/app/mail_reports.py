@@ -23,7 +23,10 @@ from __future__ import annotations
 import json
 import time
 from pathlib import Path
+
 from typing import Any
+
+from app import file_cache
 
 from app.logging_setup import log_event
 
@@ -40,11 +43,8 @@ def _path(workspace_dir: str) -> Path:
 
 
 def load(workspace_dir: str) -> dict[str, Any]:
-    try:
-        data = json.loads(_path(workspace_dir).read_text(encoding="utf-8"))
-        return data if isinstance(data, dict) else {}
-    except (FileNotFoundError, ValueError):
-        return {}
+    data = file_cache.read(_path(workspace_dir), json.loads, dict)
+    return data if isinstance(data, dict) else {}
 
 
 def _save(workspace_dir: str, data: dict[str, Any]) -> None:
@@ -58,6 +58,7 @@ def _save(workspace_dir: str, data: dict[str, Any]) -> None:
     tmp = path.with_suffix(".tmp")
     tmp.write_text(json.dumps(data, ensure_ascii=False) + "\n", encoding="utf-8")
     tmp.replace(path)
+    file_cache.remember(path, json.loads, data)
 
 
 def key_of(address: str, folder: str, message: dict[str, Any]) -> str:

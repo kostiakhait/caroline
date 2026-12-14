@@ -93,6 +93,8 @@ def _items(workspace_dir: str, extra_names: tuple[str, ...] = ()) -> list[Item]:
     for name in names:
         if name.startswith("chat-mode-" + AKINAKES_TAB_PREFIX) or name.startswith("chat-mode-" + CLOSING_FLUSH_TAB_PREFIX):
             continue   # a closed tab's hidden save copy (app/closing_flush.py) lives for one turn: never mirrored
+        if name.startswith("chat-mode-") and "-bg-" in name:
+            continue   # a background task's own tab (app/pseudo_tab.py): hundreds of them, none a setting of the owner's
         if name.startswith("chat-mode-") and _SAFE_NAME.match(name) and name not in seen:
             seen.add(name)
             items.append(Item(name, f"{name}.json"))
@@ -206,8 +208,9 @@ async def push_all(workspace_dir: str) -> dict[str, Any]:
     async with _lock:
         state = _load_state(workspace_dir, account)
         wanted: list[tuple[str, str, str]] = []            # (folder, title, text) that differ from the last push
-        for item in _items(workspace_dir):
-            data = _read_json(Path(workspace_dir) / item.filename)
+        # read off the event loop: the list holds a file per chat tab, and reading them on it stopped the backend for seconds
+        read = await asyncio.to_thread(lambda: [(i, _read_json(Path(workspace_dir) / i.filename)) for i in _items(workspace_dir)])
+        for item, data in read:
             if data is None:
                 continue
             plain, secret = _split(item, data)

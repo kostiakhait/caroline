@@ -619,6 +619,13 @@
   // also stops a reconnect from re-requesting it every time.
   let historyRequested = false;
 
+  // Inside a browser (chrome:// or ferret://) the page is made again while Caroline keeps running: saying the conversation was
+  // "restored" reads as if she had been restarted. Only her own window says it, where a new page does mean a new start.
+  function addRestoredLine() {
+    if (location.protocol === "chrome:" || location.protocol === "ferret:") return;
+    addStatusLine("— earlier conversation restored —");
+  }
+
   async function replayTranscript() {
     const entries = loadTranscript();
     for (const entry of entries) {
@@ -633,7 +640,7 @@
       addBubble(entry.role, entry.text, attachments, { persist: false, ts: entry.ts });
     }
     if (entries.length > 0) {
-      addStatusLine("— earlier conversation restored —");
+      addRestoredLine();
     }
   }
 
@@ -2082,7 +2089,7 @@
             const filePath = extractDehydratedFilePath(entry.text);
             if (filePath) addExpandLink(div, filePath);
           }
-          if (entries.length > 0) addStatusLine("— earlier conversation restored —");
+          if (entries.length > 0) addRestoredLine();
         } catch { /* leave the chat empty rather than show garbage */ }
       }
     // edition:cut claude-openai answer source (control responses)
