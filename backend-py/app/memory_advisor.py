@@ -128,6 +128,10 @@ async def _search(query: str, tab_id: str | None = None) -> str | None:
 
 async def memory_block(message: str, dialogue: list[str] | None = None, tab_id: str | None = None) -> str:
     """The text block to glue to a real user message, or "" when memory is not needed or unavailable."""
+    from app import product_role
+
+    if not product_role.secretary_duties_apply(tab_id):
+        return ""
     from app.login_api import is_logged_in
 
     message = (message or "").strip()

@@ -36,11 +36,20 @@ class TabProfile:
         return self.name
 
 
-# What the owner named for the constructor (2026-11-10: "the full tool set except mail and messengers"; 2026-11-27..12-03: its turn is
+# What the owner named for the constructor (2026-12-14: an isolated entity with no tools for mail, calendar, documents or messengers and no
+# secretary instructions; only the accounts are shared. That includes the account's cloud memory, the Notes, the reminders, the phone and
+# the owner's profile, all of which are the secretary's; 2026-11-27..12-03: its turn is
 # not cut, it never resumes by itself, its requests all go through the cascade, the skills are read with use_skill/read_skill_file).
 # The server deployment also leaves out the shell, the files, the viewer and the desktop plugins because they would act on the SERVER;
 # a tab on the person's own computer does not (RoCat plan 4.3.4), so those are not in this profile.
-CONSTRUCTOR_EXCLUDED_PLUGINS = frozenset({"email", "email-batch", "anvar", "messenger", "telegram", "whatsapp", "signal", "slack", "discord"})
+CONSTRUCTOR_EXCLUDED_PLUGINS = frozenset({
+    "email", "email-batch", "anvar",                                                                      # mail
+    "messenger", "telegram", "whatsapp", "signal", "slack", "discord", "facebook", "linkedin",            # messengers
+    "messengers_search", "ratatosk", "message_reports", "send_permissions", "contacts", "companion",
+    "calendar", "owner_calendar", "scheduler",                                                            # calendar and reminders
+    "notes", "document_service", "document_write",                                                        # documents
+    "memory", "memory-search", "event_memory", "topics", "owner_profile",                                 # the secretary's memory
+})
 CONSTRUCTOR_EXCLUDED_TOOLS = frozenset({"import_skill", "list_skills"})
 
 
@@ -92,7 +101,10 @@ def _env_set(var: str) -> set[str]:
 
 def excluded_plugins(tab_id: str | None = None) -> set[str]:
     profile = for_tab(tab_id)
-    return _env_set("CAROLINE_EXCLUDED_PLUGINS") | (set(profile.excluded_plugins) if profile else set())
+    own = set(profile.excluded_plugins) if profile else set()
+    if process_is_constructor():    # a host that only sets CAROLINE_FERRET_EDITOR (RoCat) gets the same limits as a constructor tab
+        own |= CONSTRUCTOR_EXCLUDED_PLUGINS
+    return _env_set("CAROLINE_EXCLUDED_PLUGINS") | own
 
 
 def only_plugins(tab_id: str | None = None) -> set[str] | None:
@@ -107,7 +119,10 @@ def only_plugins(tab_id: str | None = None) -> set[str] | None:
 
 def excluded_tools(tab_id: str | None = None) -> set[str]:
     profile = for_tab(tab_id)
-    return _env_set("CAROLINE_EXCLUDED_TOOLS") | (set(profile.excluded_tools) if profile else set())
+    own = set(profile.excluded_tools) if profile else set()
+    if process_is_constructor():
+        own |= CONSTRUCTOR_EXCLUDED_TOOLS
+    return _env_set("CAROLINE_EXCLUDED_TOOLS") | own
 
 
 def no_native_tools(tab_id: str | None = None) -> bool:

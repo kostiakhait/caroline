@@ -204,6 +204,10 @@ _lock = asyncio.Lock()
 
 async def backup_now(workspace_dir: str) -> dict[str, Any]:
     """Copies what changed since the last run. Safe to call at any time and as often as wanted."""
+    from app import product_role
+
+    if not product_role.secretary_duties_apply():
+        return {"ok": True, "written": []}
     from app.plugins import notes_plugin
 
     account = _account_email()
@@ -279,6 +283,10 @@ async def backup_now(workspace_dir: str) -> dict[str, Any]:
 
 async def restore_missing(workspace_dir: str) -> dict[str, Any]:
     """Fills in what this machine lacks from the notes; never overwrites anything that is here."""
+    from app import product_role
+
+    if not product_role.secretary_duties_apply():
+        return {"ok": True, "restored": []}
     from app.plugins import notes_plugin
 
     account = _account_email()
@@ -369,6 +377,10 @@ async def restore_missing(workspace_dir: str) -> dict[str, Any]:
 async def run_forever(workspace_dir: str) -> None:
     """Start-up task: drop the old reminder, restore what is missing as soon as there is a login, then a backup
     at the top of every hour (the old reminder's schedule) -- with no model involved."""
+    from app import product_role
+
+    if not product_role.secretary_duties_apply():
+        return None
     try:
         remove_old_reminder(workspace_dir)
     except Exception as exc:  # noqa: BLE001

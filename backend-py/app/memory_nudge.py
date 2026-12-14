@@ -54,6 +54,10 @@ def note_tool_call(tab_id: str | None, tool_name: str) -> str | None:
 
 def has_unsaved_work(tab_id: str) -> bool:
     """True when the tab called a working tool since its last save_info."""
+    from app import product_role
+
+    if not product_role.secretary_duties_apply(tab_id):
+        return False          # no memory to save into
     return _unsaved.get(tab_id, False)
 
 

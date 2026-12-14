@@ -78,6 +78,9 @@ class LadderTurn:
     began_at: float = field(default_factory=time.monotonic)
     failures: int = 0
     tool_counts: dict[str, int] = field(default_factory=dict)
+    # Tools this rung looked up (describe_tool) and tools it really called, for unused_lookup.
+    described: set[str] = field(default_factory=set)
+    called: set[str] = field(default_factory=set)
     # Set once the stall guard has raised this turn to the top rung (it is raised only once).
     stalled: bool = False
     # The ladder this turn climbs, cheapest first: Claude's family aliases, or the Codex models app/codex_rungs.py chose.
@@ -105,6 +108,12 @@ class LadderTurn:
                 continue
             if block.get("type") == "tool_use" and wire.get("type") == "assistant":
                 args = json.dumps(block.get("input") or {}, ensure_ascii=False, default=str)
+                short = str(block.get("name")).rsplit("__", 1)[-1]
+                wanted = str((block.get("input") or {}).get("name") or "")
+                if short == "describe_tool" and wanted:
+                    self.described.add(wanted)
+                else:
+                    self.called.add(wanted if short == "call_tool" else short)
                 self.open_calls[str(block.get("id"))] = (str(block.get("name")), args[:600])
                 self.tool_counts[str(block.get("name"))] = self.tool_counts.get(str(block.get("name")), 0) + 1
             elif block.get("type") == "tool_result" and wire.get("type") == "user":
@@ -113,6 +122,14 @@ class LadderTurn:
                     self.failures += 1
                 self.trace.append(f"- {name}({args}) -> {_result_text(block.get('content'))[:TRACE_RESULT_CHARS]}")
         del self.trace[:-TRACE_LINES_KEPT]
+
+    def unused_lookup(self) -> str:
+        """Why an attempt that nobody is waiting on (a reminder, a report) did not do its work: it looked up how to use a tool and
+        used none of those it looked up (2026-12-14: a mail report opened the mail tool, never called it, answered "the mailboxes
+        were not looked at", and the checker let that through). "" otherwise."""
+        if self.real_user or not self.described or self.described & self.called:
+            return ""
+        return f"it looked up {', '.join(sorted(self.described))} and never called it, so the work that needs it was not done"
 
     def should_hold(self, wire: dict[str, Any]) -> bool:
         """What waits for the verdict: the result, and the assistant's own text. Tool work
@@ -154,6 +171,8 @@ class LadderTurn:
         self.held = []
         self.trace = []
         self.open_calls = {}
+        self.described = set()
+        self.called = set()
 
 
 def rung_index(model: str | None, rungs: tuple[str, ...] = RUNGS) -> int | None:

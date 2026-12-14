@@ -33,6 +33,7 @@ import shutil
 from pathlib import Path
 
 from app.logging_setup import log_event
+from app import product_role
 
 # backend-py/skills-src/ (2026-10-24: moved here from the removed Node
 # backend/): the same folder in a repo checkout and in an install, which the
@@ -42,6 +43,9 @@ _SKILLS_SRC = Path(__file__).resolve().parent.parent / "skills-src"
 
 def _resolve_skills_src() -> Path | None:
     return _SKILLS_SRC if _SKILLS_SRC.is_dir() else None
+
+
+SECRETARY_SKILLS = frozenset({"ratatosk-messenger", "vault-backups"})   # never given to the Ferret programmer
 
 
 def seed_skills(workspace_dir: str) -> None:
@@ -61,6 +65,8 @@ def seed_skills(workspace_dir: str) -> None:
     seeded = []
     for entry in skills_src.iterdir():
         if not entry.is_dir():
+            continue
+        if entry.name in SECRETARY_SKILLS and not product_role.secretary_duties_apply():
             continue
         try:
             shutil.copytree(entry, skills_dir / entry.name, dirs_exist_ok=True)

@@ -83,6 +83,10 @@ def _items(workspace_dir: str, extra_names: tuple[str, ...] = ()) -> list[Item]:
     restoring, in the notes. An akinakes chain's tab is left out both ways (2026-10-31, explicit instruction): an
     agent makes one per bus task, and in the organization's account they would pile up and reach its other
     machines (seen on the second real run: the owner's desktop tabs restored into the agent, its chains pushed)."""
+    from app import product_role
+
+    if not product_role.secretary_duties_apply():      # the Ferret programmer reads how the account pays, nothing else
+        return [i for i in STATIC_ITEMS if i.name in ("subscription", "wizard")]
     items = list(STATIC_ITEMS)
     seen = {i.name for i in items}
     names = [p.stem for p in sorted(Path(workspace_dir).glob("chat-mode-*.json"))] + list(extra_names)
@@ -189,6 +193,10 @@ _lock = asyncio.Lock()
 
 async def push_all(workspace_dir: str) -> dict[str, Any]:
     """Writes the notes of every settings file that changed since its last push."""
+    from app import product_role
+
+    if not product_role.secretary_duties_apply():
+        return {"ok": True, "written": []}
     from app.plugins import notes_plugin
 
     account = _account_email()

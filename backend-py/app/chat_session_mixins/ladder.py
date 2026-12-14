@@ -308,6 +308,8 @@ class LadderMixin:
             action, note = "done", ""
             if not turn.is_top and not is_error and (blanks := claude_ladder.blanks_note(candidate)):
                 action, note = "up", blanks
+            elif not turn.is_top and not is_error and (unused := turn.unused_lookup()):
+                action, note = "up", unused
             elif claude_ladder.needs_verdict(turn, candidate, is_error):
                 from app.small_model_engine import verify_claude_attempt
 

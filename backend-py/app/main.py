@@ -345,7 +345,16 @@ _has_greeted = False
 # the work and a greeting next to them is a second, competing thing to answer.
 
 
+# A window that connects later than this after the process started is one that was reopened, not a start of Caroline: inside a browser she
+# runs on while her page is closed or unloaded (2026-12-14: greeted "just started up" after two hours of work).
+GREETING_AFTER_START_S = 300.0
+_PROCESS_STARTED = time.monotonic()
+
+
 def _startup_greeting_wanted(tab_id: str) -> bool:
+    if time.monotonic() - _PROCESS_STARTED > GREETING_AFTER_START_S:
+        log_event("engine", "startup_greeting_skipped", tab_id=tab_id, why="not a start")
+        return False
     try:
         if peek_pending_operations(WORKSPACE_DIR, tab_id) or peek_pending_api_retry(WORKSPACE_DIR, tab_id)                 or peek_pending_one_shot_followup(WORKSPACE_DIR, tab_id):
             log_event("engine", "startup_greeting_skipped", tab_id=tab_id, why="work to resume")
@@ -822,6 +831,17 @@ async def _start_ratatosk_background_loops() -> None:
         except Exception as exc:  # noqa: BLE001 -- applied again before every task
             log_event("engine", "akinakes_org_settings_startup_failed", error=str(exc))
         akinakes_channel.start_akinakes_channel(_inject_from_akinakes, _akinakes_before_task)
+    # Standing agents (app/standing_agents.py): installs the one gate every background activity passes (the reliable
+    # stop) and resumes every agent from where it was.
+    from app import standing_agents
+    standing_agents.start(sessions.get)
+    # Everything else here is the secretary's work: messengers, reminders, mail, calendar, memory, the phone. The Ferret programmer
+    # (CAROLINE_FERRET_EDITOR) has none of it.
+    if not tab_profile.process_is_constructor():
+        await _start_secretary_background()
+
+
+async def _start_secretary_background() -> None:
     start_ratatosk_owner_channel(WORKSPACE_DIR, _inject_from_ratatosk_owner, _inject_from_ratatosk_owner_account, _ratatosk_stop_session)
     start_ratatosk_presence_heartbeat(WORKSPACE_DIR)
     # Slack Socket Mode connection (docs/MESSENGER_INTEGRATIONS_PLAN.md,
@@ -839,10 +859,6 @@ async def _start_ratatosk_background_loops() -> None:
     # it's actually been injected into a live session (see _on_reminder_due).
     start_due_check_loop(_on_reminder_due)
     asyncio.create_task(_migrate_past_instructions())
-    # Standing agents (app/standing_agents.py): installs the one gate every background activity passes (the reliable
-    # stop) and resumes every agent from where it was.
-    from app import standing_agents
-    standing_agents.start(sessions.get)
     # Per explicit instruction (2026-10-13): the durable save-queue drain and
     # the background topic-prefetch loop -- see memory_plugin.py's own
     # start_save_drain_loop/start_topic_prefetch_loop docstrings. Plain

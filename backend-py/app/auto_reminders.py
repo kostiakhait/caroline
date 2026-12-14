@@ -191,6 +191,10 @@ async def consider(text: str, source: str, tab_id: str | None, workspace_dir: st
 
 def consider_in_background(text: str, source: str, tab_id: str | None, owners_message: bool = False) -> None:
     """Fire and forget, from any plugin or session code."""
+    from app import product_role
+
+    if not product_role.secretary_duties_apply(tab_id):
+        return None
     try:
         asyncio.get_running_loop().create_task(consider(text, source, tab_id, owners_message=owners_message))
     except RuntimeError:

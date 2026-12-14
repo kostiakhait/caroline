@@ -38,6 +38,12 @@ def self_resume_applies(tab_id: str | None = None) -> bool:
     return not tab_profile.is_constructor(tab_id)
 
 
+def secretary_duties_apply(tab_id: str | None = None) -> bool:
+    """Mail, messengers, calendar, reminders, the owner's memory and settings in Notes: the secretary's work and data. Never the Ferret
+    programmer's (owner, 2026-12-14): she is an isolated entity that shares only the accounts."""
+    return not tab_profile.is_constructor(tab_id)
+
+
 def role_text(tab_id: str | None = None) -> str | None:
     """A tab with a profile of its own (app/tab_profile.py) has its own role file; any other tab the process's CAROLINE_PRODUCT_ROLE_FILE."""
     path = tab_profile.role_file(tab_id)

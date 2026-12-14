@@ -44,9 +44,22 @@ seeded by skills_seed.py and read by every engine through app/skills.py
 
 from __future__ import annotations
 
+import functools
+
 import os
 import sys
 from pathlib import Path
+
+
+def _secretary_only(instruction):
+    """A rule about mail, sending, Notes or the owner's memory: empty for the Ferret programmer, who has none of them."""
+    @functools.wraps(instruction)
+    def wrapped() -> str:
+        from app import product_role
+
+        return instruction() if product_role.secretary_duties_apply() else ""
+
+    return wrapped
 
 
 def bundled_python_exe() -> str:
@@ -251,6 +264,7 @@ def complex_task_execution_instruction_for_sw() -> str:
     )
 
 
+@_secretary_only
 def no_unrequested_send_confirmation_instruction() -> str:
     """Per explicit instruction (2026-10-13), a real live incident: asked to
     write and send an email, Caroline stopped to ask "does this text and
@@ -875,6 +889,7 @@ def thematic_memory_convention_instruction() -> str:
     )
 
 
+@_secretary_only
 def credentials_check_notes_first_instruction() -> str:
     """Per explicit instruction (2026-09-24): "она все время забывает" --
     vault_security_instruction/notes_folder_fallback_instruction (just
@@ -901,6 +916,7 @@ def credentials_check_notes_first_instruction() -> str:
     )
 
 
+@_secretary_only
 def event_memory_check_first_instruction() -> str:
     """Per explicit instruction (2026-10-07), after a real incident: asked
     about a meeting she herself had arranged, Caroline had no durable record
@@ -928,6 +944,7 @@ def event_memory_check_first_instruction() -> str:
     )
 
 
+@_secretary_only
 def memory_check_first_instruction() -> str:
     """The always-on trigger for the microagent memory (save_info /
     request_info, plugins/memory_plugin.py; see docs/MICROAGENTS_PLAN.md).
@@ -1215,6 +1232,7 @@ def file_download_link_instruction() -> str:
 # Unconditionally appended to EVERY turn's system prompt (see
 # chat_session.py) -- deliberately small; everything tool-specific lives
 # in that tool's own plugin instead (see this module's docstring).
+@_secretary_only
 def sending_account_instruction() -> str:
     from app.permission_policy import SENDING_ACCOUNT_RULE
 

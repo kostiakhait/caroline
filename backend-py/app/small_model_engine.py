@@ -648,6 +648,8 @@ def _persona_system_message(persona: Persona) -> str:
     role = product_role.role_text(session_context.get_tab_id())  # opt-in (app/product_role.py): a host of one product gives her role there instead of "personal assistant"
     if role:
         return f"You are {persona.name}, {persona.age}, {persona.gender}.\n{agreement}\n{role}"
+    if not product_role.secretary_duties_apply(session_context.get_tab_id()):
+        return f"You are {persona.name}, {persona.age}, {persona.gender}, the programmer of the user's Ferret games.\n{agreement}"
     return (
         f"You are {persona.name}, {persona.age}, {persona.gender}. {persona.bio}\n"
         f"{bio_line}\n"
