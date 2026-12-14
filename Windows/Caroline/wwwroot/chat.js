@@ -1858,6 +1858,11 @@
       return;
     }
 
+    if (evt.type === "open_topup") {
+      showTopUpForm();
+      return;
+    }
+
     if (evt.type === "visual_mode_config") {
       // Pushed once at Caroline's own startup (see server.ts's OutEvent doc
       // comment), AND again by main.py's visual_model_download_done once a
@@ -2139,6 +2144,20 @@
       }
       renderSwUpsellHint();
     // edition:end
+    } else if (evt.op === "open_payment_from_settings") {
+      swTopUpStatus.textContent = "";
+      let url = "";
+      try { url = JSON.parse(evt.stdout || "{}").checkoutUrl || ""; } catch { /* the error is shown below */ }
+      if (evt.ok && url.startsWith("https://")) {
+        const a = document.createElement("a");
+        a.href = url;
+        a.target = "_blank";
+        a.rel = "noopener";
+        a.textContent = "Open the payment page";
+        swTopUpStatus.appendChild(a);
+      } else {
+        swTopUpStatus.textContent = evt.stderr || "The payment could not be created.";
+      }
     } else if (evt.op === "sw_status") {
       // Bug fix (2026-09-16), same reasoning as auth_status above: "Log in
       // / Register with SquirrelWisdom" showed unconditionally next to the
@@ -2727,9 +2746,27 @@
   swLoginBtn.addEventListener("click", () => {
     sendControl("open_login_from_settings");
   });
+  const swTopUpForm = document.getElementById("swTopUpForm");
+  const swTopUpStatus = document.getElementById("swTopUpStatus");
   swTopUpBtn.addEventListener("click", () => {
-    sendControl("open_payment_from_settings");
+    swTopUpForm.style.display = swTopUpForm.style.display === "none" ? "" : "none";
   });
+  for (const [id, provider] of [["swPayPalBtn", "paypal"], ["swRevolutBtn", "revolut"]]) {
+    document.getElementById(id).addEventListener("click", () => {
+      const amountMinor = Math.round(Number(document.getElementById("swTopUpAmount").value) * 100);
+      if (!(amountMinor >= 100 && amountMinor <= 100000)) {
+        swTopUpStatus.textContent = "The amount must be from 1 to 1000 US dollars.";
+        return;
+      }
+      swTopUpStatus.textContent = "Creating the payment...";
+      sendControl("open_payment_from_settings", { provider, amountMinor });
+    });
+  }
+  function showTopUpForm() {
+    openSettings();
+    swTopUpForm.style.display = "";
+    swTopUpForm.scrollIntoView({ block: "center" });
+  }
 
   personaSaveBtn.addEventListener("click", () => {
     const profileKey = personaProfile.value;

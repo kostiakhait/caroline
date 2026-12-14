@@ -240,6 +240,17 @@
           <button id="swLoginBtn">Log in / Register with SquirrelWisdom</button>
           <button id="swTopUpBtn" class="secondary">Top up</button>
         </div>
+        <div id="swTopUpForm" style="display:none">
+          <div class="settings-field">
+            <label for="swTopUpAmount">Amount, US dollars (1 USD = 1000 PIA)</label>
+            <input id="swTopUpAmount" type="number" min="1" max="1000" step="1" value="10" />
+          </div>
+          <div class="settings-row">
+            <button id="swPayPalBtn">Pay with PayPal</button>
+            <button id="swRevolutBtn">Pay with Revolut</button>
+          </div>
+          <div id="swTopUpStatus" class="settings-status"></div>
+        </div>
 
       </section>
 

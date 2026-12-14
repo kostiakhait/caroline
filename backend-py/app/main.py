@@ -2418,7 +2418,8 @@ async def _handle_control_request_inner(
     if op == "open_payment_from_settings":
         log_event("engine", "open_payment_from_settings")
         try:
-            checkout_url = await create_topup_checkout_url()
+            checkout_url = await create_topup_checkout_url(
+                str(parsed.get("provider") or "revolut"), parsed.get("amountMinor") or 1000)
         except Exception as exc:
             log_event("engine", "open_payment_from_settings_failed", error=str(exc))
             return {"type": "control_response", "op": op, "ok": False, "stderr": str(exc), "requestId": request_id}
@@ -2426,7 +2427,8 @@ async def _handle_control_request_inner(
         if send is not None:
             import uuid as _uuid
             await send({"type": "open_payment", "requestId": _uuid.uuid4().hex, "checkoutUrl": checkout_url})
-        return {"type": "control_response", "op": op, "ok": True, "requestId": request_id}
+        # the address too: a host with no window of its own for it (RoCat) shows it as a link in her form
+        return {"type": "control_response", "op": op, "ok": True, "stdout": json.dumps({"checkoutUrl": checkout_url}), "requestId": request_id}
     # edition:cut claude cli mcp management
     if op == "mcp_list":
         r = await cli_mcp_list(WORKSPACE_DIR)

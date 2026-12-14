@@ -309,10 +309,10 @@ async def _open_topup_window() -> bool:
         return False
     _topup_window_shown = True
     try:
-        from app.subscription_mode import create_topup_checkout_url, invalidate_sw_status
-        checkout_url = await create_topup_checkout_url()
+        from app.subscription_mode import invalidate_sw_status
         invalidate_sw_status()  # the balance is about to change on purpose
-        await get_send()({"type": "open_payment", "requestId": uuid.uuid4().hex, "checkoutUrl": checkout_url})
+        # her own form: the user chooses the amount and PayPal or Revolut there, no order is made before that
+        await get_send()({"type": "open_topup", "requestId": uuid.uuid4().hex})
         log_event("plugin:memory", "topup_window_opened")
         return True
     except Exception as exc:
@@ -330,8 +330,8 @@ async def _react_to_status(reply: dict[str, Any]) -> str | None:
         return None
     if status == STATUS_NO_FUNDS_USER:
         if await _open_topup_window():
-            return "I've opened the top-up window for the user -- tell them, and continue once they have topped up."
-        return "The top-up window was already opened for this; point the user to Settings -> Account & Billing."
+            return "I've opened the top-up form for the user -- tell them, and continue once they have topped up."
+        return "The top-up form was already opened for this; point the user to Settings -> Account & Billing."
     if status == STATUS_NO_FUNDS_UPSTREAM:
         reason = (reply.get("error") or {}).get("message") or "the memory service's provider is out of funds"
         if memory_turns.notify_upstream_no_funds(get_tab_id(), reason):
