@@ -1253,6 +1253,15 @@ def standing_instructions_instruction() -> str:
     )
 
 
+def state_only_what_is_known_instruction() -> str:
+    return (
+        "State a property of a thing only if a source you read gives it, or your own tool showed it. What a source "
+        "does not say stays unsaid: a phone number not marked as mobile or landline is just a phone number, and "
+        "nothing follows from its look about whether a text reaches it. The same holds for what you can do: do not "
+        "say something cannot be done because you suppose so -- call the tool and report what it answered."
+    )
+
+
 ALWAYS_ON_INSTRUCTIONS = (
     no_unbounded_filesystem_scans_instruction,
     bash_background_instruction,
@@ -1281,6 +1290,7 @@ ALWAYS_ON_INSTRUCTIONS = (
     standing_instructions_instruction,
     sending_account_instruction,
     pending_question_instruction,
+    state_only_what_is_known_instruction,
 )
 
 

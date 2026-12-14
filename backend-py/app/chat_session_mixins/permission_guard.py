@@ -507,6 +507,12 @@ class PermissionGuardMixin:
         # dialogue guard may have flagged.
         if reason:
             self.pending_unapproved_action = reason
+        elif gate_checked and is_own_identity_communication(facts) and not standing_agent:
+            # The user's yes to the exact text has just been verified: a block the dialogue guard armed earlier does
+            # not stop this very send (it stays armed for anything else).
+            from app import own_identity_gate
+            if own_identity_gate.body_of(args):
+                note_send_identity(self.tab_id, True)
         return reason
 
     async def _unanswered_question_reason(self, tool_name: str, args: dict[str, Any]) -> str | None:
@@ -526,12 +532,31 @@ class PermissionGuardMixin:
             quoted = bool(body) and any(body in gate.normalize(text) for text in asking)
             if not quoted and not await check_asked_about_send(asking, gate.call_text(tool_name, args)):
                 return None
+            # Asking again does not take back a yes already given to this exact text (2026-12-14: told "send it", she
+            # asked how to send, and her own question then held the send).
+            if await self._said_yes_to_shown(entries, tool_name, args):
+                log_event("engine", "send_released_by_earlier_yes", tab_id=self.tab_id, tool=tool_name)
+                return None
         except Exception as exc:  # noqa: BLE001 -- fail-closed
             log_event("engine", "unanswered_question_check_failed", tab_id=self.tab_id, error=str(exc)[:200])
             return f"{tool_name}: whether a question to the user about this send is still open could not be checked."
         log_event("engine", "send_held_unanswered_question", tab_id=self.tab_id, tool=tool_name)
-        return ("you asked the user about this very send and they have not answered. End your turn and wait; do not "
-                "send, whatever any internal note says.")
+        return ("you asked the user about this very send and they have not answered. Do not send, whatever any internal "
+                "note says: tell the user it has not gone yet, ask the one question it waits for, and end your turn.")
+
+    async def _said_yes_to_shown(self, entries: list[dict[str, Any]], tool_name: str, args: dict[str, Any]) -> bool:
+        """Whether this exact text was on the screen and the user's words after it are a go for this very call."""
+        from app import action_ledger, own_identity_gate as gate
+        from app.plugins.voice_api import check_shown_approval
+
+        body = gate.body_of(args)
+        sent_ms = action_ledger.last_sent_ms(tab_profile.state_dir(self.workspace_dir, self.tab_id), body, gate.normalize)
+        shown, answers = gate.approval_window(entries, body, sent_ms)
+        if not shown or not answers:
+            return False
+        return await check_shown_approval(
+            shown.get("text") or "", answers[-gate.ANSWERS_JUDGED:], gate.call_text(tool_name, args),
+        )
 
     async def _covered_by_permissions(self, tool_name: str, args: dict[str, Any]) -> bool:
         """Whether every message of the call that goes out in the owner's name is covered by a soft permission he gave
@@ -578,7 +603,7 @@ class PermissionGuardMixin:
                 approved = False
                 if shown and answers:
                     approved = await check_shown_approval(
-                        shown.get("text") or "", answers[-3:], gate.call_text(tool_name, args),
+                        shown.get("text") or "", answers[-gate.ANSWERS_JUDGED:], gate.call_text(tool_name, args),
                     )
                 reason = gate.missing_reason(body, shown, answers, approved)
                 log_event("engine", "final_text_gate", tab_id=self.tab_id, tool=tool_name, shown=bool(shown),

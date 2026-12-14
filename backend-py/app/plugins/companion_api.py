@@ -656,6 +656,48 @@ async def device_or_all_request(
     return merged
 
 
+# --- leftovers of lookups nobody waits for ------------------------------------
+
+BACKGROUND_REQUEST_LIFE_S = 600.0
+LOOKUP_FAMILIES = ("contacts", "sms_query", "logs")
+
+
+def _abandoned_request(payload: Any, now_ms: float) -> bool:
+    """A background lookup that is over: expired, or written by a version that gave it no expiry (those are
+    the only ones born "accepted"). A lookup somebody asked for has neither and waits for its phone."""
+    if not isinstance(payload, dict):
+        return True
+    if isinstance(payload.get("expiresAt"), (int, float)):
+        return payload["expiresAt"] < now_ms
+    return payload.get("status") == "accepted" and set(payload) == {"op", "status"} and payload.get("op") == "list"
+
+
+async def purge_abandoned_lookups(workspace_dir: str) -> int:
+    """Removes abandoned lookup requests and every answer without a request, in one write per list
+    (2026-12-14: 15 000 requests and 180 MB of answers kept a phone busy for good). The answers are never
+    downloaded, only the few that still belong to a live request. Returns how many requests went."""
+    journal = _load_journal(workspace_dir)
+    removed = 0
+    for device in await list_devices():
+        for family in LOOKUP_FAMILIES:
+            base = f"devices/{device['deviceId']}/{family}"
+            requests = await get_all_mine(f"{base}/requests")
+            now_ms = time.time() * 1000
+            keep = {op: body for op, body in requests.items() if op in journal or not _abandoned_request(body, now_ms)}
+            answers: dict[str, Any] = {}
+            for op in keep:
+                answer = await get_mine(f"{base}/responses/{op}")
+                if answer is not None:
+                    answers[op] = answer
+            if len(keep) != len(requests):
+                await _call("var:setAllMine", path=f"{base}/requests", value=keep)
+                removed += len(requests) - len(keep)
+            await _call("var:setAllMine", path=f"{base}/responses", value=answers)
+            if removed:
+                log_event("plugin:companion", "abandoned_lookups_purged", family=family, removed=removed)
+    return removed
+
+
 # --- restart-survival: resume whatever the journal says is still open -------
 
 # Per explicit instruction (2026-09-15): exact correspondence in BOTH
@@ -1239,16 +1281,20 @@ async def _contacts_sync_one_device(store: dict[str, Any], device_id: str, phone
     op_id = uuid.uuid4().hex
     request_path = f"devices/{device_id}/contacts/requests/{op_id}"
     response_path = f"devices/{device_id}/contacts/responses/{op_id}"
-    await set_mine(request_path, {"op": "list", "status": "accepted"})
-    deadline = time.monotonic() + CONTACTS_SYNC_RESPONSE_WAIT_S
+    # expiresAt: the phone skips a request nobody is waiting for any more.
+    expires_at = int((time.time() + BACKGROUND_REQUEST_LIFE_S) * 1000)
+    await set_mine(request_path, {"op": "list", "status": "accepted", "expiresAt": expires_at})
     response: Any = None
-    while time.monotonic() < deadline:
-        response = await get_mine(response_path)
-        if response is not None:
-            break
-        await asyncio.sleep(CONTACTS_SYNC_POLL_INTERVAL_S)
-    await _safe_delete(request_path)
-    await _safe_delete(response_path)
+    try:
+        deadline = time.monotonic() + CONTACTS_SYNC_RESPONSE_WAIT_S
+        while time.monotonic() < deadline:
+            response = await get_mine(response_path)
+            if response is not None:
+                break
+            await asyncio.sleep(CONTACTS_SYNC_POLL_INTERVAL_S)
+    finally:
+        await _safe_delete(request_path)
+        await _safe_delete(response_path)
     if response is None:
         log_event("plugin:companion", "contacts_sync_no_response", device_id=device_id)
         return False
@@ -1265,6 +1311,11 @@ def start_contacts_sync_loop(workspace_dir: str, interval_s: float = CONTACTS_SY
     log_event("plugin:companion", "contacts_sync_loop_starting", interval_s=interval_s)
 
     async def _loop() -> None:
+        try:
+            if is_logged_in():
+                await purge_abandoned_lookups(workspace_dir)
+        except Exception as exc:  # noqa: BLE001 -- the sync runs even if the cleanup could not
+            log_event("plugin:companion", "abandoned_lookups_purge_failed", error=str(exc))
         while True:
             await asyncio.sleep(interval_s)
             try:

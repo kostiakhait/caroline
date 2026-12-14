@@ -148,7 +148,18 @@ async def companion_list_phones(args: dict[str, Any], report_progress: Any) -> d
     if gate_msg:
         return {"text": gate_msg, "is_error": True}
     devices = await list_devices()
-    return {"text": _json([{"phoneNumber": d.get("phoneNumber"), "model": d.get("model"), "online": d.get("online")} for d in devices])}
+    return {"text": _json([_phone_status(d) for d in devices])}
+
+
+def _phone_status(device: dict[str, Any]) -> dict[str, Any]:
+    status = {"phoneNumber": device.get("phoneNumber"), "model": device.get("model"), "online": device.get("online")}
+    seen = device.get("lastSeenAt")
+    if isinstance(seen, (int, float)):
+        status["lastSeenAt"] = datetime.fromtimestamp(seen / 1000).astimezone().strftime("%Y-%m-%d %H:%M")
+    if not device.get("online"):
+        status["note"] = ("No check-in for a few minutes. This does not block anything: a text or a lookup is "
+                          "queued and goes out when the phone answers, so call the tool.")
+    return status
 
 
 async def companion_remove_phone(args: dict[str, Any], report_progress: Any) -> dict[str, Any]:
@@ -466,7 +477,9 @@ def _json(value: Any) -> str:
 def _usage_instructions() -> str:
     return (
         "The companion_* tools reach the user's OWN paired Android phone(s) (their real SIM/number), through the "
-        "Caroline companion app. More than one phone can be paired at once -- call companion_list_phones to see "
+        "Caroline companion app -- ONE app: the chat with you and the texts are the same program, so never tell the "
+        "user they need another one. A phone shown as offline does not block sending: the text is queued until the "
+        "phone answers. Say you cannot send only after the tool itself has refused. More than one phone can be paired at once -- call companion_list_phones to see "
         "what's currently paired and each one's number. Every tool that acts on one specific phone takes an "
         "optional fromNumber: omit it and it auto-picks the only paired phone, or fails with a clear error "
         "listing the paired numbers if there's more than one (so ask the user which phone, or infer it from "
@@ -512,7 +525,7 @@ PLUGIN = Plugin(
         PluginTool(
             "companion_list_phones",
             "List every Android phone currently paired to this account (phone number, model, and whether it's "
-            "recently checked in). Call this when more than one phone might be paired and you need to know "
+            "recently checked in; offline does not block sending, the text is queued). Call this when more than one phone might be paired and you need to know "
             "which numbers exist before picking a fromNumber for another companion_* tool.",
             {},
             companion_list_phones,

@@ -159,6 +159,11 @@ def approval_window(entries: list[dict[str, Any]], body: str, sent_ms: int = 0) 
     return shown, messages_after(entries, max(first, sent_ms))
 
 
+# How many of the user's messages after a shown draft the approval judge reads: enough that a go is still among them
+# after he went on to ask why nothing had happened (2026-12-14: it was read from the last three, and fell out).
+ANSWERS_JUDGED = 8
+
+
 def missing_reason(body: str, shown: Optional[dict[str, Any]], answers: list[str], approved: bool) -> Optional[str]:
     """None when the send may go. Otherwise one sentence for the model, saying exactly what is missing."""
     if not body:

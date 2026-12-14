@@ -121,3 +121,44 @@ def test_a_draft_waiting_for_its_answer_is_held_without_a_model(session, monkeyp
     seen = _judge(monkeypatch, False)
     _say(session, dialogue_log.ASSISTANT, "> Hello" + chr(10) + chr(10) + "Send it like this?", dialogue_log.SHOWN)
     assert run(session._unanswered_question_reason("email_send", ARGS)) and not seen
+
+
+def _judge_shown(monkeypatch, approved):
+    seen = []
+
+    async def check(shown, answers, call):
+        seen.append(answers)
+        return approved
+
+    monkeypatch.setattr(voice_api, "check_shown_approval", check)
+    return seen
+
+
+def _approved_then_asked_again(session):
+    _say(session, dialogue_log.ASSISTANT, "The text:\n\n> Hello", dialogue_log.SHOWN)
+    _say(session, dialogue_log.USER, "send it")
+    for complaint in ("why not?", "what do you mean?", "it is open in front of me"):
+        _say(session, dialogue_log.USER, complaint)
+    _say(session, dialogue_log.ASSISTANT, "How shall I send it?", dialogue_log.SHOWN)
+
+
+def test_asking_again_does_not_take_back_a_yes_to_the_same_text(session, monkeypatch):
+    _judge(monkeypatch, True)
+    seen = _judge_shown(monkeypatch, True)
+    _approved_then_asked_again(session)
+    assert run(session._unanswered_question_reason("email_send", ARGS)) is None
+    assert seen[0][0] == "send it"
+
+
+def test_without_a_yes_to_that_text_the_question_still_holds(session, monkeypatch):
+    _judge(monkeypatch, True)
+    _judge_shown(monkeypatch, False)
+    _approved_then_asked_again(session)
+    assert "not answered" in run(session._unanswered_question_reason("email_send", ARGS))
+
+
+def test_a_text_never_shown_is_held_without_asking_about_a_yes(session, monkeypatch):
+    _judge(monkeypatch, True)
+    seen = _judge_shown(monkeypatch, True)
+    _say(session, dialogue_log.ASSISTANT, "Shall I send a second letter?", dialogue_log.SHOWN)
+    assert run(session._unanswered_question_reason("email_send", ARGS)) and not seen

@@ -35,6 +35,8 @@ _SHOWN_PROMPT = (
     "the new one has to be shown first.\n"
     '- "no": refuses, stops, or postpones.\n'
     '- "unclear": anything else, including a remark or a question about something else.\n'
+    "A go stays given: a later question or complaint about why it has not gone yet, or about something else, does "
+    "not withdraw it.\n"
     "A short go such as \"ok, send\" to the draft is \"yes\". Names in the draft where the call has addresses, the "
     "assistant's own remarks around the draft, and markup are not differences.\n"
     'Also "changes" when the send call differs from what was shown or from what the user said: another sending '
