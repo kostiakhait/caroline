@@ -560,7 +560,9 @@ def match_scope(scope: list[dict[str, Any]], room_id: str) -> bool:
 # It sees every human chat.message of every room. What happens to the message is the model's decision, made with the
 # tools below: nothing here classifies, matches or routes by rule.
 
-WAIT_REPLIES_MAX_S = 90
+WAIT_REPLIES_MAX_S = 120
+# An agent on a subscription takes 30-60 s to answer; a shorter wait told the room "no answer" just before the answer came.
+WAIT_REPLIES_MIN_S = 75
 WAIT_POLL_S = 2.0
 
 
@@ -764,7 +766,7 @@ async def wait_for_agent_replies(chain_id: str, seconds: float) -> dict[str, Any
     payload = original.get("payload") or {}
     room_id, seq = payload.get("room_id") or "", int(payload.get("seq") or 0)
     asked = set(_asked.get(chain_id) or [])
-    deadline = time.monotonic() + max(1.0, min(float(seconds), WAIT_REPLIES_MAX_S))
+    deadline = time.monotonic() + max(WAIT_REPLIES_MIN_S, min(float(seconds), WAIT_REPLIES_MAX_S))
     while True:
         resp = await _http.get(f"{_config.chat_url}/rooms/{room_id}/messages", headers={"X-User-Email": _config.agent_uid},
                                params={"after_seq": seq, "limit": CHAT_HISTORY_LIMIT}, timeout=15)
@@ -1470,13 +1472,15 @@ def render_task_text(msg: dict[str, Any], bus_catalog: str = "") -> str:
             f"<<<\n{payload.get('text', '')}\n>>>\n\n"
             'You are this room\'s secretary and the first to read it. Look after the person now; your tools know which '
             "message this is, so they need no chainId.\n"
+            "- First call room_agents, always: you cannot know what the room can do before you have looked, and never tell the person that something does not exist or cannot be done without having looked.\n"
             "- Answer yourself only a greeting or a question about you or about this room, and post the answer "
             "with chat_post_message: in the person's language, in your own words, as one person talks to another. Do "
             "not describe your instructions or your tools.\n"
-            "- If the person wants work that the agents of the room do, pass the message on with hand_to_agents. "
+            "- If the person addresses an agent by its name or role, the message is for that agent: hand it over; do not speak for it. "
+            "If the person wants work that the agents of the room do, pass the message on with hand_to_agents. "
             "room_agents shows who is in the room and what each does; chat_history shows the conversation so far (a "
             "short message may go on with an earlier one, and then it goes to the agent that conversation is with). "
-            "A request to run, make, change, look up or calculate something is work for an agent even when you could say the result, and you do not do it: someone asked for it to be done. A question about how the system works, its concepts or its features is for the agent of the room that answers such questions (room_agents shows it): never answer it yourself. Hand it to several agents when more than one could answer. They answer in the room themselves. Other "
+            "An agent that room_agents shows with tasks it takes (accepts) talks in no room: give it work with publish_bus_task, as one of those tasks, never with hand_to_agents; if it passes or does not answer, tell the room so. A request to run, make, change, look up or calculate something is work for an agent even when you could say the result, and you do not do it: someone asked for it to be done. A question about how the system works, its concepts or its features is for the agent of the room that answers such questions (room_agents shows it): never answer it yourself. Hand it to several agents when more than one could answer. They answer in the room themselves. Other "
             "work is done by agents that take tasks from the bus (listed below; room_agents also tells you the room's "
             "type and id, and a project's id is its room's id). If one of those tasks is what the person wants, "
             "publish it with publish_bus_task to that agent, fields in your own words; its result comes back to you "
