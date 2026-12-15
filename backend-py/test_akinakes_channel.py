@@ -356,6 +356,30 @@ def test_a_named_room_of_a_document_is_kept(monkeypatch):
     assert http.posted[0][1]["payload"]["project_id"] == "p1"
 
 
+def test_a_member_that_is_not_running_is_neither_listed_nor_handed_to(monkeypatch):
+    http = with_registry(monkeypatch)
+    http.answers["http://chat/rooms/ws-default/r1/members"] = [{"ptype": "agent", "uid": "projectSecretary"},
+                                                               {"ptype": "agent", "uid": "deadAgent"}]
+    assert [a["uid"] for a in run(ch.room_agents("m1"))["agents"]] == ["projectSecretary"]
+    with pytest.raises(ValueError, match="Not running"):
+        run(ch.hand_to_agents("m1", ["deadAgent"], None))
+    assert http.posted == []
+
+
+def test_a_usage_limit_is_told_in_the_room_once(monkeypatch):
+    http = orchestrator(monkeypatch)
+    run(ch.on_usage_limit("m1", "You've hit your session limit"))
+    run(ch.on_usage_limit("m1", "You've hit your session limit"))
+    run(ch.on_turn_end("m1"))
+    assert [p["payload"]["text"] for _, p in http.posted] == ["The agents cannot answer now: You've hit your session limit"]
+
+
+def test_the_relay_turn_is_told_what_was_asked(monkeypatch):
+    msg = ch.make_message("memoryAgent", "result.memory_remember", chain_id="m1", saved=True)
+    text = ch.render_relay_text(msg, "m1-relay-x", {"asked": "Remember the coffee day", "asked_by": "alice"})
+    assert "Remember the coffee day" in text and "alice" in text
+
+
 def test_a_bus_task_is_checked_against_what_the_agent_declares(monkeypatch):
     http = with_registry(monkeypatch)
     with pytest.raises(ValueError, match="does not take task.write_section; it takes: task.project_record_note"):

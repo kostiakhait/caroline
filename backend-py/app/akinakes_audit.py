@@ -15,7 +15,9 @@ import httpx
 from app.logging_setup import log_event
 
 TIMEOUT_S = 30
+TRAIL_TYPE = "audit-trail"
 _chain_to_doc: dict[str, str] = {}
+_is_trail: dict[str, bool] = {}  # doc_id -> it is an audit document
 
 
 def _base() -> str:
@@ -33,12 +35,26 @@ async def trail_doc(client: httpx.AsyncClient, chain_id: str, agent_uid: str, cr
     if not create:
         return ""
     resp = await client.post(f"{_base()}/documents", json={
-        "type": "audit-trail", "title": f"Audit — {chain_id[:16]}", "format": "json", "visibility": "internal",
+        "type": TRAIL_TYPE, "title": f"Audit — {chain_id[:16]}", "format": "json", "visibility": "internal",
         "created_by": agent_uid, "tags": ["audit-trail", chain_id], "priority": "low"})
     if resp.status_code == 201:
         _chain_to_doc[chain_id] = resp.json()["id"]
         return _chain_to_doc[chain_id]
     return ""
+
+
+async def about_a_trail(client: httpx.AsyncClient, payload: dict[str, Any]) -> bool:
+    """Whether the event is about an audit document. Recording one would write that document, which is another event
+    about it, with a chain of its own and so a new document: without end (2026-12-15, live: 76 documents in minutes)."""
+    doc_id = payload.get("doc_id") or payload.get("document_id") or ""
+    if not doc_id:
+        return False
+    if doc_id not in _is_trail:
+        resp = await client.get(f"{_base()}/documents/{doc_id}")
+        if resp.status_code != 200:
+            return False
+        _is_trail[doc_id] = resp.json().get("type") == TRAIL_TYPE
+    return _is_trail[doc_id]
 
 
 async def record(msg: dict[str, Any], agent_uid: str, now: datetime | None = None) -> None:
@@ -49,6 +65,8 @@ async def record(msg: dict[str, Any], agent_uid: str, now: datetime | None = Non
     stamp = (now or datetime.now()).isoformat()
     try:
         async with httpx.AsyncClient(timeout=TIMEOUT_S) as client:
+            if await about_a_trail(client, payload):
+                return
             doc_id = await trail_doc(client, chain_id, agent_uid)
             if not doc_id:
                 return

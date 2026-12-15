@@ -615,7 +615,8 @@ async def room_agents(chain_id: str) -> dict[str, Any]:
     except Exception as exc:  # noqa: BLE001 -- the member list alone is still useful
         log_event("plugin:akinakes-channel", "room_unreadable", room_id=room_id, error=str(exc))
     known = await _registry_agents()
-    return {"room": room, "agents": [_describe_agent(uid, known.get(uid) or {}) for uid in uids]}
+    # A member that is not running would never answer (2026-12-14, live: a request was handed to one and was lost).
+    return {"room": room, "agents": [_describe_agent(uid, known.get(uid) or {}) for uid in uids if not known or uid in known]}
 
 
 async def bus_agents(chain_id: str) -> list[dict[str, Any]]:
@@ -649,6 +650,11 @@ async def hand_to_agents(chain_id: str, agent_uids: list[str], text: str | None)
     if strangers:
         raise ValueError(f"Not agents of this room, nothing was sent: {', '.join(strangers)}. The room's agents are: "
                          f"{', '.join(members) or 'none'} (room_agents tells what each does).")
+    known = await _registry_agents()
+    dead = [u for u in agent_uids if known and u not in known]
+    if dead:
+        raise ValueError(f"Not running, nothing was sent: {', '.join(dead)}. room_agents lists the agents of the room "
+                         "that are running.")
     sent: list[str] = []
     for uid in agent_uids:
         msg = make_message(_config.agent_uid, "chat.message", chain_id=chain_id, ttl_seconds=300, target_agent_uids=[uid])
@@ -797,12 +803,14 @@ def relay_words(msg: dict[str, Any], asked: dict[str, str]) -> str:
     return f'{asked.get("asked_by") or "someone"} asked in the chat room:\n{asked["asked"]}\n\n{answer}\n\n{ROOM_SECRETARY_TASK}'
 
 
-def render_relay_text(msg: dict[str, Any], key: str) -> str:
+def render_relay_text(msg: dict[str, Any], key: str, asked: dict[str, str] | None = None) -> str:
     payload = msg.get("payload") or {}
+    words = (asked or {}).get("asked") or ""
+    request = f"The request it answers, from {(asked or {}).get('asked_by') or 'someone'}:\n<<<\n{words}\n>>>\n" if words else ""
     return (
         # No chainId, type or room id in the header (2026-11-05, live runs 4 and 6): the model copied them into the room
         # post ("Update from the Agent Bus ... Reference task id ... Room: ..."). The tools know this turn without them.
-        f"[An agent has finished work that came from this room. What it answered:\n"
+        f"[An agent has finished work that came from this room. {request}What it answered:\n"
         f"{json.dumps({k: v for k, v in payload.items() if k not in ('type', 'room_id')}, ensure_ascii=False, indent=2)}\n\n"
         "Look at chat_history first: if the room already has this (an earlier message of yours or of another agent says the same), "
         "post nothing; if you said it was in progress or was not yet known, post what is new. Otherwise tell the room "
@@ -820,6 +828,23 @@ NUDGE_TEXT = (
     "room if you can answer yourself, or pass the request on to the agent that does that work (hand_to_agents or "
     "publish_bus_task), using what room_agents and the task list show."
 )
+
+
+async def on_usage_limit(chain_id: str, said: str) -> None:
+    """The organization's subscription refused the turn: whoever waits for this chain is told at once, with the CLI's own
+    words (when the limit resets). The session's own retries tell the room nothing (2026-12-15, live: silence)."""
+    if chain_id not in _pending or chain_id in _answered:
+        return
+    text = f"The agents cannot answer now: {said}"
+    log_event("plugin:akinakes-channel", "usage_limit", chain_id=chain_id, said=said[:200])
+    try:
+        if _config is not None and (_config.orchestrator or is_chat(chain_id)):
+            await post_chat(chain_id, text)
+        else:
+            await publish_blocked(chain_id, text)
+    except Exception as exc:  # noqa: BLE001 -- the log keeps why nobody was told
+        log_event("plugin:akinakes-channel", "usage_limit_reply_failed", chain_id=chain_id, error=str(exc))
+    _answered.add(chain_id)  # on_turn_end then only forgets the chain
 
 
 async def on_turn_end(chain_id: str) -> None:
@@ -1525,7 +1550,7 @@ def _start_relay(msg: dict[str, Any], asked: dict[str, str], inject: InjectFn) -
     key = f'{(msg.get("envelope") or {}).get("chainId", "")}-relay-{(msg.get("envelope") or {}).get("messageId", "")[:8]}'
     _pending[key] = msg
     _relay_keys.add(key)
-    inject(key, render_relay_text(msg, key), relay_words(msg, asked), True)
+    inject(key, render_relay_text(msg, key, asked), relay_words(msg, asked), True)
 
 
 async def _poll_forever(client: httpx.AsyncClient, config: ChannelConfig, inject: InjectFn, before_task: BeforeTaskFn | None) -> None:
@@ -1571,7 +1596,7 @@ async def _poll_forever(client: httpx.AsyncClient, config: ChannelConfig, inject
                     continue
                 # A task sent to everyone is taken only by a role that declares its type (a check of the type, not a
                 # reading of the text); one addressed to this role is always its own.
-                if (not config.orchestrator and config.accepts and msg_type.startswith(("task.", "query."))
+                if (not config.orchestrator and (config.accepts or config.subscribes) and msg_type.startswith(("task.", "query."))
                         and msg_type not in config.accepts and not addressed_to(msg, config.agent_uid)):
                     continue
                 if config.orchestrator and msg_type == "agent.pass":
@@ -1596,6 +1621,10 @@ async def _poll_forever(client: httpx.AsyncClient, config: ChannelConfig, inject
                     asked = {}
                 if relay:
                     _start_relay(msg, asked, inject)
+                    continue
+                if config.orchestrator and (msg_type.startswith("result.") or msg_type == "system.skill_blocked"):
+                    # An answer nobody here is waiting for (a second one to the same task): not a task to work on.
+                    log_event("plugin:akinakes-channel", "unexpected_result_dropped", chain_id=chain_id, payload_type=msg_type)
                     continue
                 if reply_spec(((msg.get("payload") or {}).get("type")) or "").get("chat") and not await admits_chat_message(msg, config, client):
                     continue

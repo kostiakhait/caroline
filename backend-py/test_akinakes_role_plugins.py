@@ -318,3 +318,34 @@ def test_the_builder_starts_a_new_agent_only_through_the_incubator(monkeypatch):
     out = run(tp.builder_create_agent({"uid": "taxAgent", "role": "tax", "description": "d", "persona_name": "T", "persona_bio": "b", "accepts": []}, None))
     assert posted[0][0] == "http://incubator:8010/agents" and posted[0][2] == {"X-Internal-Token": "tok"} and "accepts" not in posted[0][1]
     assert "taxAgent" in out["text"]
+
+
+def test_an_event_about_an_audit_document_is_not_recorded(monkeypatch):
+    # Recording it would write that document, which is another event: 2026-12-15, live, documents without end.
+    import httpx
+    from app import akinakes_audit as au
+
+    posted = []
+
+    class Resp:
+        status_code = 200
+
+        def json(self):
+            return {"type": "audit-trail"}
+
+    class Client:
+        def __init__(self, **_kw): pass
+        async def __aenter__(self): return self
+        async def __aexit__(self, *a): return False
+
+        async def get(self, url, params=None):
+            return Resp()
+
+        async def post(self, url, json=None):
+            posted.append(url)
+
+    monkeypatch.setenv("DOCUMENT_SERVICE_URL", "http://ds")
+    monkeypatch.setattr(httpx, "AsyncClient", Client)
+    monkeypatch.setattr(au, "_is_trail", {})
+    run(au.record({"envelope": {"chainId": "c9"}, "payload": {"type": "event.document_created", "doc_id": "a1"}}, "auditAgent"))
+    assert posted == []

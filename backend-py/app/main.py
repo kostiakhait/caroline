@@ -77,7 +77,8 @@ from app.plugins.scheduler_plugin import BACKUP_KIND, start_due_check_loop
 from app.plugins.sw_api import get_session_user, mint_v2_session
 from app.plugins.viewer_plugin import take_viewer_request
 from app.plugins.voice_api import clean_text_for_speech, speech_needs_cleanup, synthesize_speech, transcribe_audio, voice_for_gender
-from app import akinakes_channel, akinakes_org_settings
+from app import akinakes_channel, akinakes_org_settings, akinakes_sessions
+from app.failure_classification import CC_CLI_LIMIT_PATTERN
 from app.update_service import UpdateService
 from app.ratatosk_channel import get_ratatosk_channel_status, start_ratatosk_owner_channel, start_ratatosk_presence_heartbeat
 from app import notification_policy
@@ -1610,14 +1611,37 @@ def _akinakes_session_send_for(chain_id: str) -> Callable[[dict[str, Any]], Awai
         if event.get("type") != "sdk_message":
             return
         message = event.get("message") or {}
+        said = str(message.get("result") or "")
+        if message.get("type") == "result" and message.get("is_error") and CC_CLI_LIMIT_PATTERN.search(said):
+            await akinakes_channel.on_usage_limit(chain_id, said)
+            await akinakes_channel.on_turn_end(chain_id)
+            session = sessions.get(akinakes_tab_id(chain_id))
+            if session is not None:  # its retries every 90 s would answer nobody
+                await akinakes_sessions.close(sessions, session)
+            return
         if message.get("type") == "result" and not event.get("wasInternalCheckReply"):
             await akinakes_channel.on_turn_end(chain_id)
+            _close_akinakes_session_later(akinakes_tab_id(chain_id))
     return _send
+
+
+_akinakes_closers: dict[str, asyncio.Task] = {}
+
+
+def _close_akinakes_session_later(tab_id: str) -> None:
+    """A finished turn restarts the idle time of its chain's session (app/akinakes_sessions.py)."""
+    session = sessions.get(tab_id)
+    if session is None:
+        return
+    previous = _akinakes_closers.pop(tab_id, None)
+    if previous is not None:
+        previous.cancel()
+    _akinakes_closers[tab_id] = asyncio.create_task(akinakes_sessions.close_when_idle(sessions, session))
 
 
 async def get_or_create_akinakes_session(chain_id: str) -> ChatSession:
     """One headless ChatSession per Agent Bus chainId, all sharing this agent's workspace (and so its memory).
-    Kept for the process lifetime: a later message of the same chain continues the same conversation."""
+    Closed when idle (app/akinakes_sessions.py); a later message of the same chain continues the same conversation."""
     tab_id = akinakes_tab_id(chain_id)
     existing = sessions.get(tab_id)
     if existing is not None and not existing.ended:
@@ -1633,6 +1657,9 @@ async def get_or_create_akinakes_session(chain_id: str) -> ChatSession:
 
 def _inject_from_akinakes(chain_id: str, text: str, request_text: str | None = None, relay: bool = False) -> None:
     async def _do() -> None:
+        closer = _akinakes_closers.pop(akinakes_tab_id(chain_id), None)
+        if closer is not None:
+            closer.cancel()
         session = await get_or_create_akinakes_session(chain_id)
         session.inject_proactive(text, request_text=request_text, relay=relay)
 
