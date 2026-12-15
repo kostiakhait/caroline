@@ -29,6 +29,7 @@ problem class doesn't exist here.
 
 from __future__ import annotations
 
+import os
 import shutil
 from pathlib import Path
 
@@ -55,7 +56,13 @@ def seed_skills(workspace_dir: str) -> None:
     next start, the same way any other code change does. Only touches
     directories that exist in skills-src/ by name: a custom skill the user
     or Caroline added directly under Skills/ under a different name is
-    never touched, so the catalog stays genuinely appendable."""
+    never touched, so the catalog stays genuinely appendable.
+
+    Not in an akinakes role (AKINAKES_ROLE_SKILLS_ONLY=1): its skills are its own role's, given by CAROLINE_SKILL_DIRS; the
+    owner's Blender, Unreal, messenger and lessons-learned skills are of no use to an organization's agent."""
+    if (os.environ.get("AKINAKES_ROLE_SKILLS_ONLY") or "").strip().lower() in ("1", "true", "yes"):
+        log_event("engine", "skills_seed_skipped", reason="akinakes role")
+        return
     skills_src = _resolve_skills_src()
     if skills_src is None:
         log_event("engine", "seed_skills_source_not_found", checked=[str(_SHIPPED_SKILLS_SRC), str(_DEV_TREE_SKILLS_SRC)])
