@@ -65,7 +65,7 @@
     "description": "Return a project's state: objectives, decisions, assignments.",
     "fields": {"project_id": "the project (its room id)"},
     "replies": [
-      {"payload_type": "result.secretary_ok", "required": ["project_id", "doc_id", "state"]}
+      {"payload_type": "result.secretary_ok", "required": ["project_id", "doc_id", "state"], "when": "you have read the state with your tool project_state_get (call it directly by its name; fields: project_id)"}
     ],
     "blocked": {"payload_type": "result.secretary_error", "reason_field": "reason"}
   },
@@ -73,7 +73,7 @@
     "description": "List the decisions recorded for a bureau.",
     "fields": {"bureau_id": "the bureau (its room id)"},
     "replies": [
-      {"payload_type": "result.secretary_ok", "required": ["bureau_id", "doc_id", "decisions"]}
+      {"payload_type": "result.secretary_ok", "required": ["bureau_id", "doc_id", "decisions"], "when": "you have read the decisions with your tool bureau_list_decisions (call it directly by its name; field: bureau_id); an empty list is a proper answer when none are recorded"}
     ],
     "blocked": {"payload_type": "result.secretary_error", "reason_field": "reason"}
   },

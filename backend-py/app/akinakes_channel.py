@@ -860,7 +860,7 @@ async def on_turn_end(chain_id: str) -> None:
                 _inject(chain_id, NUDGE_TEXT, requester_words(_pending[chain_id]), True)
                 return
             if _config is not None and _config.orchestrator:
-                await post_chat(chain_id, "I could not handle that request. Could you say it another way?")
+                await post_chat(chain_id, "Something went wrong on my side and I could not answer this. Nothing was done. Please try again in a moment.")
             else:
                 await publish_blocked(chain_id, "The agent's turn ended without publishing a result.")
         except Exception as exc:  # noqa: BLE001
@@ -1595,8 +1595,9 @@ async def _poll_forever(client: httpx.AsyncClient, config: ChannelConfig, inject
                 if not config.orchestrator and not msg_type.startswith(("task.", "query.", "chat.")):
                     continue
                 # A task sent to everyone is taken only by a role that declares its type (a check of the type, not a
-                # reading of the text); one addressed to this role is always its own.
-                if (not config.orchestrator and (config.accepts or config.subscribes) and msg_type.startswith(("task.", "query."))
+                # reading of the text); one addressed to this role is always its own. A role that declares nothing takes
+                # none sent to everyone (2026-12-15, live: eleven such roles each ran a Claude turn on one request).
+                if (not config.orchestrator and msg_type.startswith(("task.", "query."))
                         and msg_type not in config.accepts and not addressed_to(msg, config.agent_uid)):
                     continue
                 if config.orchestrator and msg_type == "agent.pass":

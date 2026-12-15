@@ -349,3 +349,14 @@ def test_an_event_about_an_audit_document_is_not_recorded(monkeypatch):
     monkeypatch.setattr(au, "_is_trail", {})
     run(au.record({"envelope": {"chainId": "c9"}, "payload": {"type": "event.document_created", "doc_id": "a1"}}, "auditAgent"))
     assert posted == []
+
+
+def test_a_level_secretary_has_its_record_tools_loaded_from_the_start(monkeypatch):
+    import importlib
+    from app.plugins import project_state_plugin as ps
+
+    monkeypatch.setenv("DOCUMENT_SERVICE_URL", "http://ds")
+    monkeypatch.setenv("AKINAKES_LEVEL_SECRETARY", "bureau")
+    assert importlib.reload(ps).PLUGIN.always_loaded is True
+    monkeypatch.delenv("AKINAKES_LEVEL_SECRETARY")
+    assert importlib.reload(ps).PLUGIN.always_loaded is False

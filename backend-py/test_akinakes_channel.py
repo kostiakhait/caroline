@@ -679,12 +679,12 @@ def test_a_worker_takes_only_broadcasts_of_the_types_it_declares_and_never_its_o
     assert injected == ["w1", "a1"]
 
 
-def test_a_role_that_declares_nothing_still_takes_every_task(monkeypatch, channel):
-    """Unchanged default: the type check applies only to a role that declares its types."""
+def test_a_role_that_declares_nothing_takes_no_task_sent_to_everyone(monkeypatch, channel):
+    """2026-12-15, live: eleven roles that declared nothing each ran a Claude turn on one broadcast request."""
     injected = []
     with pytest.raises(asyncio.CancelledError):
         run(ch._poll_forever(PollOnce([level_request()]), ch._config, lambda key, *a, **k: injected.append(key), None))
-    assert injected == ["L1"]
+    assert injected == []
 
 
 def test_a_reply_to_a_routed_task_is_unchanged_by_the_sender_option():
