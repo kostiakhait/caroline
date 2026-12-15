@@ -88,9 +88,9 @@
   },
   "task.create_document": {
     "description": "Create a new document (docx, xlsx, pdf, markdown, html, json or text) with the given sections.",
-    "fields": {"title": "document title", "format": "docx, xlsx, pdf, md, html, json or txt", "sections": "list of section names", "project_id": "the project (its room id), if any", "room_id": "the room to announce it in"},
+    "fields": {"title": "document title", "format": "docx, xlsx, pdf, md, html, json or txt", "sections": "list of sections, each with its title and what its text should say", "project_id": "the room (project, bureau or team id) the document belongs to; the room of the request when left out", "room_id": "the room to announce it in"},
     "replies": [
-      {"payload_type": "result.document_created", "required": ["doc_id", "title"], "when": "the document exists in Document Service (type document, with the sections asked for; for docx, xlsx and pdf its file is rendered and stored too)", "schema": {"type": "object", "properties": {"doc_id": {"type": "string", "minLength": 1}, "title": {"type": "string", "minLength": 1}}, "required": ["doc_id", "title"]}}
+      {"payload_type": "result.document_created", "required": ["doc_id", "title"], "when": "the document exists in Document Service (type document, created in the room given by project_id, with the sections asked for, each with its text written and not only a title; for docx, xlsx and pdf its file is rendered and stored too)", "schema": {"type": "object", "properties": {"doc_id": {"type": "string", "minLength": 1}, "title": {"type": "string", "minLength": 1}}, "required": ["doc_id", "title"]}}
     ],
     "blocked": {"payload_type": "result.document_error", "reason_field": "reason"},
     "echo": ["room_id"]

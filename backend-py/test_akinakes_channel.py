@@ -42,6 +42,13 @@ def task(chain_id: str = "c1", task_type: str = "task.write_section") -> dict:
     return msg
 
 
+@pytest.fixture(autouse=True)
+def signed_in_organization(monkeypatch):
+    """The engine is Claude by default and an organization without a sign-in takes no task (test_akinakes_org_settings.py
+    checks that refusal); what is tested here is what a signed-in one does with its tasks."""
+    monkeypatch.setenv("CLAUDE_CODE_OAUTH_TOKEN", "test-sign-in")
+
+
 @pytest.fixture
 def channel(monkeypatch):
     http = FakeHttp()
@@ -335,6 +342,18 @@ def test_a_bus_task_may_name_its_own_room_among_its_fields(monkeypatch):
     assert payload["room_id"] == "other-room" and payload["note"] == "Ship it"
     assert payload["user_uid"] == "alice" and payload["original_text"] == "Shorten the intro"  # always from the message
     assert ch._bus_tasks["m1"]["room_id"] == "ws-default/r1"  # the result is still told in the message's room
+
+
+def test_a_document_asked_for_in_a_room_belongs_to_it(monkeypatch):
+    http = orchestrator(monkeypatch)
+    run(ch.publish_bus_task("m1", "docCreator", "task.create_document", {"title": "Rules"}))
+    assert http.posted[0][1]["payload"]["project_id"] == "ws-default/r1"
+
+
+def test_a_named_room_of_a_document_is_kept(monkeypatch):
+    http = orchestrator(monkeypatch)
+    run(ch.publish_bus_task("m1", "docCreator", "task.create_document", {"title": "Rules", "project_id": "p1"}))
+    assert http.posted[0][1]["payload"]["project_id"] == "p1"
 
 
 def test_a_bus_task_is_checked_against_what_the_agent_declares(monkeypatch):

@@ -668,6 +668,12 @@ CLAIM_WAIT_S = 120.0
 NOT_TAKEN = "system.not_taken"
 
 
+def _keep_in_room(task_type: str, task_fields: dict[str, Any]) -> None:
+    """People see a document only in its room, so one made for a request belongs to the room it was asked in."""
+    if task_type == "task.create_document" and not task_fields.get("project_id"):
+        task_fields["project_id"] = task_fields["room_id"]
+
+
 async def publish_bus_task(chain_id: str, agent_uid: str, task_type: str, fields: dict[str, Any]) -> dict[str, Any]:
     """A task for the agent the model chose (bus_agents / room_agents show who takes what), sent with route=[agent] and
     returnTo=this agent, so the result comes back here to be told in the room.
@@ -697,6 +703,7 @@ async def publish_bus_task(chain_id: str, agent_uid: str, task_type: str, fields
     # announce in) keeps the model's choice. Who asked and their words always come from the message. (2026-11-02,
     # live: a task with room_id among its fields crashed with "multiple values for keyword argument 'room_id'".)
     task_fields = {"room_id": room_id, **fields, "user_uid": payload.get("sender_uid"), "original_text": payload.get("text", "")}
+    _keep_in_room(task_type, task_fields)
     msg = make_message(_config.agent_uid, task_type, chain_id=chain_id, route=[agent_uid], return_to=_config.agent_uid,
                        **task_fields)
     ack = await _publish(msg)
@@ -720,6 +727,7 @@ async def _broadcast_bus_task(chain_id: str, original: dict[str, Any], task_type
     task_fields = {**fields, "room_id": room_id, "asked_by": payload.get("sender_uid"),
                    "user_uid": payload.get("sender_uid"), "original_text": payload.get("text", "")}
     task_fields.setdefault("text", payload.get("text", ""))
+    _keep_in_room(task_type, task_fields)
     ack = await _publish(make_message(_config.agent_uid, task_type, chain_id=chain_id, **task_fields))
     _answered.add(chain_id)
     _bus_tasks[chain_id] = {"room_id": room_id, "asked_by": payload.get("sender_uid") or "", "asked": payload.get("text") or ""}
