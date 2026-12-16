@@ -45,7 +45,7 @@ class TabProfile:
 CONSTRUCTOR_EXCLUDED_PLUGINS = frozenset({
     "email", "email-batch", "anvar",                                                                      # mail
     "messenger", "telegram", "whatsapp", "signal", "slack", "discord", "facebook", "linkedin",            # messengers
-    "messengers_search", "ratatosk", "message_reports", "send_permissions", "contacts", "companion",
+    "messengers_search", "ratatosk", "delta_chat", "message_reports", "send_permissions", "contacts", "companion",
     "calendar", "owner_calendar", "scheduler",                                                            # calendar and reminders
     "document_service", "document_write",                                                                 # documents
     "owner_profile",                                                                                      # the secretary's settings

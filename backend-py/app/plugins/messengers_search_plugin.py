@@ -1,7 +1,7 @@
 """messengers_search -- one search in every messenger at once (2026-11-30).
 
 Asks every connected account of every messenger (Telegram, WhatsApp, Messenger, Facebook, LinkedIn, Slack, Discord,
-Signal, Ratatosk) the same question, and returns what each answered, tagged by service and account. A service that
+Signal) the same question, and returns what each answered, tagged by service and account. A service that
 cannot answer that kind of search says so in its own row: nothing is left out silently."""
 
 from __future__ import annotations
@@ -49,7 +49,7 @@ PLUGIN = Plugin(
         PluginTool(
             "messengers_search",
             "One search in every connected messenger account (Telegram, WhatsApp, Messenger, Facebook, LinkedIn, Slack, "
-            "Discord, Signal, Ratatosk) at once. `scope`: \"public\" (default), \"messages\" or \"my_chats\"; "
+            "Discord, Signal) at once. `scope`: \"public\" (default), \"messages\" or \"my_chats\"; "
             "`services`: optional comma-separated names to limit it.",
             {"query": str, "scope": str | None, "services": str | None, "limit": int | None}, messengers_search,
         ),

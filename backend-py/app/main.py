@@ -51,8 +51,7 @@ from app.persona import get_persona, get_persona_edit_state, get_persona_gender,
 from app.plugins.files_plugin import open_file_with_default_app
 from app.plugins.notes_api import load_credentials
 from app.plugins.office_editor import finish_office_edit_session
-from app.plugins.ratatosk_api import find_or_create_dm, send_message
-from app.plugins.ratatosk_own_account import ensure_own_ratatosk_account, get_own_v2_session, has_own_ratatosk_account, own_ratatosk_email
+from app.plugins.ratatosk_own_account import ensure_own_ratatosk_account, has_own_ratatosk_account, own_ratatosk_email
 from app.plugins.companion_api import (
     AmbiguousDeviceError,
     NoPairedDeviceError,
@@ -82,7 +81,8 @@ from app.plugins.voice_api import clean_text_for_speech, speech_needs_cleanup, s
 from app import akinakes_channel, akinakes_org_settings, akinakes_sessions
 from app.failure_classification import CC_CLI_LIMIT_PATTERN
 from app.update_service import UpdateService
-from app.ratatosk_channel import get_ratatosk_channel_status, start_ratatosk_owner_channel, start_ratatosk_presence_heartbeat
+from app import delta_chat
+from app.delta_channel import get_delta_channel_status, start_delta_channel
 from app import notification_policy
 from app.slack_channel import get_slack_channel_status, start_slack_channel
 from app.telegram_channel import get_telegram_channel_status, start_telegram_channel
@@ -848,8 +848,7 @@ async def _start_ratatosk_background_loops() -> None:
 
 
 async def _start_secretary_background() -> None:
-    start_ratatosk_owner_channel(WORKSPACE_DIR, _inject_from_ratatosk_owner, _inject_from_ratatosk_owner_account, _ratatosk_stop_session)
-    start_ratatosk_presence_heartbeat(WORKSPACE_DIR)
+    start_delta_channel(_inject_from_delta_owner, _inject_delta_news, _ratatosk_stop_session)
     # Slack Socket Mode connection (docs/MESSENGER_INTEGRATIONS_PLAN.md,
     # 2026-10-06) -- a no-op loop (just rechecks every 30s) until
     # slack_set_tokens has actually been called once.
@@ -1494,21 +1493,11 @@ async def _sw_session_or_none() -> str | None:
 
 
 async def _notify_owner_ratatosk_turn_had_no_reply(missing_group_ids: list[str]) -> None:
-    """Sends the "couldn't reply" fallback notice to each group that had a
-    new message this turn but never got a ratatosk_send_message reply --
-    NOT unconditionally to the owner's DM (see this module's own top-of-file
-    comment on _ratatosk_turn_origin_group_ids for why). Falls back to the
-    DM only when no origin group is known at all (shouldn't happen for a
-    genuine owner-channel turn, but is the honest fallback if it ever
-    does -- better than staying silent)."""
+    """Sends the "couldn't reply" notice to each Delta Chat chat that had a new message this turn but never got a
+    delta_send_message reply."""
     try:
-        if not has_own_ratatosk_account(WORKSPACE_DIR) or not is_logged_in():
+        if not missing_group_ids:
             return
-        caroline_email = own_ratatosk_email(WORKSPACE_DIR)
-        owner_email = logged_in_email()
-        if not caroline_email or not owner_email:
-            return
-        session = await get_own_v2_session(WORKSPACE_DIR)
         notice = (
             "⚠️ I couldn't properly answer the previous message (a failure or a usage limit) -- please write "
             "again if it still matters."
@@ -1522,10 +1511,9 @@ async def _notify_owner_ratatosk_turn_had_no_reply(missing_group_ids: list[str])
                 notice = await translate_text(notice, language) or notice
         except Exception as exc:  # noqa: BLE001 -- an untranslated notice is still better than none
             log_event("engine", "ratatosk_failure_notice_translate_failed", error=str(exc))
-        targets = missing_group_ids or [await find_or_create_dm(session, caroline_email, owner_email)]
-        for group_id in targets:
-            await send_message(session, group_id, caroline_email, notice)
-        log_event("engine", "ratatosk_no_reply_notice_sent", group_ids=targets)
+        for chat in missing_group_ids:
+            await delta_chat.ask("self", "send", {"chat": int(chat), "text": notice})
+        log_event("engine", "ratatosk_no_reply_notice_sent", group_ids=missing_group_ids)
     except Exception as exc:
         log_event("engine", "notify_owner_ratatosk_turn_had_no_reply_failed", error=str(exc))
 
@@ -1541,8 +1529,8 @@ async def _ratatosk_session_send(event: dict[str, Any]) -> None:
     message = event.get("message") or {}
     if message.get("type") == "assistant":
         for block in (message.get("message") or {}).get("content") or []:
-            if block.get("type") == "tool_use" and block.get("name") == "mcp__caroline-ratatosk__ratatosk_send_message":
-                group_id = (block.get("input") or {}).get("groupId")
+            if block.get("type") == "tool_use" and block.get("name") == "mcp__caroline-delta_chat__delta_send_message":
+                group_id = str((block.get("input") or {}).get("chat") or "")
                 if group_id:
                     _ratatosk_turn_replied_group_ids.add(group_id)
     elif message.get("type") == "result":
@@ -1673,9 +1661,10 @@ async def _akinakes_before_task() -> None:
     await akinakes_org_settings.apply_org_settings(WORKSPACE_DIR)
 
 
-def _inject_from_ratatosk_owner(text: str, origin_group_ids: list[str]) -> None:
+def _inject_from_delta_owner(text: str, chats: list[int]) -> None:
+    """The owner's word to her, written to her Delta Chat address."""
     _ratatosk_turn_origin_group_ids.clear()
-    _ratatosk_turn_origin_group_ids.extend(origin_group_ids)
+    _ratatosk_turn_origin_group_ids.extend(str(c) for c in chats)
     _ratatosk_turn_replied_group_ids.clear()
 
     async def _do() -> None:
@@ -1685,17 +1674,9 @@ def _inject_from_ratatosk_owner(text: str, origin_group_ids: list[str]) -> None:
     asyncio.create_task(_do())
 
 
-def _inject_from_ratatosk_owner_account(text: str) -> None:
-    """Per explicit instruction (2026-10-13): the owner's OWN Ratatosk
-    account's new-message notification -- read-only/informational (see
-    ratatosk_channel.py's own account="owner" framing), unlike
-    _inject_from_ratatosk_owner above (which is "self" -- Caroline's own
-    account -- despite this module's naming). Deliberately does NOT touch
-    _ratatosk_turn_origin_group_ids/_ratatosk_turn_replied_group_ids: that
-    "did Caroline actually reply" tracking belongs only to her own account's
-    turns -- if this reused the same callback (even with an empty group-id
-    list), it could clear the self account's still-pending tracking for the
-    SAME poll cycle before that turn even started."""
+def _inject_delta_news(text: str) -> None:
+    """What came in Delta Chat that is not the owner's word to her: she is told of it. Kept apart from the reply
+    tracking of the owner's turns."""
     def deliver(note: str) -> None:
         async def _do() -> None:
             session = await get_or_create_ratatosk_session()
@@ -1703,7 +1684,7 @@ def _inject_from_ratatosk_owner_account(text: str) -> None:
 
         asyncio.create_task(_do())
 
-    notification_policy.route(WORKSPACE_DIR, text, deliver, deliver, service="ratatosk")
+    notification_policy.route(WORKSPACE_DIR, text, deliver, deliver, service="delta")
 
 
 def _inject_from_slack(text: str) -> None:
@@ -2094,7 +2075,7 @@ async def _handle_control_request_inner(
         # state (tick count, cached groupId, cursor, last error) -- lets a
         # human (or a script over /api/control) see what it's actually
         # doing without needing to grep caroline.log by hand.
-        status = get_ratatosk_channel_status()
+        status = get_delta_channel_status()
         return {"type": "control_response", "op": op, "ok": True, "stdout": json.dumps(status), "requestId": request_id}
     if op == "slack_channel_status":
         # Same diagnostic-only shape as ratatosk_channel_status above.

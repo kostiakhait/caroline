@@ -7,7 +7,7 @@ time the Node backend started; now that BackendProcess.cs launches Python
 instead, nothing seeds Skills/ at all unless this runs too -- a fresh
 install (or one where Skills/ was never seeded) would silently lose every
 skill (python-environment, showing-files-in-chat, squirrelwisdom-login,
-vault-backups, embedded-browser-troubleshooting, ratatosk-messenger,
+vault-backups, embedded-browser-troubleshooting, delta-chat,
 analyzing-video) with no error, just the model never finding them.
 
 NOT ported (known, tracked gap, lower urgency -- durable CLI-level state,
@@ -46,7 +46,7 @@ def _resolve_skills_src() -> Path | None:
     return _SKILLS_SRC if _SKILLS_SRC.is_dir() else None
 
 
-SECRETARY_SKILLS = frozenset({"ratatosk-messenger", "vault-backups"})   # never given to the Ferret programmer
+SECRETARY_SKILLS = frozenset({"delta-chat", "vault-backups"})   # never given to the Ferret programmer
 
 
 def seed_skills(workspace_dir: str) -> None:

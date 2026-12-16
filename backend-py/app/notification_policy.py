@@ -26,7 +26,7 @@ from app.logging_setup import log_event
 
 REPORT, DIGEST, SILENT, IMPORTANT = "report", "digest", "silent", "important"
 MODES = (REPORT, DIGEST, SILENT, IMPORTANT)
-SERVICES = ("telegram", "whatsapp", "messenger", "facebook", "linkedin", "signal", "slack", "discord", "ratatosk", "sms")
+SERVICES = ("telegram", "whatsapp", "messenger", "facebook", "linkedin", "signal", "slack", "discord", "delta", "sms")
 BATCH_WINDOW_S = 60.0
 DEFAULT_DIGEST_MINUTES = 30
 DEFAULT_QUESTION_REMINDER_MINUTES = 120
@@ -97,7 +97,7 @@ def describe(note: str, service: str = "") -> tuple[str, str]:
     """(service, "owner" or "self") of a channel's note."""
     head = header_of(note).lower()
     if not service:
-        service = next((s for s in ("messenger", "whatsapp", "telegram", "signal", "slack", "discord", "ratatosk",
+        service = next((s for s in ("messenger", "whatsapp", "telegram", "signal", "slack", "discord", "delta",
                                     "linkedin", "facebook", "sms") if s in head), "")
     own = 'account="self"' in note or "Caroline's own separate" in note or "separate Discord bot account" in note
     return service, "self" if own else "owner"

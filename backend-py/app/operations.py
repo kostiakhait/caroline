@@ -198,7 +198,7 @@ REPLY_WATCH_CHANNEL_BY_TOOL = {
     "email_send": "email",
     "email_send_reply": "email",
     "discord_send_message": "discord",
-    "ratatosk_send_message": "ratatosk",
+    "delta_send_message": "delta",
     "signal_send_message": "signal",
     "slack_send_message": "slack",
     "telegram_send_message": "telegram",
