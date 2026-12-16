@@ -45,6 +45,26 @@ def take_viewer_request(request_id: str) -> dict[str, Any] | None:
     return _open_requests.pop(request_id, None)
 
 
+# What opens in the cloud OnlyOffice by default (open_file and a click on a file link), not in a program of the system.
+OFFICE_EXT = {".docx", ".doc", ".odt", ".rtf", ".xlsx", ".xls", ".ods", ".csv", ".pptx", ".ppt", ".odp", ".pdf"}
+
+
+def is_office_document(path: str) -> bool:
+    return Path(path).suffix.lower() in OFFICE_EXT
+
+
+async def open_office_document(path: str, send: Any, tab_id: str | None, purpose: str) -> None:
+    """Open the file in the OnlyOffice editor of the person's chat; what is saved there comes back to the file when the
+    view closes (main.py's editor_result). Raises OfficeEditorError."""
+    config, remote_path = await prepare_office_edit_session(path)
+    request_id = uuid.uuid4().hex
+    _open_requests[request_id] = {"path": path, "remotePath": remote_path,
+                                  "key": config.get("key") if config.get("editable") else None}
+    await send({"type": "open_office_editor", "requestId": request_id, "path": path, "config": config})
+    register_window(f"viewer:{path}", kind="viewer_document", label=path, purpose=purpose, tab_id=tab_id,
+                    topic_id=get_current_topic(WORKSPACE_DIR, tab_id))
+
+
 def _kind_of(path: str) -> str:
     ext = Path(path).suffix.lower()
     if ext in _IMAGE_EXT:
@@ -72,17 +92,12 @@ async def open_in_viewer(args: dict[str, Any], _rp: Any) -> dict[str, Any]:
         # server-side. OfficeEditorError below still surfaces a real
         # failure (e.g. reforce itself unreachable) plainly to the model.
         try:
-            config, remote_path = await prepare_office_edit_session(path)
+            await open_office_document(path, send, get_tab_id(), purpose)
         except OfficeEditorError as exc:
             return {"text": f"Could not open {path} for editing: {exc}", "is_error": True}
-        _open_requests[request_id] = {
-            "path": path, "remotePath": remote_path,
-            "key": config.get("key") if config.get("editable") else None,
-        }
-        await send({"type": "open_office_editor", "requestId": request_id, "path": path, "config": config})
-    else:
-        _open_requests[request_id] = {"path": path}
-        await send({"type": "open_editor", "requestId": request_id, "path": path, "kind": kind})
+        return {"text": f"Opened {path} in the viewer window."}
+    _open_requests[request_id] = {"path": path}
+    await send({"type": "open_editor", "requestId": request_id, "path": path, "kind": kind})
 
     tab_id = get_tab_id()
     register_window(f"viewer:{path}", kind=f"viewer_{kind}", label=path, purpose=purpose, tab_id=tab_id,

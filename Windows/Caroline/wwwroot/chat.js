@@ -782,9 +782,16 @@
     // project:<path> (a file of the open Ferret project) and ferret-build:fex
     // (the project's game, built on click) are the host's: the click goes to
     // the native host, which downloads it.
+    // The href is an absolute address that downloads the file as it stands: copying the link or opening it in a new
+    // tab must not give an address of the chat page itself. A click still goes through the control ops below. In the
+    // editor her HTTP is not reachable, so there the link stays a click-only one.
+    const fileHref = (path) => window.carolineDownloadOnly ? "#"
+      : attrEscape(`http://127.0.0.1:${port}/api/local-file?download=1&path=${encodeURIComponent(path)}`);
     const fileLink = (label, path) => {
-      const p = attrEscape(safeDecodeURIComponent(unescapeHtml(path)));
-      return stash(`<span class="file-ref"><a href="#" class="doc-link" data-path="${p}">📄 ${label}</a> <a href="#" class="file-download" data-path="${p}" title="Download">⬇</a></span>`);
+      const raw = safeDecodeURIComponent(unescapeHtml(path));
+      const p = attrEscape(raw);
+      const href = fileHref(raw);
+      return stash(`<span class="file-ref"><a href="${href}" class="doc-link" data-path="${p}">📄 ${label}</a> <a href="${href}" class="file-download" data-path="${p}" title="Download">⬇</a></span>`);
     };
     html = html.replace(/\[([^\]]+)\]\(&lt;file:\/\/\/(.+?)&gt;\)/g, (_, label, path) => fileLink(label, path));
     html = html.replace(/\[([^\]]+)\]\(file:\/\/\/([^\s)"']+)\)/g, (_, label, path) => fileLink(label, path));
@@ -793,6 +800,17 @@
 
     html = html.replace(/\[([^\]]+)\]\((https?:\/\/[^\s)]+)\)/g,
       (_, label, url) => stash(`<a href="${attrValue(url)}" target="_blank" rel="noopener">${label}</a>`));
+    // Any other link target is a file on her machine (C:\..., /D:/..., /home/..., a path in her workspace) or a web
+    // address written without its scheme. Left alone, the browser would read it against the chat page's own address.
+    html = html.replace(/\[([^\]\n]+)\]\((?:&lt;(.+?)&gt;|([^()\n]*(?:\([^()\n]*\))?[^()\n]*))\)/g, (whole, label, angled, plain) => {
+      const target = (angled || plain || "").trim();
+      if (!target || target.startsWith("#") || /^(mailto|tel|data):/i.test(target)) return whole;
+      if (/^(www\.|[\w-]+(\.[\w-]+)*\.(com|org|net|ru|io|ai|dev|info)(\/|$))/i.test(target)) {
+        return stash(`<a href="${attrValue("https://" + target)}" target="_blank" rel="noopener">${label}</a>`);
+      }
+      const isPath = /^(file:|sandbox:|[a-z]:[\\/]|\/|\\\\|~\/|\.{1,2}[\\/])/i.test(target) || /\.[a-z0-9]{1,8}$/i.test(target);
+      return isPath ? fileLink(label, target.replace(/^(sandbox:|file:\/\/(?=[^/]))/i, "")) : whole;
+    });
     // Bare URLs not already wrapped in an <a> tag from the rule above.
     // Bug fix (2026-09-11): confirmed live -- "*"/"_" weren't excluded, so
     // a bare URL wrapped in **bold** or _italic_ (no [text](url) syntax,

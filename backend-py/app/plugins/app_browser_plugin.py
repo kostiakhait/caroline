@@ -6,6 +6,8 @@ and the file chooser go through that module; page-content operations (snapshot/f
 click/type/press_key/evaluate) go over a real CDP connection (app_browser_cdp.py),
 which a page's own CSP does not affect.
 
+Hosted by RoCat, a label is a tab of the person's own browser instead of a process of its own (_rocat_tabs.py).
+
 A window stands off screen unless the person needs it (show=true). A label can also run
 headless, on the same profile: the person signs in once in the
 visible window, then Caroline works in the same session without a window (open_app_browser
@@ -25,6 +27,7 @@ from app.context_cap import truncate
 from app.logging_setup import log_event
 from app.memory_topics import get_current_topic
 from app.plugins import _chromium_app_browser as browser
+from app.plugins import _rocat_tabs as rocat
 from app.plugins import app_browser_cdp as cdp
 from app.plugins.loader import Plugin, PluginTool
 from app.plugins.voice_api import describe_image_cheap
@@ -246,8 +249,11 @@ PLUGIN = Plugin(
             "optionally navigating it to a URL. This is her ONLY browser -- any other independently-registered "
             "MCP tool with the exact same purpose (its own bare tool name matching one of app_browser's) is "
             "auto-detected from the live tool list and hard-blocked at the SDK level (see durability.py's "
-            "compute_foreign_tool_overlap), not just discouraged by prompt. "
-            "Each label is its own persistent browser profile of the bundled Chromium: the window and the headless browser of one label share its sign-in, cookies and storage. Her windows stand OFF SCREEN, out of the person's way. Pass show=true only when the person has to act in the window (sign-in, a check the site asks of them, a payment) or asks to see it, and show=false to move it away again; leave it out to keep the window where it is. headless=true works with no window at all; leave headless out to keep the label as it is. "
+            "compute_foreign_tool_overlap), not just discouraged by prompt. " +
+            ("Each label is a tab of the person's own RoCat browser, behind the tab they are on, and shares their sign-ins there. "
+             "Pass show=true only when the person has to act in it or asks to see it; headless=true leaves it behind theirs. "
+             "These tabs do not work while the RoCat window is minimized. " if rocat.active() else
+             "Each label is its own persistent browser profile of the bundled Chromium: the window and the headless browser of one label share its sign-in, cookies and storage. Her windows stand OFF SCREEN, out of the person's way. Pass show=true only when the person has to act in the window (sign-in, a check the site asks of them, a payment) or asks to see it, and show=false to move it away again; leave it out to keep the window where it is. headless=true works with no window at all; leave headless out to keep the label as it is. ") +
             "purpose is a short note on why you're opening/"
             "focusing it (e.g. \"checking WhatsApp for a reply\") -- recorded so list_my_windows can later tell "
             "you (or the user) what this window is for.",

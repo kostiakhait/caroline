@@ -25,6 +25,10 @@ def resolve_path(raw: str, workspace_dir: str) -> Path | None:
         text = text[len("file://"):]
         if text.startswith("/") and len(text) > 2 and text[2] == ":":
             text = text[1:]                                   # file:///C:/... -> C:/...
+    if len(text) > 2 and text[0] == "/" and text[2] == ":":
+        text = text[1:]                                       # /D:/... -> D:/...
+    if text.startswith("~"):
+        text = str(Path(text).expanduser())
     if not text:
         return None
     candidates = [Path(text)]

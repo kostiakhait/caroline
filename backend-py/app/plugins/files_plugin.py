@@ -20,6 +20,7 @@ from pathlib import Path
 from typing import Any
 
 from app.plugins.loader import Plugin, PluginTool
+from app.session_context import get_send, get_tab_id
 
 _IMAGE_EXT = {".png", ".jpg", ".jpeg", ".gif", ".webp", ".bmp"}
 
@@ -45,6 +46,14 @@ async def open_file(args: dict[str, Any], _rp: Any) -> dict[str, Any]:
     path = args["path"]
     if not Path(path).exists():
         return {"text": f"No such file: {path}", "is_error": True}
+    from app.plugins import viewer_plugin
+
+    if viewer_plugin.is_office_document(path) and not args.get("system_app"):
+        try:
+            await viewer_plugin.open_office_document(path, get_send(), get_tab_id(), "opened for the person")
+        except viewer_plugin.OfficeEditorError as exc:
+            return {"text": f"Could not open {path} in OnlyOffice: {exc}", "is_error": True}
+        return {"text": f"Opened {path} in the OnlyOffice editor."}
     open_file_with_default_app(path)
     return {"text": f"Opened {path} in its default application."}
 
@@ -220,11 +229,12 @@ PLUGIN = Plugin(
     tools=[
         PluginTool(
             "open_file",
-            "Open a local file in the user's default Windows application for that file type (image viewer, "
-            "video player, PDF reader, Office, etc.) -- exactly like double-clicking it in File Explorer. Use "
-            "this when the user asks you to open/show a file that isn't one of your own shipped photos, or "
-            "when you want to show them something you just created.",
-            {"path": str}, open_file,
+            "Open a local file for the user. Documents, spreadsheets, presentations and PDF (docx, xlsx, pptx, odt, "
+            "csv, pdf ...) open in the cloud OnlyOffice editor, and what is saved there comes back to the file: this "
+            "is the default, never start a system program or a shell command for them instead. Other files open in "
+            "the system's program for that type. system_app=true only when the user asks for the program of their "
+            "computer.",
+            {"path": str, "system_app": bool | None}, open_file,
         ),
         PluginTool(
             "read_file",

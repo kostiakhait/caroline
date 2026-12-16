@@ -16,6 +16,9 @@ profile and page address.
 
 app_browser_cdp.py (snapshot/find/click/type/press_key/evaluate) takes only a
 CDP port number, so it works on any window of this module unchanged.
+
+Hosted by RoCat (_rocat_tabs.active()), a label is a tab of RoCat instead: no process and no profile of its own.
+"visible" brings the tab to the person, "headless" leaves it behind theirs.
 """
 
 from __future__ import annotations
@@ -24,12 +27,14 @@ import asyncio
 import ctypes
 import socket
 import sys
+import tempfile
 from pathlib import Path
 from typing import Any
 
 from playwright.async_api import BrowserContext, Page
 from playwright.async_api import async_playwright
 
+from app.plugins import _rocat_tabs as rocat
 from app.plugins import app_browser_cdp as cdp
 from app.web_browser import browser_user_agent, bundled_chromium_path
 from app.logging_setup import log_event
@@ -170,6 +175,8 @@ async def _open_window(label: str, url: str | None, headless: bool | None = None
     if existing is not None and existing.page.is_closed():
         _windows.pop(label, None)
         existing = None
+    if rocat.active():
+        return await _open_tab(label, url, want, on_screen, existing)
     if existing is not None and existing.headless == want:
         if not want and on_screen is not None and on_screen != existing.on_screen:
             await _place(existing, on_screen)   # None leaves it where it is: the person may be using it
@@ -185,6 +192,25 @@ async def _open_window(label: str, url: str | None, headless: bool | None = None
     _windows[label] = window
     _modes[label] = want
     return window
+
+
+async def _open_tab(label: str, url: str | None, headless: bool, on_screen: bool | None,
+                    existing: _Window | None) -> _Window:
+    if existing is None:
+        pw = await _get_playwright()
+        page = await rocat.open_tab(pw, label, url)
+        existing = _Window(label, page.context, page, rocat.next_key(), headless)
+        _windows[label] = existing
+        # app_browser_cdp works on this very tab under the window's stand-in port.
+        cdp._cache[existing.port] = cdp._Cached(page.context.browser, page)
+    elif url:
+        await existing.page.goto(url)
+        await rocat.note(label, existing.page)
+    existing.headless = _modes[label] = headless
+    if on_screen and not headless:
+        await rocat.show(existing.page)
+    existing.on_screen = bool(on_screen) and not headless
+    return existing
 
 
 async def open_window(label: str, url: str | None, headless: bool | None = None,
@@ -212,7 +238,11 @@ async def close_window(label: str) -> dict[str, Any]:
     window = _windows.pop(label, None)
     _modes.pop(label, None)
     if window is not None:
-        await _close_window_process(window)
+        if rocat.active():
+            cdp._cache.pop(window.port, None)
+            await rocat.close(label, window.page)
+        else:
+            await _close_window_process(window)
     return {"label": label, "closed": window is not None}
 
 
@@ -228,7 +258,9 @@ async def list_windows() -> list[dict[str, Any]]:
 
 async def get_port(label: str) -> int | None:
     window = _windows.get(label)
-    return window.port if window is not None else None
+    if window is None or (rocat.active() and window.page.is_closed()):
+        return None   # the person closed her tab: the next open makes it again
+    return window.port
 
 
 async def get_cookies(label: str, url: str) -> list[dict[str, Any]]:
@@ -258,6 +290,9 @@ async def screenshot(label: str, x: int | None, y: int | None, width: int | None
     clip = None
     if all(v is not None for v in (x, y, width, height)):
         clip = {"x": x, "y": y, "width": width, "height": height}
+
+    if rocat.active():
+        return {"imageBase64": await rocat.screenshot(window.page, clip, max_width)}
 
     # maxWidth without a crop: shrink the viewport itself before capturing,
     # so Chromium renders (and CDP captures) at the smaller size directly --
@@ -324,6 +359,9 @@ async def real_os_click(label: str, ref: str | None, selector: str | None) -> di
     locator = cdp._resolve_target(window.page, ref, selector)
     await locator.scroll_into_view_if_needed()
     box = await locator.bounding_box()
+    if rocat.active() and box:
+        # A tab is driven over CDP alone (PLAN-NEXT section 3): its click is a trusted one already.
+        return await click_coords(label, int(box["x"] + box["width"] / 2), int(box["y"] + box["height"] / 2), None)
     if not box:
         return await click_coords(label, 0, 0, None)  # best-effort, shouldn't normally happen
     cx_viewport, cy_viewport = int(box["x"] + box["width"] / 2), int(box["y"] + box["height"] / 2)
@@ -380,6 +418,8 @@ async def is_visible_on_top(label: str) -> dict[str, Any]:
     window = _windows.get(label)
     if window is None or window.page.is_closed():
         return {"label": label, "visible": False, "reason": "not open"}
+    if rocat.active():
+        return {"label": label, "visible": await rocat.in_front(window.page)}
     if window.headless:
         return {"label": label, "visible": False, "reason": "headless: no window"}
     if not window.on_screen:
@@ -431,6 +471,13 @@ async def download(label: str, ref: str | None, selector: str | None, save_path:
     """Click an element that starts a download and save the file to save_path."""
     window = await _open_window(label, None)
     locator = cdp._resolve_target(window.page, ref, selector)
+    if rocat.active():
+        target = Path(save_path)
+        target.parent.mkdir(parents=True, exist_ok=True)
+        with tempfile.TemporaryDirectory(dir=target.parent) as folder:
+            got, suggested = await rocat.download(window.page, locator.click, Path(folder))
+            got.replace(target)
+        return {"label": label, "saved": str(target), "suggestedName": suggested}
     async with window.page.expect_download(timeout=60000) as info:
         await locator.click()
     download_ = await info.value
@@ -442,6 +489,8 @@ async def download(label: str, ref: str | None, selector: str | None, save_path:
 
 def list_profiles() -> list[dict[str, Any]]:
     """The labels that have a profile folder (a sign-in kept), open or not."""
+    if rocat.active():
+        return [{"label": name, "open": name in _windows, "headless": _modes.get(name)} for name in sorted(rocat.remembered())]
     if not PROFILES_DIR.is_dir():
         return []
     return [{"label": d.name, "open": d.name in _windows, "headless": _modes.get(d.name)}
@@ -454,6 +503,15 @@ async def forget_profile(label: str) -> dict[str, Any]:
     import shutil
     if not re.fullmatch(r"[A-Za-z0-9_.-]{1,64}", label) or label in (".", ".."):
         return {"label": label, "deleted": False, "reason": "not a valid label"}
+    if rocat.active():
+        url = (rocat.remembered().get(label) or {}).get("url")
+        if not url:
+            return {"label": label, "deleted": False, "reason": "no such tab"}
+        connected = await rocat.browser(await _get_playwright())
+        await rocat.forget(connected.contexts[0], url)
+        await close_window(label)
+        rocat._remember(label, None)
+        return {"label": label, "deleted": True, "note": "the site is signed out in RoCat, for the person too: the profile is shared"}
     await close_window(label)
     folder = PROFILES_DIR / label
     if not folder.is_dir():
@@ -476,6 +534,8 @@ def is_headless(label: str) -> bool | None:
 
 def has_profile(label: str) -> bool:
     """A profile folder with content exists for the label: a sign-in may be kept in it."""
+    if rocat.active() and label in rocat.remembered():
+        return True   # a label of the standalone time (a folder below) is tried as a tab too
     folder = PROFILES_DIR / label
     try:
         return folder.is_dir() and any(folder.iterdir())

@@ -40,6 +40,8 @@ from app import openai_account
 from app.openai_mode import get_own_openai_api_key, openai_available, set_own_openai_api_key
 # edition:end
 from app.history import read_archived_entries, read_recent_history_for_session
+from urllib.parse import quote
+
 from app import closed_tabs, closing_flush, file_download, memory_nudge, settings_mirror, transcript_journal, vault_backup, wizard
 from app.operations import REGISTRY
 from app.login_api import clear_credentials, is_logged_in, logged_in_email, open_login_request, register_and_save_login, take_login_request, verify_and_save_login
@@ -978,7 +980,7 @@ def _recover_mangled_local_path(path: str) -> Path | None:
 
 
 @app.get("/api/local-file")
-async def get_local_file(path: str) -> Any:
+async def get_local_file(path: str, download: bool = False) -> Any:
     """Per explicit instruction (2026-09-13): the chat page's own inline
     Markdown image rendering (chat.js's renderMarkdown) used to only work
     for Caroline's own shipped assets/ photos -- any OTHER local image
@@ -994,14 +996,15 @@ async def get_local_file(path: str) -> Any:
     reads/writes anything on this machine's disk via its own tool
     implementations; this endpoint doesn't grant new access, only a new
     transport for content this process could already reach directly."""
-    file_path = Path(path)
-    if not file_path.is_file():
+    file_path = file_download.resolve_path(path, WORKSPACE_DIR)
+    if file_path is None:
         recovered = _recover_mangled_local_path(path)
         if recovered is None:
             return JSONResponse({"ok": False, "error": f'No such file: "{path}"'}, status_code=404)
         file_path = recovered
     mime, _ = mimetypes.guess_type(str(file_path))
-    return Response(content=file_path.read_bytes(), media_type=mime or "application/octet-stream")
+    headers = {"Content-Disposition": f"attachment; filename*=UTF-8''{quote(file_path.name)}"} if download else None
+    return Response(content=file_path.read_bytes(), media_type=mime or "application/octet-stream", headers=headers)
 
 
 @app.get("/api/status")
@@ -2719,7 +2722,16 @@ async def _handle_control_request_inner(
         if not Path(path).exists():
             log_event("engine", "open_file_not_found", path=path)
             return {"type": "control_response", "op": op, "ok": False, "stderr": f"No such file: {path}", "requestId": request_id}
-        open_file_with_default_app(path)
+        from app.plugins import viewer_plugin
+
+        if send is not None and viewer_plugin.is_office_document(path):
+            try:
+                await viewer_plugin.open_office_document(path, send, session.tab_id if session is not None else None,
+                                                         "opened from the chat")
+            except viewer_plugin.OfficeEditorError as exc:
+                return {"type": "control_response", "op": op, "ok": False, "stderr": f"OnlyOffice: {exc}", "requestId": request_id}
+        else:
+            open_file_with_default_app(path)
         log_event("engine", "open_file", path=path)
         return {"type": "control_response", "op": op, "ok": True, "requestId": request_id}
     log_event("engine", "control_op_not_implemented", op=op)
