@@ -160,6 +160,8 @@ def test_notes_not_up_yet_is_not_an_empty_mailbox_list(monkeypatch, tmp_path):
 
     monkeypatch.setattr(wizard, "_vault_mailboxes", down)
     monkeypatch.setattr(mail_api, "WORKSPACE_DIR", str(tmp_path))
+    monkeypatch.setattr(mail_api, "RETRY_FOR_S", 0)
+    mail_api._state["vault"] = []
     with pytest.raises(RuntimeError):
         asyncio.run(mail_api._addresses())
 
@@ -225,3 +227,73 @@ def test_only_the_news_are_asked_for_when_the_page_has_the_rest(page):
     client.post("/api/mail/letters", json={"query": {"account": "a@x.org", "folder": "INBOX", "newer": {"a@x.org": 7}}})
     asked = [p for c, p in made if c == "email:listMessages"][-1]
     assert asked["afterUid"] == 7
+
+
+def test_notes_failing_later_keep_the_known_mailboxes_and_failing_first_asks_again(monkeypatch, tmp_path):
+    import asyncio
+
+    from app import wizard
+
+    state = {"up": True}
+
+    async def vault(strict=False):
+        if not state["up"]:
+            raise RuntimeError("HTTP 502 for plugin:call")
+        return ["a@x.org", "b@x.org"]
+
+    monkeypatch.setattr(wizard, "_vault_mailboxes", vault)
+    monkeypatch.setattr(mail_api, "WORKSPACE_DIR", str(tmp_path))
+    (tmp_path / "email-accounts").mkdir()
+    (tmp_path / "email-accounts" / "c@x.org.bin").write_bytes(b"x")
+    mail_api._state["vault"] = []
+    monkeypatch.setattr(mail_api, "RETRY_FOR_S", 0)
+    state["up"] = False
+    with pytest.raises(RuntimeError):                      # nothing known and a local mailbox only: not shown as the whole list
+        asyncio.run(mail_api._addresses())
+    state["up"] = True
+    assert asyncio.run(mail_api._addresses()) == ["a@x.org", "b@x.org", "c@x.org"]
+    state["up"] = False
+    assert asyncio.run(mail_api._addresses()) == ["a@x.org", "b@x.org", "c@x.org"]   # the known list stays
+
+
+def test_a_restart_is_waited_out_not_reported(monkeypatch):
+    import asyncio
+
+    calls = {"n": 0}
+
+    async def work():
+        calls["n"] += 1
+        if calls["n"] < 3:
+            raise RuntimeError("HTTP 502 for plugin:call")
+        return "ok"
+
+    async def no_sleep(_):
+        return None
+
+    monkeypatch.setattr(asyncio, "sleep", no_sleep)
+    assert asyncio.run(mail_api.retrying(work)) == "ok" and calls["n"] == 3
+
+    async def wrong():
+        raise ValueError("wrong password")
+
+    with pytest.raises(ValueError):                         # what stays is reported at once
+        asyncio.run(mail_api.retrying(wrong))
+    assert mail_api.transient(RuntimeError("HTTP 502")) and mail_api.transient(asyncio.TimeoutError()) and not mail_api.transient(ValueError("login failed"))
+
+
+def test_a_silent_server_is_tried_twice_not_for_minutes(monkeypatch):
+    import asyncio
+
+    calls = {"n": 0}
+
+    async def silent():
+        calls["n"] += 1
+        raise asyncio.TimeoutError()
+
+    async def no_sleep(_):
+        return None
+
+    monkeypatch.setattr(asyncio, "sleep", no_sleep)
+    with pytest.raises(asyncio.TimeoutError):
+        asyncio.run(mail_api.retrying(silent))
+    assert calls["n"] == mail_api.TIMEOUT_TRIES

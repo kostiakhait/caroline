@@ -33,6 +33,9 @@ WEB_MAILS = {
     "me.com": "https://www.icloud.com/mail/", "mac.com": "https://www.icloud.com/mail/",
 }
 FRESH_S = 60
+TIMEOUT_TRIES = 2     # tries of a server that answers too slowly
+RETRY_FOR_S = 240      # a restart of the mail server or of the notes is waited out this long before anything is reported
+TRANSIENT = ("502", "503", "504", "bad gateway", "service unavailable", "gateway", "timed out", "timeout", "connection", "reset by peer", "temporarily", "readtimeout", "connecterror", "remoteprotocol", "eof")
 ACCOUNT_WAIT_S = 25   # how long one mailbox may take to give its folders and counts
 
 _state: dict[str, Any] = {"at": 0.0, "version": 0, "accounts": [], "counts": {}, "problems": {}}
@@ -99,21 +102,54 @@ async def _addresses() -> list[str]:
 
     local = [p.stem for p in (Path(WORKSPACE_DIR) / "email-accounts").glob("*.bin")]
     try:
-        vault = await wizard._vault_mailboxes(strict=True)
-    except Exception:  # noqa: BLE001 -- the notes are not up yet: the page asks again (nothing is remembered as "no mailboxes")
-        if not local:
-            raise
-        vault = []
+        vault = await retrying(lambda: wizard._vault_mailboxes(strict=True), "notes")
+        _state["vault"] = list(vault)
+    except Exception:  # noqa: BLE001 -- still nothing after the waiting: the list the page had stays, never a shorter one
+        if not _state.get("vault"):
+            raise            # nothing known: the page asks again instead of showing a few mailboxes as if they were all
+        vault = _state["vault"]
     return sorted({a.lower() for a in [*local, *vault] if "@" in a} - _hidden())
+
+
+def transient(exc: BaseException) -> bool:
+    """A failure that goes by itself (a restart, a dropped connection, a slow answer), as against one that stays (a wrong password)."""
+    return isinstance(exc, (asyncio.TimeoutError, ConnectionError, OSError)) or any(t in f"{type(exc).__name__} {exc}".lower() for t in TRANSIENT)
+
+
+async def retrying(work: Any, what: str = "") -> Any:
+    """work() again and again, with a growing pause, while it fails in a way that goes by itself (a restart of the server: 502,
+    a dropped connection); the last failure after RETRY_FOR_S. A server that only answers slowly is tried TIMEOUT_TRIES times:
+    one silent mailbox must not hold up the list of all the others."""
+    began, pause, slow = time.monotonic(), 2.0, 0
+    while True:
+        try:
+            return await work()
+        except Exception as exc:  # noqa: BLE001
+            if isinstance(exc, asyncio.TimeoutError) or "timeout" in f"{type(exc).__name__}".lower():
+                slow += 1
+                if slow >= TIMEOUT_TRIES:
+                    raise
+            if not transient(exc) or time.monotonic() - began > RETRY_FOR_S:
+                raise
+            log_event("engine", "mail_page_retry", what=what, error=str(exc)[:120] or type(exc).__name__, pause=pause)
+            await asyncio.sleep(pause)
+            pause = min(pause * 1.6, 15.0)
 
 
 async def _creds(address: str) -> dict[str, Any]:
     return await email_credentials.fill({"address": address})
 
 
+READS = ("email:listMessages", "email:getMessage", "email:listFolders", "email:getRaw", "email:discover")
+
+
 async def _server(command: str, creds: dict[str, Any], **extra: Any) -> dict[str, Any]:
-    result = await email_plugin._sessions.with_session(lambda session: email_plugin.call_v2(
-        command, session=session, **extra, **email_plugin._creds_kwargs(creds)))
+    async def ask() -> dict[str, Any]:
+        return await email_plugin._sessions.with_session(lambda session: email_plugin.call_v2(
+            command, session=session, **extra, **email_plugin._creds_kwargs(creds)))
+
+    # a read is waited for through a restart of the server; an action (delete, move) is not repeated blindly
+    result = await (retrying(ask, command) if command in READS else ask())
     email_credentials.remember_after_success(creds)
     return result
 
@@ -127,12 +163,12 @@ async def _refresh() -> None:
         started = time.monotonic()
         try:
             # a slow mailbox must not hold the page back: it is shown with its trouble and tried again at the next look
-            counts[address] = await asyncio.wait_for(_server("email:listFolders", await _creds(address), counts=True), ACCOUNT_WAIT_S)
-        except asyncio.TimeoutError:
-            problems[address] = "The mail server did not answer in %d s" % ACCOUNT_WAIT_S
-            log_event("engine", "mail_page_refresh_slow", address=address, seconds=ACCOUNT_WAIT_S)
+            async def look() -> dict[str, Any]:
+                return await asyncio.wait_for(_server("email:listFolders", await _creds(address), counts=True), ACCOUNT_WAIT_S)
+
+            counts[address] = await retrying(look, address)
         except Exception as exc:  # noqa: BLE001 -- one mailbox's trouble is shown beside it
-            problems[address] = str(exc)[:200]
+            problems[address] = str(exc)[:200] or "The mail server did not answer in time; it is asked again"
             log_event("engine", "mail_page_refresh_failed", address=address, error=str(exc)[:200])
         _state["loading"]["done"] += 1
         if time.monotonic() - started > 5:
