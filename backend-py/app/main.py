@@ -75,6 +75,7 @@ from app.plugins.files_plugin import open_file_with_default_app
 from app.plugins.notes_api import load_credentials
 from app.plugins.memory_plugin import start_save_drain_loop, start_topic_prefetch_loop
 from app.plugins.sw_api import get_session_user, mint_v2_session
+from app.plugins.office_editor import finish_office_edit_session
 from app.plugins.viewer_plugin import take_viewer_request
 from app.update_service import UpdateService
 # edition:cut claude-openai answer source
@@ -822,12 +823,29 @@ async def _handle_control_request_inner(
         # closed the window themselves, so this is the one place a stale
         # window_registry entry is guaranteed to get cleaned up either way.
         unregister_window(f"viewer:{path}")
-        take_viewer_request(request_id)
+        req = take_viewer_request(request_id)
+        sync_error = None
+        if req and req.get("remotePath") and outcome != "error":
+            # A document opened via the OnlyOffice flow -- pull back whatever
+            # got saved server-side and clean up the temp copy, before telling
+            # Caroline anything. A sync failure doesn't swallow the close
+            # notification -- and is no longer reported as "saved" (issue #6).
+            try:
+                sync_error = await finish_office_edit_session(req["remotePath"], path, req.get("key"))
+            except Exception as exc:
+                sync_error = f"{type(exc).__name__}: {exc}"
+            if sync_error:
+                log_event("engine", "editor_result_sync_failed", path=path, remote_path=req["remotePath"], error=sync_error)
         outcome_text = {
             "saved": f"saved ({path})",
             "cancelled": f"cancelled -- no changes saved ({path})",
             "closed": f"closed (view-only, {path})",
         }.get(outcome, f"failed to open -- {parsed.get('message') or 'unknown error'} ({path})")
+        if sync_error:
+            outcome_text = (
+                f"NOT saved: the edited document could not be copied back to {path} ({sync_error}). The local file "
+                f"is unchanged; the edited copy is kept on the server at {req['remotePath']}. Tell the user"
+            )
         if session is not None:
             session.inject_proactive(
                 f"The viewer window you opened for {path} just closed: {outcome_text}. Nobody prompted you for "
