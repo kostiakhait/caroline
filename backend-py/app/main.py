@@ -477,6 +477,8 @@ async def get_local_file(path: str, download: bool = False) -> Any:
     return Response(content=file_path.read_bytes(), media_type=mime or "application/octet-stream", headers=headers)
 
 
+from app.topup_gate import router as _topup_router  # noqa: E402
+app.include_router(_topup_router)         # the balance and the payment page for RoCat's top-up window
 
 
 @app.get("/api/status")
