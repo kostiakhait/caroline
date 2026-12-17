@@ -67,9 +67,8 @@ def _email_identity(args: dict[str, Any], roles: dict[str, str]) -> Optional[str
 
 
 def email_roles(workspace_dir: str) -> dict[str, str]:
-    from app import wizard   # late: wizard pulls in the settings mirror
-    roles = wizard.load(workspace_dir).get("emailRoles") or {}
-    return {str(k).strip().lower(): str(v) for k, v in roles.items()} if isinstance(roles, dict) else {}
+    """No mailboxes here: the Ferret programmer has no e-mail and no setup wizard that would give them roles."""
+    return {}
 
 
 def resolve(tool_name: str, args: dict[str, Any] | None, workspace_dir: str) -> Optional[str]:

@@ -35,24 +35,6 @@ def test_fixed_sides(ws):
     assert si.resolve("anvar_send_first_email", {"agent": "a", "to": "b@c.d"}, ws) == si.PERSONA
 
 
-def test_email_by_mailbox_role(ws):
-    assert si.resolve("email_send", {"to": ["x@y.z"], "subject": "s", "text": "t"}, ws) == si.ASSISTANT_OWN   # relay
-    assert si.resolve("email_send", {"address": "assistant@example.com", "to": ["x@y.z"]}, ws) == si.ASSISTANT_OWN
-    assert si.resolve("email_send_reply", {"address": "owner@example.com", "uid": 1}, ws) == si.USER_OWN
-    # Her mailbox showing the owner's From is still the owner's name.
-    assert si.resolve("email_send", {"address": "assistant@example.com", "from": "Owner <owner@example.com>"}, ws) == si.USER_OWN
-    assert si.resolve("email_send", {"address": "unknown@example.com"}, ws) is None
-
-
-def test_email_batch(ws):
-    mine = {"address": "assistant@example.com", "text": "a"}
-    his = {"address": "owner@example.com", "text": "b"}
-    assert si.resolve("email_send_batch", {"messages": [mine, mine]}, ws) == si.ASSISTANT_OWN
-    assert si.resolve("email_send_batch", {"messages": [mine, his]}, ws) == si.USER_OWN
-    assert si.resolve("email_send_batch", {"messages": [mine, {"address": "unknown@example.com"}]}, ws) is None
-    assert si.owner_messages("email_send_batch", {"messages": [mine, his]}, ws) == [his]
-
-
 def test_unknown_tool_left_to_the_model(ws):
     assert si.resolve("some_new_send", {"text": "x"}, ws) is None
     assert si.owner_messages("some_new_send", {"text": "x"}, ws) == [{"text": "x"}]
