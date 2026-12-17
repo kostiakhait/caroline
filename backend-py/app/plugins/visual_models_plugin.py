@@ -40,7 +40,8 @@ from app.logging_setup import log_event
 from app.plugins.loader import Plugin, PluginTool
 from app.plugins.sw_api import CAROLINE_SW_KEY, SessionManager, SwApiError, call_v2
 from app.session_context import get_send
-from app.visual_mode import get_active_visual_model_override, models_dir, set_active_visual_model_override
+from app.visual_mode import (MODEL_EXT, model_file, get_active_visual_model_override, models_dir, set_active_visual_model_override,
+                             space_problem)
 from app.workspace_dir import WORKSPACE_DIR
 
 _sessions = SessionManager()
@@ -66,7 +67,7 @@ def _asset_id_for(model_name: str) -> str:
 
 
 def _model_file_path(model_name: str) -> Path:
-    return Path(models_dir()) / f"{model_name}.xcfa"
+    return model_file(model_name) or Path(models_dir()) / f"{model_name}{MODEL_EXT}"
 
 
 def _pending_downloads_path() -> Path:
@@ -123,8 +124,8 @@ async def _try_trigger_download_now(model_name: str) -> bool:
         await send({
             "type": "visual_model_download_start",
             "modelName": model_name,
-            "url": f"{FACE_ANIMATION_BASE_URL}{model_name}.xcfa",
-            "shaUrl": f"{FACE_ANIMATION_BASE_URL}{model_name}.xcfa.sha256",
+            "url": f"{FACE_ANIMATION_BASE_URL}{model_name}{MODEL_EXT}",
+            "shaUrl": f"{FACE_ANIMATION_BASE_URL}{model_name}{MODEL_EXT}.sha256",
         })
         log_event("engine", "visual_model_download_triggered", model_name=model_name)
         return True
@@ -238,8 +239,9 @@ async def purchase_visual_model(args: dict[str, Any], _rp: Any) -> dict[str, Any
         download_note = "already downloaded and ready to activate with activate_visual_model."
     else:
         add_pending_download(name)
-        sent_now = await _try_trigger_download_now(name)
-        download_note = (
+        problem = await space_problem([(name, f"{FACE_ANIMATION_BASE_URL}{name}{MODEL_EXT}")])
+        sent_now = not problem and await _try_trigger_download_now(name)
+        download_note = f"{problem} It will be tried again at the next start of Caroline." if problem else (
             "download started in the background -- it's tens of GB, this will take a while; "
             "I'll let you know when it's ready." if sent_now else
             "download queued -- it'll start automatically next time the desktop app is connected "
@@ -260,6 +262,9 @@ async def download_visual_model(args: dict[str, Any], _rp: Any) -> dict[str, Any
     if _model_file_path(name).exists():
         return {"text": f'"{name}" is already downloaded.'}
     add_pending_download(name)
+    problem = await space_problem([(name, f"{FACE_ANIMATION_BASE_URL}{name}{MODEL_EXT}")])
+    if problem:
+        return {"text": problem, "is_error": True}
     sent_now = await _try_trigger_download_now(name)
     return {"text": "Download (re)started in the background." if sent_now else "Download queued -- will start once the desktop app is connected."}
 

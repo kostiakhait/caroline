@@ -5,20 +5,22 @@
         Icon="pack://application:,,,/Resources/app.ico"
         Width="900" Height="700"
         WindowStartupLocation="CenterScreen"
+        FontFamily="IBM Plex Sans Condensed, Arial Narrow, Segoe UI"
         Closing="OnClosing">
     <Window.Resources>
         <Style x:Key="BrandButton" TargetType="Button">
-            <Setter Property="Foreground" Value="White" />
-            <Setter Property="Background" Value="#5066C9" />
+            <Setter Property="Foreground" Value="#070B0F" />
+            <Setter Property="FontWeight" Value="Bold" />
+            <Setter Property="Background" Value="#DC9518" />
             <Setter Property="BorderThickness" Value="1" />
-            <Setter Property="BorderBrush" Value="#5066C9" />
+            <Setter Property="BorderBrush" Value="#DC9518" />
             <Setter Property="Padding" Value="12,6" />
             <Setter Property="Cursor" Value="Hand" />
             <Setter Property="Template">
                 <Setter.Value>
                     <ControlTemplate TargetType="Button">
                         <Border x:Name="Bd" Background="{TemplateBinding Background}" BorderBrush="{TemplateBinding BorderBrush}"
-                                BorderThickness="{TemplateBinding BorderThickness}" CornerRadius="6" Padding="{TemplateBinding Padding}">
+                                BorderThickness="{TemplateBinding BorderThickness}" CornerRadius="4" Padding="{TemplateBinding Padding}">
                             <ContentPresenter HorizontalAlignment="Center" VerticalAlignment="Center" />
                         </Border>
                         <ControlTemplate.Triggers>
@@ -31,8 +33,9 @@
             </Setter>
         </Style>
         <Style x:Key="BrandOutlineButton" TargetType="Button" BasedOn="{StaticResource BrandButton}">
-            <Setter Property="Foreground" Value="#5066C9" />
-            <Setter Property="Background" Value="White" />
+            <Setter Property="Foreground" Value="#E6E1DA" />
+            <Setter Property="Background" Value="Transparent" />
+            <Setter Property="BorderBrush" Value="#9E948B" />
         </Style>
     </Window.Resources>
     <Grid>
@@ -41,38 +44,38 @@
             <RowDefinition Height="*" />
         </Grid.RowDefinitions>
 
-        <DockPanel Grid.Row="0" Background="#3A3F8F" LastChildFill="True">
+        <DockPanel Grid.Row="0" Background="#070B0F" LastChildFill="True">
             <StackPanel x:Name="OfficeButtons" Orientation="Horizontal" DockPanel.Dock="Right" Margin="0,0,8,0" Visibility="Collapsed">
-                <Button x:Name="OfficeDoneButton" Content="Done" Margin="4,6" Padding="12,4" Click="OnOfficeDoneClicked" />
+                <Button x:Name="OfficeDoneButton" Content="Done" Style="{StaticResource BrandButton}" Margin="4,6" Padding="12,4" Click="OnOfficeDoneClicked" />
             </StackPanel>
             <StackPanel x:Name="ViewButtons" Orientation="Horizontal" DockPanel.Dock="Right" Margin="0,0,8,0" Visibility="Collapsed">
-                <Button x:Name="CloseViewButton" Content="Close" Margin="4,6" Padding="12,4" Click="OnCloseViewClicked" />
+                <Button x:Name="CloseViewButton" Content="Close" Style="{StaticResource BrandButton}" Margin="4,6" Padding="12,4" Click="OnCloseViewClicked" />
             </StackPanel>
-            <TextBlock x:Name="TitleText" Foreground="White" VerticalAlignment="Center" Margin="12,0" FontSize="14" />
+            <TextBlock x:Name="TitleText" Foreground="#E6E1DA" FontWeight="Bold" VerticalAlignment="Center" Margin="12,0" FontSize="14" />
         </DockPanel>
 
-        <Grid Grid.Row="1" x:Name="ContentHost" Background="#222">
+        <Grid Grid.Row="1" x:Name="ContentHost" Background="#0D1720">
             <Image x:Name="ImageView" Stretch="Uniform" Visibility="Collapsed" />
             <MediaElement x:Name="VideoView" LoadedBehavior="Manual" UnloadedBehavior="Stop" Stretch="Uniform" Visibility="Collapsed" />
             <!-- OnlyOffice's WebView2 editor control is added here in code-behind, see ShowOffice(). -->
             <Grid x:Name="OfficeHost" Visibility="Collapsed" />
-            <TextBlock x:Name="StatusText" Foreground="#CCC" HorizontalAlignment="Center" VerticalAlignment="Center" FontSize="16" Visibility="Collapsed" />
-            <StackPanel x:Name="LoginPanel" Visibility="Collapsed" HorizontalAlignment="Stretch" VerticalAlignment="Top" Margin="20,16,20,16" Background="White">
-                <TextBlock x:Name="LoginTitleText" Text="Log in to SquirrelWisdom" Foreground="#1F2440" FontSize="16" FontWeight="SemiBold" Margin="0,0,0,4" />
-                <TextBlock x:Name="LoginSubtitleText" Text="Needed for Notes and other features that use your SquirrelWisdom account." Foreground="#6B7194" FontSize="12" TextWrapping="Wrap" Margin="0,0,0,8" />
-                <TextBlock Text="Email" Foreground="#3B4160" FontSize="12" Margin="0,0,0,2" />
-                <TextBox x:Name="LoginEmailBox" Padding="6,4" Margin="0,0,0,6" BorderBrush="#C9CDE8" />
-                <TextBlock Text="Password" Foreground="#3B4160" FontSize="12" Margin="0,0,0,2" />
-                <PasswordBox x:Name="LoginPasswordBox" Padding="6,4" Margin="0,0,0,6" BorderBrush="#C9CDE8" />
-                <CheckBox x:Name="RegisterToggle" Content="I don't have an account -- register instead" Foreground="#3B4160" FontSize="12"
+            <TextBlock x:Name="StatusText" Foreground="#E6E1DA" HorizontalAlignment="Center" VerticalAlignment="Center" FontSize="16" Visibility="Collapsed" />
+            <StackPanel x:Name="LoginPanel" Visibility="Collapsed" HorizontalAlignment="Stretch" VerticalAlignment="Top" Margin="20,16,20,16" Background="#0D1720">
+                <TextBlock x:Name="LoginTitleText" Text="Log in to SquirrelWisdom" Foreground="#E6E1DA" FontSize="16" FontWeight="SemiBold" Margin="0,0,0,4" />
+                <TextBlock x:Name="LoginSubtitleText" Text="Needed for Notes and other features that use your SquirrelWisdom account." Foreground="#9E948B" FontSize="12" TextWrapping="Wrap" Margin="0,0,0,8" />
+                <TextBlock Text="Email" Foreground="#9E948B" FontSize="12" Margin="0,0,0,2" />
+                <TextBox x:Name="LoginEmailBox" Padding="6,4" Margin="0,0,0,6" Background="#070B0F" Foreground="#E6E1DA" CaretBrush="#E6E1DA" BorderBrush="#625C59" />
+                <TextBlock Text="Password" Foreground="#9E948B" FontSize="12" Margin="0,0,0,2" />
+                <PasswordBox x:Name="LoginPasswordBox" Padding="6,4" Margin="0,0,0,6" Background="#070B0F" Foreground="#E6E1DA" CaretBrush="#E6E1DA" BorderBrush="#625C59" />
+                <CheckBox x:Name="RegisterToggle" Content="I don't have an account -- register instead" Foreground="#9E948B" FontSize="12"
                           Margin="0,0,0,6" Checked="OnRegisterToggleChanged" Unchecked="OnRegisterToggleChanged" />
-                <TextBlock x:Name="LoginErrorText" Foreground="#C0392B" FontSize="12" TextWrapping="Wrap" Margin="0,0,0,6" Visibility="Collapsed" />
+                <TextBlock x:Name="LoginErrorText" Foreground="#EF6B4D" FontSize="12" TextWrapping="Wrap" Margin="0,0,0,6" Visibility="Collapsed" />
                 <UniformGrid Columns="2" Margin="0,2,0,0">
                     <Button x:Name="LoginButton" Content="Log In" Style="{StaticResource BrandButton}" Margin="0,0,4,0" Click="OnLoginClicked" IsDefault="True" />
                     <Button x:Name="LoginCancelButton" Content="Cancel" Style="{StaticResource BrandOutlineButton}" Margin="4,0,0,0" Click="OnLoginCancelClicked" />
                 </UniformGrid>
                 <StackPanel x:Name="LoginOwnAccountPanel" Visibility="Collapsed" Margin="0,10,0,0">
-                    <TextBlock Text="Or use your own account" Foreground="#6B7194" FontSize="12" Margin="0,0,0,4" />
+                    <TextBlock Text="Or use your own account" Foreground="#9E948B" FontSize="12" Margin="0,0,0,4" />
                     <UniformGrid Columns="2">
                         <Button x:Name="LoginClaudeButton" Content="Claude" Style="{StaticResource BrandOutlineButton}" Margin="0,0,4,0" Click="OnLoginClaudeClicked" />
                         <Button x:Name="LoginOpenAiButton" Content="OpenAI" Style="{StaticResource BrandOutlineButton}" Margin="4,0,0,0" Click="OnLoginOpenAiClicked" />

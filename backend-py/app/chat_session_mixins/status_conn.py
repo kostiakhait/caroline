@@ -79,7 +79,7 @@ class StatusConnMixin:
         funds_reason = get_funds_exhausted_reason()
         if funds_reason:
             queued_note = f" ({len(self.funds_blocked_queued_turns)} message(s) queued)" if self.funds_blocked_queued_turns else ""
-            return "recovering", f"Paused -- the AI provider's balance is exhausted, waiting for it to be topped up ({funds_reason}){queued_note}"
+            return "recovering", f"AI provider balance exhausted ({funds_reason}). Retrying automatically every {API_RETRY_INTERVAL_MS // 1000}s.{queued_note}"
         # Per explicit instruction (2026-09-18): compaction must be visible
         # on the status bar (the yellow "recovering" lamp, same as
         # restarting/restart_backoff/limited above) -- previously silent,

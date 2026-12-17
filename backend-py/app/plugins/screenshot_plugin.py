@@ -35,6 +35,33 @@ def _downscale_rgb(data: bytes, width: int, height: int, max_width: int) -> tupl
     return bytes(out), new_width, new_height
 
 
+async def _take_screenshot_mac(args: dict[str, Any]) -> dict[str, Any]:
+    import asyncio
+
+    from app.plugins import _mac_capture
+    from app.plugins._image_util import crop_and_downscale, to_png
+
+    monitor = int(args["monitor"]) if args.get("monitor") is not None else None
+    crop = None
+    if all(args.get(k) is not None for k in ("x", "y", "width", "height")):
+        crop = (int(args["x"]), int(args["y"]), int(args["width"]), int(args["height"]))
+    max_width = int(args["maxWidth"]) if args.get("maxWidth") is not None else None
+
+    def grab() -> tuple[bytes, int, int]:
+        image = crop_and_downscale(_mac_capture.grab_screen(monitor), crop, max_width)
+        return to_png(image), image.width, image.height
+
+    png_bytes, width, height = await asyncio.to_thread(grab)
+    save_path = args.get("savePath")
+    if save_path:
+        Path(save_path).write_bytes(png_bytes)
+    return {
+        "text": f"Captured {width}x{height}" + (f" and saved to {save_path}" if save_path else ""),
+        "image_base64": base64.b64encode(png_bytes).decode("ascii"),
+        "mime_type": "image/png",
+    }
+
+
 async def _take_screenshot_linux(args: dict[str, Any]) -> dict[str, Any]:
     """Linux port (2026-10-04): mss grabs the screen directly via X11
     (XGetImage) -- no native exe, no subprocess. mss.tools.to_png needs no
@@ -77,6 +104,8 @@ async def _take_screenshot_linux(args: dict[str, Any]) -> dict[str, Any]:
 
 
 async def take_screenshot(args: dict[str, Any], _report_progress: Any) -> dict[str, Any]:
+    if sys.platform == "darwin":
+        return await _take_screenshot_mac(args)
     if sys.platform != "win32":
         return await _take_screenshot_linux(args)
 

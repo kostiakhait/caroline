@@ -334,25 +334,26 @@ async def run_account_state_refresher() -> None:
 
 DEFAULT_TOPUP_AMOUNT_MINOR = 1000  # $10.00
 DEFAULT_TOPUP_CURRENCY = "USD"
+# the buyer's choice of where to pay -> Camerlengo's route that makes the order; both credit the same PIA wallet
+TOPUP_PROVIDERS = {"revolut": "/revolut/topups", "paypal": "/paypal/orders"}
 
 
-async def create_topup_checkout_url() -> str:
-    """Creates a Revolut-hosted top-up checkout session and returns its
-    checkout_url -- the payment viewer window just navigates straight at
-    this. verify_password mints a V2 session
-    (user:verify -> Api2Auth.make_session); /revolut/topups is a
-    legacy-style REST endpoint, so Camerlengo has to resolve ?session=
-    against the v2 store too -- the two session stores are not
-    interchangeable, and when that route only asked the legacy
-    Authorizer it answered every Caroline top-up with a flat
-    401 UNAUTHORIZED (fixed in Camerlengo's resolveSessionLogin)."""
+async def create_topup_checkout_url(provider: str = "revolut", amount_minor: int = DEFAULT_TOPUP_AMOUNT_MINOR) -> str:
+    """Creates a top-up order with the chosen provider and returns its
+    checkout_url. verify_password mints a V2 session (user:verify ->
+    Api2Auth.make_session); the routes are legacy-style REST endpoints whose
+    ?session= Camerlengo resolves against both session stores."""
+    if provider not in TOPUP_PROVIDERS:
+        raise ValueError(f"Unknown payment provider: {provider}")
+    if not isinstance(amount_minor, int) or not 100 <= amount_minor <= 100_000:
+        raise ValueError("The amount must be from 1 to 1000 US dollars.")
     creds = load_credentials()
     if not creds:
         raise RuntimeError("Not logged in to SquirrelWisdom.")
     session = await verify_password(creds["email"], creds["password"])
-    url = f"{SQUIRRELWISDOM_ORIGIN}/revolut/topups?session={urllib.parse.quote(session)}"
+    url = f"{SQUIRRELWISDOM_ORIGIN}{TOPUP_PROVIDERS[provider]}?session={urllib.parse.quote(session)}"
     async with httpx.AsyncClient(verify=ssl_context(), timeout=30.0) as client:
-        res = await client.post(url, json={"currency": DEFAULT_TOPUP_CURRENCY, "amount_minor": DEFAULT_TOPUP_AMOUNT_MINOR, "purpose": "wallet_topup"})
+        res = await client.post(url, json={"currency": DEFAULT_TOPUP_CURRENCY, "amount_minor": amount_minor, "purpose": "wallet_topup"})
         data = res.json()
     checkout_url = data.get("checkout_url")
     if not checkout_url:

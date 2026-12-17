@@ -216,6 +216,7 @@ def test_the_router_is_given_the_owners_own_latest_messages(tmp_path):
 
     workspace = str(tmp_path)
     dialogue_log.append(workspace, "1", dialogue_log.USER, "Отправь Линет письмо с видео")
+    dialogue_log.tag_new_user_messages(workspace, "1", "new:letter", "the letter")   # routed earlier
     for _ in range(10):
         dialogue_log.append(workspace, "1", dialogue_log.ASSISTANT, "Лена прислала сценарии")
     own = memory_advisor._owner_messages(workspace, "1")

@@ -58,6 +58,8 @@ var queue = new System.Collections.Concurrent.ConcurrentQueue<(string Id, string
 var warmQueue = new System.Collections.Concurrent.ConcurrentQueue<string>();
 var work = new SemaphoreSlim(0);
 var closing = false;
+// The container with an alpha channel this machine's player can show.
+var clipExt = OperatingSystem.IsMacOS() ? ".mov" : ".webm";
 var warmed = 0;
 var cancelled = new ConcurrentDictionary<string, bool>();
 
@@ -72,10 +74,10 @@ var worker = new Thread(() =>
             {
                 try
                 {
-                    var key = Path.Combine(clipCache, CacheKey(warmAudio) + ".webm");
+                    var key = Path.Combine(clipCache, CacheKey(warmAudio) + clipExt);
                     if (!File.Exists(key))
                     {
-                        var tmpOut = Path.Combine(Path.GetTempPath(), $"warm-{Guid.NewGuid():N}.webm");
+                        var tmpOut = Path.Combine(Path.GetTempPath(), $"warm-{Guid.NewGuid():N}{clipExt}");
                         prepared.Render(warmAudio, tmpOut, new RenderOptions { RemoveBg = true, Height = outHeight, Ffmpeg = ffmpeg });
                         File.Move(tmpOut, key, overwrite: true);
                     }
@@ -133,7 +135,7 @@ while ((line = Console.In.ReadLine()) != null)
                 // the server, see backend-py/tools/build_filler_clips.py) must be found under the same key.
                 modelKey = Path.GetFileName(modelPath) + "|" + new FileInfo(modelPath).Length;
                 var warm = Stopwatch.StartNew();
-                prepared = Renderer.Prepare(modelPath, "preview.webm", new RenderOptions { RemoveBg = true, Height = height, Ffmpeg = ffmpeg });
+                prepared = Renderer.Prepare(modelPath, "preview" + clipExt, new RenderOptions { RemoveBg = true, Height = height, Ffmpeg = ffmpeg });
                 var restPath = Path.Combine(clipCache, "rest-" + Convert.ToHexString(System.Security.Cryptography.SHA1.HashData(System.Text.Encoding.UTF8.GetBytes(modelKey + "|" + height))).ToLowerInvariant() + ".png");
                 if (!File.Exists(restPath)) File.WriteAllBytes(restPath, prepared.GetStaticFramePng());
                 Send(new { @event = "ready", prepMs = warm.ElapsedMilliseconds, rest = restPath });
@@ -164,7 +166,8 @@ worker.Join();
 
 static int ParentPid()
 {
-    // The shell that started this process; 0 (no watch) when it cannot be told.
+    // The shell that started this process; 0 (no watch) when it cannot be told. Without /proc (macOS) the shell closing
+    // stdin ends the bridge, and that happens however the shell ends.
     try
     {
         var stat = File.ReadAllText($"/proc/{Environment.ProcessId}/stat");

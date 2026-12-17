@@ -30,7 +30,7 @@ DEPLOY_MODELS_PATH ?= /var/www/html/apps/caroline/models
 DEPLOY_PORT ?= 41981
 
 MODELS_DIR := $(SCRIPT_DIR)/art/models
-MODEL_FILES := CarolineA.xcfa CarolineB.xcfa PeterA.xcfa PeterB.xcfa
+MODEL_FILES := CarolineA.fxa CarolineB.fxa PeterA.fxa PeterB.fxa
 
 .PHONY: deploy deploy-legacy upload deploy-models release-version stage appimage-wsl release-stage release-publish
 
@@ -194,7 +194,7 @@ release-publish: release-stage $(UPLOADER_EXE)
 
 # --- Models deploy (was deploy_models.bat) -----------------------------------
 #
-# Uploads the four talking-head models (art/models/*.xcfa, tens of GB each)
+# Uploads the four talking-head models (art/models/*.fxa, 1-2 GB each)
 # to $(DEPLOY_HOST), where CarolineInstaller's ModelsInstaller.cs downloads
 # them from on a fresh install. Separate from `deploy` on purpose -- these
 # rarely change and are far too big to re-upload on every routine app deploy.

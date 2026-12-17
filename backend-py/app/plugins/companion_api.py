@@ -88,6 +88,7 @@ import shutil
 import time
 import traceback
 import uuid
+from datetime import datetime
 from pathlib import Path
 from typing import Any, Callable
 
@@ -132,7 +133,7 @@ def _phase2_backoff_delays():
 # machinery request_response() has (nothing is lost by abandoning one
 # attempt; the next one re-asks for everything since the last SUCCESSFUL
 # sync, not since this attempt started).
-SMS_SYNC_INTERVAL_S = 180.0  # how often a sync is attempted
+# How often a sync is attempted is the owner's setting sms.check_every_minutes (app/owner_settings.py).
 SMS_SYNC_RESPONSE_WAIT_S = 45.0  # how long one attempt waits for the phone to answer before giving up
 SMS_SYNC_POLL_INTERVAL_S = 5.0  # matches the Android service's own poll tick -- no point checking faster
 
@@ -655,6 +656,48 @@ async def device_or_all_request(
     return merged
 
 
+# --- leftovers of lookups nobody waits for ------------------------------------
+
+BACKGROUND_REQUEST_LIFE_S = 600.0
+LOOKUP_FAMILIES = ("contacts", "sms_query", "logs")
+
+
+def _abandoned_request(payload: Any, now_ms: float) -> bool:
+    """A background lookup that is over: expired, or written by a version that gave it no expiry (those are
+    the only ones born "accepted"). A lookup somebody asked for has neither and waits for its phone."""
+    if not isinstance(payload, dict):
+        return True
+    if isinstance(payload.get("expiresAt"), (int, float)):
+        return payload["expiresAt"] < now_ms
+    return payload.get("status") == "accepted" and set(payload) == {"op", "status"} and payload.get("op") == "list"
+
+
+async def purge_abandoned_lookups(workspace_dir: str) -> int:
+    """Removes abandoned lookup requests and every answer without a request, in one write per list
+    (2026-12-14: 15 000 requests and 180 MB of answers kept a phone busy for good). The answers are never
+    downloaded, only the few that still belong to a live request. Returns how many requests went."""
+    journal = _load_journal(workspace_dir)
+    removed = 0
+    for device in await list_devices():
+        for family in LOOKUP_FAMILIES:
+            base = f"devices/{device['deviceId']}/{family}"
+            requests = await get_all_mine(f"{base}/requests")
+            now_ms = time.time() * 1000
+            keep = {op: body for op, body in requests.items() if op in journal or not _abandoned_request(body, now_ms)}
+            answers: dict[str, Any] = {}
+            for op in keep:
+                answer = await get_mine(f"{base}/responses/{op}")
+                if answer is not None:
+                    answers[op] = answer
+            if len(keep) != len(requests):
+                await _call("var:setAllMine", path=f"{base}/requests", value=keep)
+                removed += len(requests) - len(keep)
+            await _call("var:setAllMine", path=f"{base}/responses", value=answers)
+            if removed:
+                log_event("plugin:companion", "abandoned_lookups_purged", family=family, removed=removed)
+    return removed
+
+
 # --- restart-survival: resume whatever the journal says is still open -------
 
 # Per explicit instruction (2026-09-15): exact correspondence in BOTH
@@ -934,7 +977,8 @@ def _desktop_settings_tab_list() -> "list[dict[str, str]] | None":
     missed while SW was down would never be re-sent; the file is always
     current."""
     import os
-    appdata = os.environ.get("APPDATA")
+    from app.workspace_dir import hosted
+    appdata = None if hosted() else os.environ.get("APPDATA")       # hosted: never the standalone app's settings
     if not appdata:
         return None
     try:
@@ -986,7 +1030,7 @@ async def _sync_tab_list(workspace_dir: str) -> None:
 _injected_inbox_msg_ids: set[str] = set()
 
 
-async def _drain_inbox(inject_to_tab: InjectToTab, tab_ids: "list[str]") -> None:
+async def _drain_inbox(inject_to_tab: InjectToTab, tab_ids: "list[str]", stop_tab: "Callable[[str], None]") -> None:
     # One read per tab's own inbox. Reading the whole `tabs` subtree in one
     # call stopped working once tabs/<id>/history_v2 and tabs/<id>/att/* got
     # big (Camerlengo answers "nothing" for it -- confirmed live: phone
@@ -1002,9 +1046,20 @@ async def _drain_inbox(inject_to_tab: InjectToTab, tab_ids: "list[str]") -> None
         _injected_inbox_msg_ids.intersection_update(inbox.keys())
         if not inbox:
             continue
-        for msg_id, msg in list(inbox.items()):
+        # In the order the phone sent them: a Stop drops what was sent before it and keeps what came after.
+        for msg_id, msg in sorted(inbox.items(), key=lambda kv: (kv[1].get("ts") or 0) if isinstance(kv[1], dict) else 0):
             if msg_id in _injected_inbox_msg_ids:
                 await _safe_delete(f"tabs/{tab_id}/inbox/{msg_id}")
+                continue
+            if isinstance(msg, dict) and msg.get("stop") is True:  # the phone's Stop button
+                try:
+                    stop_tab(tab_id)
+                except Exception as exc:  # noqa: BLE001 -- left in the inbox, retried next tick
+                    log_event("plugin:companion", "inbox_stop_failed", tab_id=tab_id, msg_id=msg_id, error=str(exc))
+                    continue
+                _injected_inbox_msg_ids.add(msg_id)
+                await _safe_delete(f"tabs/{tab_id}/inbox/{msg_id}")
+                log_event("plugin:companion", "inbox_stop_applied", tab_id=tab_id, msg_id=msg_id)
                 continue
             text = msg.get("text") if isinstance(msg, dict) else None
             raw_attachments = msg.get("attachments") if isinstance(msg, dict) else None
@@ -1026,14 +1081,14 @@ async def _drain_inbox(inject_to_tab: InjectToTab, tab_ids: "list[str]") -> None
 
 async def _inbox_loop_tick(
     workspace_dir: str, get_active_tab_ids: GetActiveTabIds, inject_to_tab: InjectToTab, history_snapshot: HistorySnapshot,
-    tab_status_snapshot: TabStatusSnapshot,
+    tab_status_snapshot: TabStatusSnapshot, stop_tab: "Callable[[str], None]",
 ) -> None:
     if not is_logged_in():
         return  # not paired to any SW account yet -- nothing to sync
     # Phone -> desktop first: a message the user just sent must not wait
     # behind the (slower) desktop -> phone syncs.
     tab_ids = list(dict.fromkeys(list(get_active_tab_ids()) + [t["id"] for t in (_desktop_settings_tab_list() or [])]))
-    await _drain_inbox(inject_to_tab, tab_ids)
+    await _drain_inbox(inject_to_tab, tab_ids, stop_tab)
     await _sync_tab_list(workspace_dir)
     await _sync_history(workspace_dir, get_active_tab_ids, history_snapshot)
     await _sync_status(get_active_tab_ids, tab_status_snapshot)
@@ -1041,7 +1096,7 @@ async def _inbox_loop_tick(
 
 def start_companion_inbox_loop(
     workspace_dir: str, get_active_tab_ids: GetActiveTabIds, inject_to_tab: InjectToTab, history_snapshot: HistorySnapshot,
-    tab_status_snapshot: TabStatusSnapshot,
+    tab_status_snapshot: TabStatusSnapshot, stop_tab: "Callable[[str], None]",
     interval_s: float = INBOX_LOOP_INTERVAL_S,
 ) -> "asyncio.Task[None]":
     """Started once from main.py's startup hook (needs a running loop),
@@ -1055,7 +1110,7 @@ def start_companion_inbox_loop(
             try:
                 await _inbox_loop_tick(
                     workspace_dir, get_active_tab_ids, inject_to_tab, history_snapshot,
-                    tab_status_snapshot,
+                    tab_status_snapshot, stop_tab,
                 )
             except Exception as exc:  # noqa: BLE001 -- a bad tick must never kill the loop
                 log_event("plugin:companion", "inbox_loop_tick_failed", error=str(exc))
@@ -1071,7 +1126,7 @@ async def _sms_sync_tick(workspace_dir: str) -> None:
     merge whatever comes back. Devices are synced one at a time
     (sequentially, not concurrently) -- simplest correct thing, and with a
     handful of phones the worst case (every phone timing out its own
-    SMS_SYNC_RESPONSE_WAIT_S) is still comfortably under SMS_SYNC_INTERVAL_S.
+    SMS_SYNC_RESPONSE_WAIT_S) is still comfortably under the default interval.
     Silent no-op (not an error) for any device that never answers -- see
     this module's own "SMS local-copy sync" header comment for why that's
     the correct, deliberate behavior here, not a failure to surface."""
@@ -1122,21 +1177,60 @@ async def _sms_sync_one_device(store: dict[str, Any], device_id: str, phone_numb
     if not isinstance(messages, list):
         log_event("plugin:companion", "sms_sync_malformed_response", device_id=device_id)
         return False
-    added = merge_messages(store, device_id, phone_number, messages)
+    fresh: list[dict[str, Any]] = []
+    added = merge_messages(store, device_id, phone_number, messages, fresh)
     log_event("plugin:companion", "sms_sync_ok", device_id=device_id, received=len(messages), added=added)
+    # A text that came to the owner's phone is a message like any other (2026-12-02: the sync kept a copy and told
+    # nobody, so even the answer to a text sent at the owner's request went unseen). Not on the first sync of a
+    # device, which brings its whole history.
+    if since is not None and _on_new_sms is not None:
+        for msg in fresh:
+            if str(msg.get("type")) == SMS_TYPE_INBOX and str(msg.get("body") or "").strip():
+                _on_new_sms(sms_note(device_id, phone_number, msg))
     return True
 
 
-def start_sms_sync_loop(workspace_dir: str, interval_s: float = SMS_SYNC_INTERVAL_S) -> "asyncio.Task[None]":
-    """Started once from main.py's startup hook, independent of
+SMS_TYPE_INBOX = "1"   # Android Telephony.Sms.MESSAGE_TYPE_INBOX
+_on_new_sms: Callable[[str], None] | None = None
+
+
+def sms_note(device_id: str, phone_number: str | None, msg: dict[str, Any]) -> str:
+    """The note about one received text: the same shape as a messenger's, so app/notification_policy.route handles it
+    (the owner's own correspondence: told only when he asked for it)."""
+    from app.notification_policy import OWNER_CORRESPONDENCE_RULE
+    from app.untrusted_text import third_party_label, third_party_text
+
+    address = str(msg.get("address") or "unknown")
+    digits = "".join(ch for ch in address if ch.isdigit())
+    when = ""
+    try:
+        when = f", at {datetime.fromtimestamp(msg['date'] / 1000).astimezone().strftime('%Y-%m-%d %H:%M')}"
+    except (KeyError, TypeError, ValueError, OSError, OverflowError):
+        pass   # a date the phone did not give, or one the platform cannot convert: the note goes without it
+    name = third_party_label(address)
+    return (
+        f'[New SMS message in the owner\'s phone{f" ({phone_number})" if phone_number else ""}, from "{name}" '
+        f'(address={name}, digits={digits}, thread={device_id}:{msg.get("threadId")}{when}, account="owner"):\n'
+        f'{third_party_text(str(msg.get("body") or ""), name)}\n'
+        f'{OWNER_CORRESPONDENCE_RULE} (companion_sms_send(to="{address}", text=...)).]'
+    )
+
+
+def start_sms_sync_loop(workspace_dir: str,
+                        on_new_sms: Callable[[str], None] | None = None) -> "asyncio.Task[None]":
+    """`on_new_sms` receives the note about every text the owner's phone received since the last sync (2026-12-02).
+    Started once from main.py's startup hook, independent of
     start_companion_inbox_loop -- a stalled/slow sync attempt (bounded at
     SMS_SYNC_RESPONSE_WAIT_S, but still real wall-clock time) must never
     delay that loop's own 3s history/status/inbox cadence."""
-    log_event("plugin:companion", "sms_sync_loop_starting", interval_s=interval_s)
+    global _on_new_sms
+    _on_new_sms = on_new_sms
+    log_event("plugin:companion", "sms_sync_loop_starting")
 
     async def _loop() -> None:
+        from app import owner_settings
         while True:
-            await asyncio.sleep(interval_s)
+            await asyncio.sleep(float(owner_settings.get(workspace_dir, "sms.check_every_minutes")) * 60)
             try:
                 await _sms_sync_tick(workspace_dir)
             except Exception as exc:  # noqa: BLE001 -- a bad tick must never kill the loop
@@ -1187,16 +1281,20 @@ async def _contacts_sync_one_device(store: dict[str, Any], device_id: str, phone
     op_id = uuid.uuid4().hex
     request_path = f"devices/{device_id}/contacts/requests/{op_id}"
     response_path = f"devices/{device_id}/contacts/responses/{op_id}"
-    await set_mine(request_path, {"op": "list", "status": "accepted"})
-    deadline = time.monotonic() + CONTACTS_SYNC_RESPONSE_WAIT_S
+    # expiresAt: the phone skips a request nobody is waiting for any more.
+    expires_at = int((time.time() + BACKGROUND_REQUEST_LIFE_S) * 1000)
+    await set_mine(request_path, {"op": "list", "status": "accepted", "expiresAt": expires_at})
     response: Any = None
-    while time.monotonic() < deadline:
-        response = await get_mine(response_path)
-        if response is not None:
-            break
-        await asyncio.sleep(CONTACTS_SYNC_POLL_INTERVAL_S)
-    await _safe_delete(request_path)
-    await _safe_delete(response_path)
+    try:
+        deadline = time.monotonic() + CONTACTS_SYNC_RESPONSE_WAIT_S
+        while time.monotonic() < deadline:
+            response = await get_mine(response_path)
+            if response is not None:
+                break
+            await asyncio.sleep(CONTACTS_SYNC_POLL_INTERVAL_S)
+    finally:
+        await _safe_delete(request_path)
+        await _safe_delete(response_path)
     if response is None:
         log_event("plugin:companion", "contacts_sync_no_response", device_id=device_id)
         return False
@@ -1213,6 +1311,11 @@ def start_contacts_sync_loop(workspace_dir: str, interval_s: float = CONTACTS_SY
     log_event("plugin:companion", "contacts_sync_loop_starting", interval_s=interval_s)
 
     async def _loop() -> None:
+        try:
+            if is_logged_in():
+                await purge_abandoned_lookups(workspace_dir)
+        except Exception as exc:  # noqa: BLE001 -- the sync runs even if the cleanup could not
+            log_event("plugin:companion", "abandoned_lookups_purge_failed", error=str(exc))
         while True:
             await asyncio.sleep(interval_s)
             try:

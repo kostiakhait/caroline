@@ -9,6 +9,6 @@
 
     <!-- Same brand palette as ui/theme/Color.kt (Compose owns the real
          theme; this is just the pre-Compose window background, see
-         themes.xml). caroline-site/assets/css/style.css's own bg token. -->
-    <color name="brand_bg">#05070C</color>
+         themes.xml). chat.css's bg token. -->
+    <color name="brand_bg">#0D1720</color>
 </resources>

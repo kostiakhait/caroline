@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 from app.chat_session_shared import *  # noqa: F401,F403 -- see that module's own header
+from app import tab_profile
 
 DELIVERY_CORRECTION_COOLDOWN_S = 300.0
 # What is left of a message after its repeated question is cut is shown only when it says something on its own.
@@ -246,7 +247,7 @@ class DialogueTranscriptMixin:
             is_silent = _NO_UPDATE_SENTINEL in text or _is_silent_reply_paraphrase(text)
             # A reply to an internal message (a finished background task, a check) that only repeats what the user was told
             # a moment ago is not shown (2026-10-26: one finished job was reported three times in 40 seconds).
-            if not is_silent and not self.pending_is_real_user and self._recent_repeat_of(text):
+            if not is_silent and await self._only_repeats(text, self.pending_is_real_user):
                 log_event("engine", "repeat_reply_suppressed", tab_id=self.tab_id, text=text[:300])
                 is_silent = True
             # Per explicit instruction (2026-10-13): current_language_name(tab_id)
@@ -322,6 +323,12 @@ class DialogueTranscriptMixin:
                 elif remainder:
                     text = remainder
                     block["text"] = text
+            if not is_silent:
+                left = await self._without_repeated_reminders(block["text"], self.pending_is_real_user)
+                if not left:
+                    is_silent = True
+                elif left != block["text"]:
+                    text = block["text"] = left
             # Per explicit instruction (2026-10-18), after a real incident:
             # also check that THIS message actually delivers everything it
             # claims to -- see _check_delivery_completeness's own docstring.
@@ -400,7 +407,9 @@ class DialogueTranscriptMixin:
         # Only a message with a question has one to cut. And a shown draft waiting for a yes is never "already answered":
         # the send gate needs a yes AFTER the showing, so cutting the question and telling the model to proceed ran it
         # straight into the gate (2026-11-27, live).
-        if not any(mark in final_text for mark in "?？") or awaits_user(final_text):
+        # Nor while something waits for the user's approval (2026-12-02: "shall I send a second letter?" was cut as
+        # answered and she was told to proceed; she sent it).
+        if not any(mark in final_text for mark in "?？") or awaits_user(final_text) or self.pending_unapproved_action:
             return None
         dialogue = self._gather_recent_dialogue_for_permission_guard()
         try:
@@ -455,7 +464,7 @@ class DialogueTranscriptMixin:
         dialogue = self._gather_recent_dialogue_for_permission_guard()
         from app import action_ledger
 
-        done = action_ledger.checker_note(self.workspace_dir)
+        done = action_ledger.checker_note(tab_profile.state_dir(self.workspace_dir, self.tab_id))
         if done:
             dialogue = dialogue + chr(10) * 2 + done
         try:
@@ -475,6 +484,7 @@ class DialogueTranscriptMixin:
             return
         self._last_delivery_correction_at = now
         log_event("engine", "delivery_incomplete", tab_id=self.tab_id, missing=missing)
+        self._owe_content()
         pointer = result.get("pointer") or ""
         # Rewritten 2026-11-17 (explicit instruction): the note never orders new content. It only repairs a promise the
         # message itself made, and only when the user asked for that content; it never asks for a new draft or task.
@@ -630,7 +640,11 @@ class DialogueTranscriptMixin:
             if translated:
                 break
         final_text = translated or text
-        log_event("engine", "background_reply_relayed", tab_id=self.tab_id, text_len=len(final_text))
+        # A reminder's or a report's result is spoken while continuous dialogue is on (owner, 2026-12-02).
+        if not is_voice:
+            from app.continuous_dialogue import is_enabled as continuous_dialogue_enabled
+            is_voice = continuous_dialogue_enabled(self.workspace_dir)
+        log_event("engine", "background_reply_relayed", tab_id=self.tab_id, text_len=len(final_text), voice=is_voice)
         self.last_visible_output_at = time.monotonic()
         wire = {
             "type": "assistant",

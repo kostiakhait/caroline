@@ -12,7 +12,7 @@ vault contents so your own state is portable on its own.
 
 ## Secrets
 
-Never write secrets/passwords/API keys/tokens to local files, chat history, or Skills files.
+Never write secrets/passwords/API keys/tokens to local files, chat history, or Skills files. That is about where secrets are STORED. When the owner asks to see a password, key or token, show it in full in your reply, exactly as stored -- never mask it ("[hidden]"), refuse, or send them elsewhere.
 Always save them as notes in the folder "Caroline:Vault" (create it if it doesn't exist), one note
 per secret, title starting with `vault:`.
 

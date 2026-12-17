@@ -485,3 +485,61 @@ PLUGIN = Plugin(
         ),
     ],
 )
+
+
+# Discovery tools (2026-11-30): search, join, leave, read -- see app/plugins/messenger_discovery.py.
+from app import signal_history as _history
+from app.signal_channel import _rpc_call as _signal_rpc, is_connected as _signal_connected
+from app.plugins import messenger_discovery as _md
+
+
+async def _sg_find_my_chats(account: str, query: str, limit: int) -> Any:
+    people = [{"kind": "contact", **c} for c in await list_contacts(account)]
+    groups = [{"kind": "group", **g} for g in await list_groups(account)]
+    return cap_count(await find_by_name(query, [r for r in people + groups if r.get("name") or r.get("id")]))[0]
+
+
+async def _sg_search_messages(account: str, query: str, limit: int) -> Any:
+    return _history.search(account, query, limit)
+
+
+async def _sg_join(account: str, target: str) -> str:
+    if "signal.group" not in target:
+        raise SignalError("target must be a Signal group link (https://signal.group/#...): a group is joined only by its link.")
+    await _signal_rpc(account, "joinGroup", {"uri": target.strip()})
+    return "Asked Signal to join the group (it may need an admin's approval)."
+
+
+async def _sg_leave(account: str, target: str) -> str:
+    group_id = target.strip()
+    named = [g for g in await list_groups(account) if str(g.get("name") or "").lower() == group_id.lower()]
+    if len(named) == 1:
+        group_id = named[0]["id"]
+    await quit_group(account, group_id)
+    return f"Left {group_id}."
+
+
+async def _sg_read_post(account: str, target: str, with_comments: bool, limit: int) -> Any:
+    rows = _history.read(account, target, max(1, min(limit, 200)))
+    if not rows:
+        raise SignalError("nothing stored for that chat: Signal keeps no history, only messages received while Caroline was connected are stored.")
+    return rows
+
+
+_CAPS = _md.Capabilities(
+    label="Signal",
+    accounts=lambda: [a for a in ACCOUNTS if _signal_connected(a)],
+    find_my_chats=_sg_find_my_chats,
+    search_messages=_sg_search_messages,
+    join=_sg_join,
+    leave=_sg_leave,
+    read_post=_sg_read_post,
+    errors=(SignalError,),
+    refusals={
+        "public": "Signal has no directory of people, channels or groups; a person is reached by phone number or username, a group by its link",
+        "comments": "Signal has no posts or comments; the address of a chat (group id, number or name) gives the messages stored from it",
+    },
+    valid_account=is_valid_account,
+    default_account=DEFAULT_ACCOUNT,
+)
+PLUGIN.tools.extend(_md.make_tools("signal", _CAPS))

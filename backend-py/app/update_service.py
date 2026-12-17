@@ -7,7 +7,7 @@ The rule (docs, "The rule"): `action(busy)` is "install" when Caroline is inacti
 the owner's yes (`confirm()`) turns "ask" into "install". A ready update therefore installs by itself at the first inactive moment, answered or not.
 
 Her own version is `backend-py/VERSION`: every platform ships backend-py, so every platform knows its version. The manifest is read from
-`<base>/release.json` and `<base>/release.json.sig`; nothing of it is trusted before the signature checks (app/release_manifest.py). Retries are flat
+`<base>/release.json` and `<base>/release.json.sig` (a Mac: `release-mac.json` and its `.sig`); nothing of it is trusted before the signature checks (app/release_manifest.py). Retries are flat
 (5 minutes), never growing.
 """
 
@@ -16,6 +16,7 @@ from __future__ import annotations
 import asyncio
 import json
 import os
+import platform as platform_module
 import sys
 import tempfile
 import threading
@@ -27,6 +28,7 @@ from typing import Any, Callable
 
 from app import release_manifest as rm
 from app.logging_setup import log_event
+from app.workspace_dir import private_temp_dir
 
 DEFAULT_BASE_URL = "https://downloader.multi-portal.org/apps/caroline"
 FIRST_CHECK_S = 10
@@ -58,6 +60,8 @@ def detect_platform() -> str:
         return forced
     if sys.platform.startswith("win"):
         return "windows"
+    if sys.platform == "darwin":
+        return "macos-arm64" if platform_module.machine() == "arm64" else "macos-x86_64"
     try:
         if (APP_ROOT.parent / "EDITION").read_text(encoding="utf-8").strip() == "intellicat":
             return "beroun"
@@ -92,6 +96,11 @@ def _fetch_to(url: str, dest: Path, progress: Callable[[int], None] | None) -> N
                 progress(last)
 
 
+def disabled() -> bool:
+    """CAROLINE_UPDATE_DISABLE=1: this Caroline never updates herself (a host that updates the whole package: RoCat, the Ferret host)."""
+    return os.environ.get("CAROLINE_UPDATE_DISABLE") == "1"
+
+
 class UpdateService:
     def __init__(self, *, base_url: str | None = None, platform: str | None = None, version: str | None = None, runtime: int | None = None,
                  download_dir: str | Path | None = None, public_key: bytes | None = None, ledger_path: str | Path | None = None) -> None:
@@ -99,7 +108,7 @@ class UpdateService:
         self.platform = platform or detect_platform()
         self.version = version or current_version()
         self.runtime = have_runtime() if runtime is None else runtime
-        self.download_dir = Path(download_dir or os.environ.get("CAROLINE_UPDATE_DIR") or Path(tempfile.gettempdir()) / "Caroline-update")
+        self.download_dir = Path(download_dir or os.environ.get("CAROLINE_UPDATE_DIR") or Path(private_temp_dir()) / "Caroline-update")
         self.public_key = public_key
         self._lock = threading.RLock()
         self._confirmed = False
@@ -202,8 +211,9 @@ class UpdateService:
     # ---- check and download (blocking: run them in a thread) ----------------------------------------------------------------
     def check(self) -> dict[str, Any]:
         try:
-            manifest_bytes = _fetch(f"{self.base_url}/release.json")
-            signature = _fetch(f"{self.base_url}/release.json.sig").decode("ascii").strip()
+            name = rm.manifest_name(self.platform)
+            manifest_bytes = _fetch(f"{self.base_url}/{name}")
+            signature = _fetch(f"{self.base_url}/{name}.sig").decode("ascii").strip()
             manifest = rm.verify_manifest(manifest_bytes, signature, self.public_key)
         except urllib.error.HTTPError as exc:
             if exc.code == 404:  # no release published yet: nothing to do, and nothing to retry every five minutes
@@ -296,6 +306,8 @@ class UpdateService:
         return None
 
     def run_once(self) -> dict[str, Any]:
+        if disabled():          # hosted (RoCat updates the whole package): no look at the server, no download
+            return self.status()
         state = self.check()
         if state["status"] == "available":
             state = self.download()
@@ -303,6 +315,8 @@ class UpdateService:
 
     async def run_forever(self) -> None:
         """The background loop: 10 seconds after the start (a freshly started Caroline is inactive, so a waiting update goes in first), then every 30 minutes; after a failure, every 5 minutes (flat)."""
+        if disabled():
+            return
         await asyncio.sleep(FIRST_CHECK_S)
         while True:
             state = await asyncio.to_thread(self.run_once)

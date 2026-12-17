@@ -11,17 +11,23 @@ import android.os.Build
 import android.os.IBinder
 import androidx.core.app.NotificationCompat
 import com.partnerssolutions.caroline.companion.data.companion.CompanionPrefs
+import com.partnerssolutions.caroline.companion.data.companion.PollLoop
+import com.partnerssolutions.caroline.companion.data.companion.pendingRequests
 import com.partnerssolutions.caroline.companion.data.contacts.ContactsRepository
 import com.partnerssolutions.caroline.companion.data.remote.CamerlengoRepository
 import com.partnerssolutions.caroline.companion.data.sms.SmsRepository
 import com.partnerssolutions.caroline.companion.ui.MainActivity
 import com.partnerssolutions.caroline.companion.util.Logger
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 
 /**
  * Foreground service: the phone half of companion_plugin.py's two-phase
@@ -94,6 +100,9 @@ class CompanionOpsService : Service() {
     // process.
     private var pollJob: Job? = null
 
+    /** Requests already seen answered, so a tick does not ask the server about them again. */
+    private val answered = HashSet<String>()
+
     override fun onCreate() {
         super.onCreate()
         Logger.i("CompanionOpsService.onCreate")
@@ -110,9 +119,22 @@ class CompanionOpsService : Service() {
         // restart triggers; only launch a fresh loop if the previous one
         // (if any) isn't still active.
         if (pollJob?.isActive != true) {
-            pollJob = scope.launch { pollLoop() }
+            pollJob = scope.launch {
+                // Three independent loops: presence and texts must never wait for a long queue of
+                // lookups (2026-12-14: 15 000 stale contact requests ahead of them left the phone
+                // "offline" while its user was typing into this app).
+                launch { pollLoop(PollLoop.PRESENCE) { handleHeartbeat() } }
+                launch { pollLoop(PollLoop.SMS) { handleOutbox(); handleSmsSync() } }
+                launch {
+                    pollLoop(PollLoop.REQUESTS) {
+                        handleRequestFamily("contacts")
+                        handleRequestFamily("sms_query")
+                        handleRequestFamily("logs")
+                    }
+                }
+            }
         } else {
-            Logger.i("CompanionOpsService: poll loop already running, not starting a second one")
+            Logger.i("CompanionOpsService: poll loops already running, not starting a second set")
         }
         return START_STICKY
     }
@@ -146,47 +168,28 @@ class CompanionOpsService : Service() {
 
     override fun onBind(intent: Intent?): IBinder? = null
 
-    private suspend fun pollLoop() {
+    private suspend fun pollLoop(loop: PollLoop, work: suspend () -> Unit) {
         var tick = 0L
-        Logger.i("CompanionOpsService.pollLoop: starting")
-        while (scope.isActive) {
+        Logger.i("CompanionOpsService.pollLoop($loop): starting")
+        while (currentCoroutineContext().isActive) {
             tick++
             val tickStart = System.currentTimeMillis()
-            // Per explicit instruction (2026-09-30), after a real incident
-            // traced live: isCompanionServiceRunning's own ActivityManager
-            // check only proves the Service OBJECT still exists -- it says
-            // nothing about whether THIS coroutine is actually still
-            // ticking. Confirmed live: a request sat unprocessed for 45+
-            // minutes while the service was nominally "running", then
-            // resolved in 9s the moment the app was genuinely reopened
-            // (a fresh pollJob). Writing this on every iteration, BEFORE
-            // the work below, is what lets restartCompanionServiceIfNeeded
-            // tell "alive and working" apart from "alive but stuck" --
-            // see CompanionPrefs.lastPollTickAt's own doc comment.
-            CompanionPrefs.lastPollTickAt = System.currentTimeMillis()
+            // Written BEFORE the work: isCompanionServiceHealthy tells "alive and working" from
+            // "alive but stuck" by it, each loop on its own (see CompanionPrefs.markPollTick).
+            CompanionPrefs.markPollTick(loop)
             try {
-                handleHeartbeat()
-                handleOutbox()
-                handleSmsSync()
-                handleRequestFamily("contacts")
-                handleRequestFamily("sms_query")
-                handleRequestFamily("logs")
+                work()
+            } catch (exc: CancellationException) {
+                throw exc
             } catch (exc: Exception) {
-                // A single bad tick (a transient network error, say) must
-                // never kill the loop -- there's no other recovery path
-                // for a foreground service silently dying but staying
-                // "running" in the user's notification shade.
-                Logger.e("CompanionOpsService poll tick failed", exc)
+                // A single bad tick (a transient network error, say) must never kill the loop.
+                Logger.e("CompanionOpsService $loop tick failed", exc)
             }
-            // Per explicit instruction (2026-10-02): logs every tick's own
-            // wall-clock duration, not just whether it threw -- a tick that
-            // completes but took suspiciously long (one of its network
-            // calls was slow, not hung) is otherwise indistinguishable from
-            // a perfectly healthy one in the log.
-            Logger.i("CompanionOpsService.pollLoop: tick #$tick finished in ${System.currentTimeMillis() - tickStart}ms")
+            val took = System.currentTimeMillis() - tickStart
+            if (took > SLOW_TICK_MS) Logger.i("CompanionOpsService.pollLoop($loop): tick #$tick took ${took}ms")
             delay(POLL_INTERVAL_MS)
         }
-        Logger.w("CompanionOpsService.pollLoop: exiting (scope no longer active) after $tick ticks")
+        Logger.w("CompanionOpsService.pollLoop($loop): exiting after $tick ticks")
     }
 
     // --- devices/<deviceId>/info: presence + number announcement -----------
@@ -226,15 +229,18 @@ class CompanionOpsService : Service() {
             }
             val to = (payload["to"] as? String).orEmpty()
             val text = (payload["text"] as? String).orEmpty()
-            Logger.i("companion: sending SMS to $to (opId=$opId, textLen=${text.length})")
-            val outcome = smsRepository.send(to, text)
-            val result: Map<String, Any?> = outcome.fold(
-                onSuccess = { mapOf("ok" to true) },
-                onFailure = { mapOf("ok" to false, "error" to (it.message ?: it.toString())) },
-            )
-            Logger.i("companion: SMS send outcome for opId=$opId: $result -- writing result")
-            repository.setMine(resultPath, result)
-            Logger.i("companion: SMS send result for opId=$opId written")
+            // Not cancellable: a restart between the send and its recorded result would send it twice.
+            withContext(NonCancellable) {
+                Logger.i("companion: sending SMS to $to (opId=$opId, textLen=${text.length})")
+                val outcome = smsRepository.send(to, text)
+                val result: Map<String, Any?> = outcome.fold(
+                    onSuccess = { mapOf("ok" to true) },
+                    onFailure = { mapOf("ok" to false, "error" to (it.message ?: it.toString())) },
+                )
+                Logger.i("companion: SMS send outcome for opId=$opId: $result -- writing result")
+                repository.setMine(resultPath, result)
+                Logger.i("companion: SMS send result for opId=$opId written")
+            }
         }
     }
 
@@ -276,12 +282,12 @@ class CompanionOpsService : Service() {
         val entries = repository.getAllMine("$base/requests")
         if (entries.isEmpty()) return
         Logger.i("companion: handleRequestFamily($family) sees ${entries.size} pending request(s)")
-        for ((rawId, rawValue) in entries) {
-            val opId = rawId as? String ?: continue
-            val payload = rawValue as? Map<*, *> ?: continue
+        for ((opId, payload) in pendingRequests(entries, answered, System.currentTimeMillis())) {
+            // Each request counts as progress: a long queue is work, not a stuck loop.
+            CompanionPrefs.markPollTick(PollLoop.REQUESTS)
             val responsePath = "$base/responses/$opId"
             if (repository.getMine(responsePath) != null) {
-                Logger.i("companion: $family opId=$opId already has a response -- skipping")
+                answered.add(opId) // the backend has not removed it yet; never ask the server again
                 continue
             }
             val requestPath = "$base/requests/$opId"
@@ -304,6 +310,7 @@ class CompanionOpsService : Service() {
             }
             Logger.i("companion: $family op=$op (opId=$opId) computed result in ${System.currentTimeMillis() - opStart}ms -- writing response")
             repository.setMine(responsePath, result)
+            answered.add(opId)
             Logger.i("companion: $family op=$op (opId=$opId) response written")
         }
     }
@@ -439,6 +446,7 @@ class CompanionOpsService : Service() {
         // dominates end-to-end latency either way, this just avoids being
         // an ADDITIONAL bottleneck.
         private const val POLL_INTERVAL_MS = 5_000L
+        private const val SLOW_TICK_MS = 5_000L
 
         // Comfortably under companion_api.py's DEVICE_STALE_AFTER_S=300s,
         // and no reason to write it on every 5s poll tick -- a device's

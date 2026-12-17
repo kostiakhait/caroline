@@ -1,4 +1,4 @@
-"""The four built-in Visual Mode models come in the background at every start, whether or not Visual Mode is on
+"""The selected character's two Visual Mode models come in the background, only with twice their size free on disk
 (app/visual_mode.py BackgroundDownloads), and arriving files never switch the feature on by themselves.
 Run: python -m pytest test_visual_mode_background.py -q"""
 
@@ -26,17 +26,28 @@ def test_models_dir_is_the_env_folder_even_before_it_exists(ws):
     assert vm.models_dir() == str(models)
 
 
-def test_all_four_come_persona_first(ws):
+def test_only_the_selected_characters_two(ws):
     workspace, _ = ws
-    assert vm.missing_background_models(workspace) == ["CarolineA", "CarolineB", "PeterA", "PeterB"]
+    assert vm.missing_builtin_models(workspace) == ["CarolineA", "CarolineB"]
 
 
 def test_what_is_on_disk_is_skipped(ws):
     workspace, models = ws
     models.mkdir()
+    (models / "CarolineA.fxa").write_bytes(b"x")
+    assert vm.missing_builtin_models(workspace) == ["CarolineB"]
+
+
+def test_a_legacy_xcfa_works_until_the_fxa_replaces_it(ws):
+    workspace, models = ws
+    models.mkdir()
     (models / "CarolineA.xcfa").write_bytes(b"x")
-    (models / "PeterB.xcfa").write_bytes(b"x")
-    assert vm.missing_background_models(workspace) == ["CarolineB", "PeterA"]
+    assert vm.model_file("CarolineA") == models / "CarolineA.xcfa"
+    assert "CarolineA" in vm.missing_builtin_models(workspace)        # still to be downloaded as .fxa
+    assert not vm.drop_legacy_model("CarolineA")                      # no .fxa yet: the old file stays
+    (models / "CarolineA.fxa").write_bytes(b"y")
+    assert vm.model_file("CarolineA") == models / "CarolineA.fxa"
+    assert vm.drop_legacy_model("CarolineA") and not (models / "CarolineA.xcfa").exists()
 
 
 def test_one_at_a_time_each_finished_file_starts_the_next(ws):
@@ -44,9 +55,7 @@ def test_one_at_a_time_each_finished_file_starts_the_next(ws):
     bg = vm.BackgroundDownloads()
     assert bg.begin(workspace, set()) == "CarolineA"
     assert bg.done("CarolineA", True) == "CarolineB"
-    assert bg.done("CarolineB", True) == "PeterA"
-    assert bg.done("PeterA", True) == "PeterB"
-    assert bg.done("PeterB", True) is None
+    assert bg.done("CarolineB", True) is None
 
 
 def test_a_failure_stops_the_chain_until_the_next_start(ws):
@@ -61,11 +70,41 @@ def test_a_failure_stops_the_chain_until_the_next_start(ws):
 def test_files_the_toggle_started_are_not_started_twice(ws):
     workspace, _ = ws
     bg = vm.BackgroundDownloads()
-    assert bg.begin(workspace, {"CarolineA", "CarolineB"}) == "PeterA"
+    assert bg.begin(workspace, {"CarolineA", "CarolineB"}) is None
     bg2 = vm.BackgroundDownloads()
     bg2.begin(workspace, set())
     bg2.taken_over("CarolineB")
-    assert bg2.queue == ["PeterA", "PeterB"]
+    assert bg2.queue == []
+
+
+def test_a_new_character_follows_the_download_under_way(ws, monkeypatch):
+    workspace, _ = ws
+    bg = vm.BackgroundDownloads()
+    bg.begin(workspace, set())
+    monkeypatch.setattr(vm, "_builtin_names_for_profile", lambda _ws: ["PeterA", "PeterB"])
+    assert bg.retarget(workspace) is None
+    assert bg.done("CarolineA", True) == "PeterA"
+    idle = vm.BackgroundDownloads()
+    assert idle.retarget(workspace) == "PeterA"
+
+
+@pytest.mark.parametrize("free, partial, refused", [(48, 0, False), (47, 0, True), (36, 6, False), (35, 6, True)])
+def test_twice_what_is_left_must_be_free(ws, monkeypatch, free, partial, refused):
+    _, models = ws
+    models.mkdir()
+    if partial:
+        (models / "CarolineA.fxa.downloading").write_bytes(b"x" * partial)
+    monkeypatch.setattr(vm, "_remote_size", lambda _url: 12)
+    monkeypatch.setattr(vm, "_free_bytes", lambda: free)
+    problem = vm._space_problem([("CarolineA", "u1"), ("CarolineB", "u2")])
+    assert (problem is not None) == refused
+
+
+def test_an_unknown_size_downloads_nothing(ws, monkeypatch):
+    def offline(_url):
+        raise OSError("offline")
+    monkeypatch.setattr(vm, "_remote_size", offline)
+    assert vm._space_problem([("CarolineA", "u")])
 
 
 def test_a_purchased_model_does_not_move_the_chain(ws):
@@ -79,15 +118,15 @@ def test_a_purchased_model_does_not_move_the_chain(ws):
 def test_nothing_missing_nothing_started(ws):
     workspace, models = ws
     models.mkdir()
-    for n in ("CarolineA", "CarolineB", "PeterA", "PeterB"):
-        (models / f"{n}.xcfa").write_bytes(b"x")
+    for n in ("CarolineA", "CarolineB"):
+        (models / f"{n}.fxa").write_bytes(b"x")
     assert vm.BackgroundDownloads().begin(workspace, set()) is None
 
 
 def test_the_message_is_the_one_the_host_downloads_from():
     m = vm.builtin_download_message("PeterA")
     assert m["type"] == "visual_model_download_start" and m["modelName"] == "PeterA"
-    assert m["url"].endswith("/models/PeterA.xcfa") and m["shaUrl"].endswith("/PeterA.xcfa.sha256")
+    assert m["url"].endswith("/models/PeterA.fxa") and m["shaUrl"].endswith("/PeterA.fxa.sha256")
 
 
 def test_enabling_is_a_separate_wish_that_a_download_never_sets(ws):

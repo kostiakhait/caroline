@@ -20,7 +20,7 @@ from app.policies import prefer_window_targeted_input_instruction
 if sys.platform == "win32":
     from app.plugins import _win32 as win
 else:
-    from app.plugins import _x11_input as x11
+    from app.plugins._desktop import input_ as x11
 
 
 async def type_text(args: dict[str, Any], _rp: Any) -> dict[str, Any]:
@@ -64,9 +64,13 @@ async def key_up(args: dict[str, Any], _rp: Any) -> dict[str, Any]:
     return {"text": f"Released {key}"}
 
 
+_MAC_NOTE = (
+    " This computer is a Mac: the keys of shortcuts are Cmd (copy is Cmd+C, not Ctrl+C), Option, Ctrl and Shift."
+)
+
 PLUGIN = Plugin(
     name="windows-keyboard",
-    usage_instructions=prefer_window_targeted_input_instruction(),
+    usage_instructions=prefer_window_targeted_input_instruction() + (_MAC_NOTE if sys.platform == "darwin" else ""),
     tools=[
         PluginTool(
             "type_text",

@@ -7,13 +7,13 @@
         ResizeMode="NoResize"
         WindowStartupLocation="CenterScreen"
         Topmost="True"
-        Background="Black">
+        Background="#070B0F">
     <Window.Resources>
         <Style x:Key="TitleBarButtonStyle" TargetType="Button">
             <Setter Property="Width" Value="44" />
             <Setter Property="Height" Value="32" />
             <Setter Property="Background" Value="Transparent" />
-            <Setter Property="Foreground" Value="White" />
+            <Setter Property="Foreground" Value="#E6E1DA" />
             <Setter Property="FontSize" Value="14" />
             <Setter Property="BorderThickness" Value="0" />
             <Setter Property="Cursor" Value="Hand" />
@@ -40,36 +40,37 @@
         <Rectangle VerticalAlignment="Bottom" Height="140">
             <Rectangle.Fill>
                 <LinearGradientBrush StartPoint="0,0" EndPoint="0,1">
-                    <GradientStop Color="#00000000" Offset="0" />
-                    <GradientStop Color="#CC000000" Offset="1" />
+                    <GradientStop Color="#00070B0F" Offset="0" />
+                    <GradientStop Color="#E6070B0F" Offset="1" />
                 </LinearGradientBrush>
             </Rectangle.Fill>
         </Rectangle>
 
         <StackPanel VerticalAlignment="Bottom" Margin="24,0,24,20">
             <TextBlock x:Name="StatusText"
-                       Foreground="White"
+                       Foreground="#E6E1DA"
                        FontSize="16"
                        Margin="0,0,0,8" />
             <ProgressBar x:Name="ProgressBarControl"
                          Height="18"
+                         Foreground="#DC9518" Background="#0D1720" BorderBrush="#625C59"
                          Minimum="0" Maximum="1" Value="0"
                          IsIndeterminate="True" />
             <TextBlock x:Name="SpeedEtaText"
                        Text=""
-                       Foreground="#CCCCCC"
+                       Foreground="#9E948B"
                        FontSize="12"
                        Margin="0,6,0,0" />
         </StackPanel>
 
         <!-- Custom title bar overlaid on the banner: drag-to-move plus minimize/cancel, since
              WindowStyle="None" leaves no OS-provided way to do any of that. -->
-        <Border VerticalAlignment="Top" Height="36" Background="#66000000"
+        <Border VerticalAlignment="Top" Height="36" Background="#99070B0F"
                 MouseLeftButtonDown="TitleBar_MouseLeftButtonDown">
             <Grid>
                 <StackPanel Orientation="Horizontal" VerticalAlignment="Center" Margin="12,0,0,0" IsHitTestVisible="False">
                     <TextBlock Text="Caroline Setup"
-                               Foreground="White"
+                               Foreground="#E6E1DA"
                                FontSize="13" />
                     <TextBlock x:Name="VersionText"
                                Foreground="#AAFFFFFF"

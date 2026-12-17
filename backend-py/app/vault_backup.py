@@ -204,6 +204,10 @@ _lock = asyncio.Lock()
 
 async def backup_now(workspace_dir: str) -> dict[str, Any]:
     """Copies what changed since the last run. Safe to call at any time and as often as wanted."""
+    from app import product_role
+
+    if not product_role.secretary_duties_apply():
+        return {"ok": True, "written": []}
     from app.plugins import notes_plugin
 
     account = _account_email()
@@ -220,7 +224,7 @@ async def backup_now(workspace_dir: str) -> dict[str, Any]:
         for name, content in _lesson_skills(workspace_dir).items():
             wanted.append((SKILL_PREFIX + name, SKILL_PREFIX + name + "\n" + content))
         wanted = [(t, x) for t, x in wanted if state.get(t) != _digest(x)]
-        files = _local_files(workspace_dir)
+        files = await asyncio.to_thread(_local_files, workspace_dir)
         if wanted or files:
             index = await _index()
             for title, text in wanted:
@@ -244,7 +248,7 @@ async def backup_now(workspace_dir: str) -> dict[str, Any]:
                         log_event("engine", "vault_backup_attach_failed", file=name, error=str(exc)[:200])
             _save_state(workspace_dir, account, state)
         # Imported skills (skill_import.py): each one as a zip attached to its own note; replaced when its content changed.
-        digests = {n: _folder_digest(f) for n, f in _imported_skills(workspace_dir).items()}
+        digests = await asyncio.to_thread(lambda: {n: _folder_digest(f) for n, f in _imported_skills(workspace_dir).items()})
         changed = [n for n, d in digests.items() if state.get(IMPORTED_STATE + n) != d]
         if changed:
             index = await _index()
@@ -279,6 +283,10 @@ async def backup_now(workspace_dir: str) -> dict[str, Any]:
 
 async def restore_missing(workspace_dir: str) -> dict[str, Any]:
     """Fills in what this machine lacks from the notes; never overwrites anything that is here."""
+    from app import product_role
+
+    if not product_role.secretary_duties_apply():
+        return {"ok": True, "restored": []}
     from app.plugins import notes_plugin
 
     account = _account_email()
@@ -369,6 +377,10 @@ async def restore_missing(workspace_dir: str) -> dict[str, Any]:
 async def run_forever(workspace_dir: str) -> None:
     """Start-up task: drop the old reminder, restore what is missing as soon as there is a login, then a backup
     at the top of every hour (the old reminder's schedule) -- with no model involved."""
+    from app import product_role
+
+    if not product_role.secretary_duties_apply():
+        return None
     try:
         remove_old_reminder(workspace_dir)
     except Exception as exc:  # noqa: BLE001

@@ -158,7 +158,7 @@ from app.operations import REGISTRY
 from app.pdf_pages import extract_pdf_page_texts
 from app.process_activity import ProcessActivityMonitor
 from app import memory_nudge
-from app.session_context import get_action_closer, get_recent_real_user_directives, get_sessions_getter, register_action_closer, register_inject_proactive, register_permission_blocker, register_recent_real_user_directives, register_reply_watch, register_file_transfer_guard, register_send_action_guard, register_send_for_tab, register_sessions_getter, set_cli_pid_sink, set_inject_proactive, set_send, set_tab_id
+from app.session_context import get_action_closer, get_recent_real_user_directives, get_sessions_getter, register_action_closer, register_inject_proactive, register_permission_blocker, register_permission_peek, register_recent_real_user_directives, register_reply_watch, register_file_transfer_guard, register_send_action_guard, register_send_for_tab, register_sessions_getter, set_cli_pid_sink, set_inject_proactive, set_send, set_tab_id
 from app.plugins.sw_api import get_funds_exhausted_reason, mark_funds_exhausted
 from app import memory_turns
 from app.process_kill import kill_process_tree
@@ -301,7 +301,7 @@ SILENT_USER_WAIT_NUDGE_MS = 90_000
 # own doc comment for why this can't be done by injecting into her own live
 # session mid-turn, and generate_progress_comment (voice_api.py) for the
 # actual cosmetic-comment mechanism this drives.
-PROGRESS_NARRATION_INTERVAL_MS = 60_000
+# The interval itself is the owner's setting narration.progress_every_seconds (app/owner_settings.py).
 
 # How long a user's message waits for the memory advisor before it goes to the model without its block, which then follows
 # (2026-11-27, live: a turn stood still for the advisor's whole 25 seconds).
@@ -532,7 +532,7 @@ PERMISSION_GUARD_DIALOGUE_WINDOW = 60
 # (push connection, or Ratatosk's tight global poll) -- see
 # _on_outbound_message_sent's own docstring for why there is nothing to
 # schedule there.
-REPLY_WATCH_SCHEDULE = ((300.0, 12), (900.0, 24))
+# The schedule itself is the owner's setting mail.reply_watch (app/owner_settings.py).
 
 # Hard break for the post-turn completion check (2026-10-03): it re-arms itself
 # after any reply with visible text, so a check whose own replies keep producing
@@ -573,6 +573,22 @@ RESUMED_ANSWER_MAX_NUDGES = 3
 # alone deliberately: the classifier-refusal explanation and prompt-too-long recovery
 # key off that text.
 ENGINE_ERROR_SUPPRESSED_KINDS = ("authentication_failed", "server_error", "unknown")
+# The CLI's own words in place of a reply (owner's rule: they go to the status bar, never into the dialogue).
+CLI_OWN_TEXT_PATTERN = re.compile(r"^\s*API Error:", re.IGNORECASE)
+IMAGE_REMOVED_PATTERN = re.compile(r"image .{0,80}could not be processed", re.IGNORECASE | re.DOTALL)
+
+
+def cli_own_text(message: Any) -> str | None:
+    """The text of an assistant message the CLI wrote itself (an "API Error: ..." line, or a "<synthetic>" message), else None."""
+    try:
+        text = " ".join(b.text for b in message.content if isinstance(b, TextBlock)).strip()
+    except Exception:  # noqa: BLE001
+        return None
+    if not text:
+        return None
+    if CLI_OWN_TEXT_PATTERN.search(text) or getattr(message, "model", None) == "<synthetic>":
+        return text
+    return None
 RECENT_24H_REFRESH_TIMEOUT_S = 600
 # At most one refresh worker process at a time across every tab.
 _RECENT_24H_REFRESH_SLOT = asyncio.Semaphore(1)
@@ -1124,15 +1140,40 @@ _ATTACHMENT_PDF_INLINE_CHAR_BUDGET = 40_000
 
 
 def _uploads_dir() -> Path:
-    return Path(WORKSPACE_DIR) / "uploads"
+    from app import tab_profile
+
+    return Path(tab_profile.state_dir(WORKSPACE_DIR)) / "uploads"      # a tab with a profile of its own keeps its own files
 
 
 def _save_attachment_to_uploads(attachment: dict[str, Any]) -> str:
+    """Saved once: an attachment that already has its file (savedPath, set when the user's message was recorded) keeps
+    it, so the dialogue record, the model and a resumed turn all name the same file."""
+    known = attachment.get("savedPath")
+    if isinstance(known, str) and known and Path(known).is_file():
+        return known
     directory = _uploads_dir()
     directory.mkdir(parents=True, exist_ok=True)
     saved_path = directory / f"{uuid_mod.uuid4()}-{attachment.get('name', 'attachment')}"
     saved_path.write_bytes(base64.b64decode(attachment["dataBase64"]))
+    attachment["savedPath"] = str(saved_path)
     return str(saved_path)
+
+
+def attachments_line(attachments: list[Any] | None) -> str:
+    """The attachments of a user's message as the dialogue record keeps them: each saved to uploads/ and named by its
+    path, so the matter it belongs to still has its files after a restart (2026-12-01: a screenshot of a letter was the
+    whole task, and the resumed turn had only the words "Сделай ему приглашение")."""
+    if not attachments:
+        return ""
+    names = []
+    for a in attachments:
+        try:
+            names.append(_save_attachment_to_uploads(a) if isinstance(a, dict) and a.get("dataBase64") else
+                         str(a.get("name") if isinstance(a, dict) else a))
+        except Exception as exc:  # noqa: BLE001 -- the record names it without a file
+            log_event("engine", "attachment_save_failed", error=str(exc)[:200])
+            names.append(str(a.get("name") if isinstance(a, dict) else a))
+    return "\n[attached files: " + "; ".join(names) + "]"
 
 
 def _attachment_to_blocks(attachment: dict[str, Any]) -> list[dict[str, Any]]:
@@ -1904,6 +1945,9 @@ __all__ = [
     'iter_lines_reversed',
     'read_last_context_tokens',
     'CC_CLI_LIMIT_PATTERN',
+    'CLI_OWN_TEXT_PATTERN',
+    'IMAGE_REMOVED_PATTERN',
+    'cli_own_text',
     'CLASSIFIER_REFUSAL_PATTERN',
     'NOT_LOGGED_IN_PATTERN',
     'OVERSIZED_MESSAGE_PATTERN',
@@ -1948,6 +1992,7 @@ __all__ = [
     'get_recent_real_user_directives',
     'register_inject_proactive',
     'register_permission_blocker',
+    'register_permission_peek',
     'register_recent_real_user_directives',
     'register_reply_watch',
     'register_send_action_guard',
@@ -1990,7 +2035,6 @@ __all__ = [
     'ONE_SHOT_FOLLOWUP_CHECK_DELAY_MS',
     'MCP_RECONNECT_INTERVAL_MS',
     'SILENT_USER_WAIT_NUDGE_MS',
-    'PROGRESS_NARRATION_INTERVAL_MS',
     '_INTERIM_NOTES_HEADER',
     'SAFETY_FILTER_EXPLANATION',
     'context_tokens_of',
@@ -2024,7 +2068,6 @@ __all__ = [
     'SW_HISTORY_WAIT_S',
     'sw_history',
     'PERMISSION_GUARD_DIALOGUE_WINDOW',
-    'REPLY_WATCH_SCHEDULE',
     'POST_TURN_CHECK_MAX_ROUNDS',
     'LANGUAGE_DETECTION_USER_LINE_COUNT',
     'RECENT_HISTORY_FILE_WINDOW_HOURS',
@@ -2069,6 +2112,7 @@ __all__ = [
     '_ATTACHMENT_PDF_INLINE_CHAR_BUDGET',
     '_uploads_dir',
     '_save_attachment_to_uploads',
+    'attachments_line',
     '_attachment_to_blocks',
     '_usable_dialogue_lines',
     '_recent_usable_lines',

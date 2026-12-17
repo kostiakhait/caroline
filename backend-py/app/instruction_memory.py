@@ -47,7 +47,9 @@ class Instruction:
 
 
 def _path(workspace_dir: str) -> Path:
-    return Path(workspace_dir) / "instruction_memory.json"
+    from app import tab_profile      # a tab with a profile of its own keeps its own standing instructions
+
+    return Path(tab_profile.state_dir(workspace_dir)) / "instruction_memory.json"
 
 
 def load_instructions(workspace_dir: str) -> list[Instruction]:
@@ -114,10 +116,11 @@ def clamp_priority(value: object) -> int:
         return DEFAULT_PRIORITY
 
 
-def add_instruction(workspace_dir: str, text: str, priority: object = None) -> tuple[Instruction, list[Instruction], bool]:
+def add_instruction(workspace_dir: str, text: str, priority: object = None, same_as: str | None = None) -> tuple[Instruction, list[Instruction], bool]:
     """Returns (the stored instruction, whatever it pushed out, whether it was already there). The
     same instruction stated again (same text up to case/punctuation) is not duplicated: its use_count
-    rises and its priority becomes the higher of the two."""
+    rises and its priority becomes the higher of the two. `same_as`: the id of a stored one that says this in
+    other words (judged by the caller); it counts as the same."""
     text = " ".join((text or "").split())[:MAX_ITEM_CHARS]
     if not text:
         raise ValueError("An instruction needs text.")
@@ -125,7 +128,7 @@ def add_instruction(workspace_dir: str, text: str, priority: object = None) -> t
     items = load_instructions(workspace_dir)
     now = time.time()
     key = _normalized(text)
-    existing = next((i for i in items if _normalized(i.text) == key), None)
+    existing = next((i for i in items if i.id == same_as or _normalized(i.text) == key), None)
     if existing is not None:
         existing.use_count += 1
         existing.last_used_at = now
@@ -161,6 +164,9 @@ def forget_instruction(workspace_dir: str, instruction_id: str) -> bool:
     if len(kept) == len(items):
         return False
     _save(workspace_dir, kept)
+    from app import notification_policy
+
+    notification_policy.forget_rule(workspace_dir, instruction_id)    # what the rule set about notifications
     return True
 
 

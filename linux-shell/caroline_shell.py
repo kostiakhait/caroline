@@ -200,10 +200,10 @@ window.chrome = window.chrome || {};
 SHIM_JS += GLYPH_JS.replace("__ORIGIN__", f"http://127.0.0.1:{PAGE_PORT}")
 
 TAB_STRIP_CSS = b"""
-#tab-strip { background-color: #3A3F8F; }
-#tab-strip button { background: transparent; color: white; border: none;
+#tab-strip { background-color: #070B0F; }
+#tab-strip button { background: transparent; color: #E6E1DA; border: none;
   border-radius: 0; padding: 6px 10px; box-shadow: none; }
-#tab-strip button.active { background-color: #4169E1; }
+#tab-strip button.active { background-color: #DC9518; color: #070B0F; }
 #tab-strip button:hover { background-color: alpha(white, 0.08); }
 #tab-strip entry { min-width: 60px; }
 """
@@ -222,10 +222,10 @@ SPLASH_MAX_WAIT_S = 5 * 60.0
 BACKEND_POLL_INTERVAL_S = 1.0
 
 SPLASH_CSS = b"""
-window.splash { background-color: #3A3F8F; }
+window.splash { background-color: #0D1720; }
 #splash-banner { background-color: #000; border-radius: 18px;
   background-size: cover; background-position: center; background-repeat: no-repeat; }
-#splash-text { color: white; }
+#splash-text { color: #E6E1DA; }
 """
 
 
@@ -431,8 +431,8 @@ class SplashWindow:
             # No compositor (confirmed live: WSLg and this test box's Xvfb+
             # openbox both lack one) -- an opaque window with GTK's default
             # light background left "Connecting..." (white text) unreadable.
-            # Falls back to the same indigo used elsewhere in the UI
-            # (TabStrip's own #3A3F8F) rather than trying for transparency
+            # Falls back to the same dark navy used elsewhere in the UI
+            # (chat.css --bg) rather than trying for transparency
             # that isn't actually available.
             self.window.get_style_context().add_class("splash")
         self.window.connect("button-press-event", lambda *_a: self.dismiss())

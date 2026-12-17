@@ -70,6 +70,16 @@ public static class AlphaCompositor
     public static byte[]? LoadFrameMask(XcfaFile file, XcfaSegment segment, int frameIndex, int outW, int outH)
     {
         if (segment.BgFrames is null || frameIndex >= segment.BgFrames.Length) return null;
-        return Frame.DecodeMaskPng(file.ReadFrameBgMask(segment, frameIndex), outW, outH);
+        if (file.Catalog.MaskBox is not { } box)
+            return Frame.DecodeMaskPng(file.ReadFrameBgMask(segment, frameIndex), outW, outH);
+
+        // .fxa: the stored mask covers the face box; outside it the base mask applies. Put together at the full
+        // size and only then resampled, so the box gets the same pixels as a mask stored for the whole frame.
+        if (segment.BgFrames[frameIndex].Size == 0) return null;
+        var canvas = Frame.DecodeMaskPng(file.ReadBaseBgMask(), box.FullW, box.FullH);
+        var part = Frame.DecodeMaskPng(file.ReadFrameBgMask(segment, frameIndex), box.W, box.H);
+        for (var y = 0; y < box.H; y++)
+            Array.Copy(part, y * box.W, canvas, (box.Y + y) * box.FullW + box.X, box.W);
+        return box.FullW == outW && box.FullH == outH ? canvas : Frame.ResampleMask(canvas, box.FullW, box.FullH, outW, outH);
     }
 }

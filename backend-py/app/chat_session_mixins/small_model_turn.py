@@ -7,6 +7,7 @@ class SmallModelTurnMixin:
     def _start_small_model_turn(self, text: str, attachments: list[Any], is_real_user: bool, is_voice: bool, suppress_narration: bool = False,
                                 request_text: str | None = None, relay: bool = False) -> None:
         self.small_model_turn_is_real_user = is_real_user
+        self._take_owed_content(is_real_user, new_turn=True)
         # Bug fix (2026-10-28), confirmed live ("вкладка 2, нет нарратора", a typed request answered by sw
         # after the tab switched from claude): submit() hands every sw turn to _route_sw_turn BEFORE it
         # sets current_turn_suppress_narration, so a proactive nudge from the claude days of the tab
@@ -21,6 +22,8 @@ class SmallModelTurnMixin:
         # out with isVoice=False and was never spoken or animated, voice turn or not.
         self.turn_is_voice = is_voice
         log_event("engine", "small_model_turn_attempting", tab_id=self.tab_id, text_len=len(text), is_real_user=is_real_user)
+        self._begin_turn_matter({"memory_advice_for": text if is_real_user else None,
+                                 "message": {"message": {"content": [{"type": "text", "text": text}]}}})
         model_text = text
         if attachments:
             # Saved to workspace/uploads/ like the SDK path does, so tools can open the file by path.
@@ -169,6 +172,7 @@ class SmallModelTurnMixin:
                 block = await memory_block(text, recent_dialogue_lines[-6:], self.tab_id)
                 if block:
                     text = f"{text}\n\n{block}"
+                self._queue_split_parts()
             fast = None
             start_tier = None
             # Fast lane (2026-10-10 prototype, see small_model_engine.try_fast_answer):
@@ -359,9 +363,13 @@ class SmallModelTurnMixin:
                 text = translated
         # Same rule as the SDK path (_translate_wire_visible_text): a reply to an internal message (a finished background
         # task, a check) that only repeats what the user was told a moment ago is not shown.
-        if not silent and not self.small_model_turn_is_real_user and self._recent_repeat_of(text):
+        if not silent and await self._only_repeats(text, self.small_model_turn_is_real_user):
             silent = True
             log_event("engine", "repeat_reply_suppressed", tab_id=self.tab_id, text=text[:300], engine="sw")
+        if not silent:
+            left = await self._without_repeated_reminders(text, self.small_model_turn_is_real_user)
+            silent = not left
+            text = left or text
         # Per explicit instruction (2026-10-11): re-evaluate the permission
         # guard on every outbound message -- see _check_permission_guard's
         # own docstring for why this runs here too, not just in submit().

@@ -16,7 +16,7 @@ public enum ViewerOutcome { Saved, Cancelled, Closed, Error }
 /// query string (see ShowOffice()).</summary>
 public sealed record OfficeEditorConfig(
     string DocumentType, string FileType, bool Editable, string Key,
-    string DocumentUrl, string OnlyofficeUrl, string Title, string? CallbackUrl);
+    string DocumentUrl, string OnlyofficeUrl, string Title, string? CallbackUrl, string? Token = null);
 
 /// <summary>
 /// Caroline's own floating window for showing a photo/video or editing a
@@ -190,12 +190,12 @@ public partial class DocumentViewerWindow : Window
         _kind = "login";
         _onLoginDone = onLoginDone;
         TitleText.Text = "Log in to SquirrelWisdom";
-        // A compact modal sized by its content, white like the chat window it sits on top of -- not the 900x700 viewer.
+        // A compact modal sized by its content, dark like the chat window it sits on top of -- not the 900x700 viewer.
         Width = 380;
         SizeToContent = SizeToContent.Height;
         ResizeMode = ResizeMode.NoResize;
         WindowStartupLocation = WindowStartupLocation.CenterOwner;
-        ContentHost.Background = System.Windows.Media.Brushes.White;
+        ContentHost.Background = new System.Windows.Media.SolidColorBrush(System.Windows.Media.Color.FromRgb(0x0D, 0x17, 0x20));
         ShowLogin(loginError, noAiAtAll);
     }
 
@@ -427,7 +427,8 @@ public partial class DocumentViewerWindow : Window
                 $"title={System.Net.WebUtility.UrlEncode(config.Title)}",
                 $"documentUrl={System.Net.WebUtility.UrlEncode(config.DocumentUrl)}",
                 $"onlyofficeUrl={System.Net.WebUtility.UrlEncode(config.OnlyofficeUrl)}",
-                config.CallbackUrl != null ? $"callbackUrl={System.Net.WebUtility.UrlEncode(config.CallbackUrl)}" : "");
+                config.CallbackUrl != null ? $"callbackUrl={System.Net.WebUtility.UrlEncode(config.CallbackUrl)}" : "",
+                config.Token != null ? $"token={System.Net.WebUtility.UrlEncode(config.Token)}" : "");
             webView.Source = new Uri($"https://caroline.local/office_editor.html?{query}");
         }
         catch (Exception ex)

@@ -30,9 +30,14 @@ from app.secret_store import decrypt_text_from_file, encrypt_text_to_file
 from app.workspace_dir import WORKSPACE_DIR
 
 VAULT_FOLDER = "Caroline:Vault"
-FIELDS = ("password", "imapHost", "imapPort", "smtpHost", "smtpPort")
-# What a call cannot run without; the ports have defaults on the server side.
-REQUIRED = ("password", "imapHost")
+FIELDS = ("password", "imapHost", "imapPort", "smtpHost", "smtpPort", "user", "imapSecurity",
+          "popHost", "popPort", "popSecurity")
+
+
+def complete(creds: dict[str, Any] | None) -> bool:
+    """What a call cannot run without: the password and a server to read from (IMAP, or POP3 for a mailbox that has
+    nothing else). The ports have defaults on the server side."""
+    return bool(creds) and bool(creds.get("password")) and bool(creds.get("imapHost") or creds.get("popHost"))
 
 _background: set[asyncio.Task[Any]] = set()   # strong references: a bare task may be collected mid-way
 
@@ -122,21 +127,21 @@ async def fill(args: dict[str, Any]) -> dict[str, Any]:
     them out. Only for a call that names an address; one that gives everything
     itself is returned as it is."""
     address = (args.get("address") or "").strip()
-    if not address or all(args.get(k) not in (None, "") for k in REQUIRED):
+    if not address or complete(args):
         return args
     kept = load_local(address)
     source = "local"
-    if not kept or any(kept.get(k) in (None, "") for k in REQUIRED):
+    if not complete(kept):
         try:
             _note_id, kept = await _find_vault_note(address)
             source = "notes"
         except Exception as exc:  # noqa: BLE001 -- Notes unavailable: say what is missing below
             log_event("plugin:email", "credentials_vault_read_failed", address=address, error=str(exc)[:200])
             kept = None
-    if not kept or any(kept.get(k) in (None, "") for k in REQUIRED):
+    if not complete(kept):
         raise ValueError(
             f"No saved credentials for {address} (none kept locally, no \"{vault_title(address)}\" note in Notes). "
-            "Ask the user for this mailbox's password and IMAP/SMTP servers."
+            "Ask the user for this mailbox's password (email_discover finds its servers)."
         )
     log_event("plugin:email", "credentials_filled", address=address, source=source)
     return {**{k: v for k, v in kept.items() if k in FIELDS}, **{k: v for k, v in args.items() if v not in (None, "")}}
@@ -148,7 +153,7 @@ def remember_after_success(args: dict[str, Any]) -> None:
     to Notes and memory in the background."""
     address = (args.get("address") or "").strip()
     creds = _creds_of(args)
-    if not address or any(creds.get(k) in (None, "") for k in REQUIRED):
+    if not address or not complete(creds):
         return
     if load_local(address) == creds:
         return

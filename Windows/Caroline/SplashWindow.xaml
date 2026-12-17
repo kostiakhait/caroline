@@ -20,8 +20,8 @@
                 <ImageBrush x:Name="PhotoBrush" Stretch="UniformToFill" />
             </Border.Background>
         </Border>
-        <TextBlock x:Name="ConnectingText" Text="Connecting..." Foreground="White" FontSize="16"
-                   FontFamily="Segoe UI" HorizontalAlignment="Center" Margin="0,12,0,0">
+        <TextBlock x:Name="ConnectingText" Text="Connecting..." Foreground="#E6E1DA" FontSize="16"
+                   FontFamily="IBM Plex Sans Condensed, Arial Narrow, Segoe UI" HorizontalAlignment="Center" Margin="0,12,0,0">
             <TextBlock.Effect>
                 <DropShadowEffect Color="Black" BlurRadius="8" ShadowDepth="0" Opacity="0.8" />
             </TextBlock.Effect>

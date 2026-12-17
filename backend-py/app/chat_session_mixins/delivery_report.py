@@ -20,6 +20,8 @@ class DeliveryReportMixin:
     def _dr_wrap_send(self, send):
         async def recording_send(envelope):
             result = await send(envelope)
+            if getattr(self, "window_detached", False):
+                return result  # no window got it (the tab is closed, the session goes on): not "shown", not "delivered"
             try:
                 if self._dr is not None:
                     self._dr.note_sent(envelope)
@@ -126,6 +128,89 @@ class DeliveryReportMixin:
             return bool(recent) and delivery_report.is_duplicate(text, recent[-6:])
         except Exception:  # noqa: BLE001
             return False
+
+    REPEAT_JUDGE_WINDOW_S = 60.0
+
+    async def _says_nothing_new(self, text: str, window_s: float | None = None) -> bool:
+        """For a message of an internal turn that closely follows a reply (or while a newer message of the user
+        waits): does it only repeat, in other words, what he was just shown (reply.repeat.check)?"""
+        if getattr(self, "headless", False):
+            return False
+        try:
+            from app import dialogue_log
+            from app.microagents.reply_repeat_check import says_nothing_new
+
+            window = window_s or (600.0 if getattr(self, "_held_user_messages", None) else self.REPEAT_JUDGE_WINDOW_S)
+            cutoff = (time.time() - window) * 1000
+            recent = [e["text"] for e in dialogue_log.read_entries(self.workspace_dir, self.tab_id)
+                      if e.get("role") == dialogue_log.ASSISTANT and e.get("kind") in (dialogue_log.SHOWN, dialogue_log.REPORT)
+                      and e.get("ms", 0) >= cutoff]
+            return bool(recent) and await says_nothing_new("\n\n".join(recent[-4:]), text)
+        except Exception:  # noqa: BLE001
+            return False
+
+    def _owe_content(self) -> None:
+        """A check found that the user did not get content the turn owed (the delivery-completeness note, the post-turn
+        verdict "up"): the turn that answers it is told by this mark that its reply is that content, never a repeat."""
+        self._content_owed = True
+
+    def _take_owed_content(self, is_real_user: bool, new_turn: bool) -> None:
+        """Called by every submit, on both engines: a new turn starts unmarked; an internal note that a check asked for
+        marks the turn it starts or joins."""
+        if new_turn:
+            self._turn_owes_content = False
+        if not is_real_user and self.__dict__.pop("_content_owed", False):
+            self._turn_owes_content = True
+
+    def _shows_new_draft(self, text: str) -> bool:
+        """True when `text` shows a draft (a quoted run) that no message of the last day showed: a draft is new content
+        even when it is made of words the user was just shown."""
+        from app import dialogue_log
+        from app.own_identity_gate import shows_new_draft
+
+        return shows_new_draft(text, dialogue_log.shown_texts(self.workspace_dir, self.tab_id, 24 * 3600))
+
+    async def _only_repeats(self, text: str, real_user_turn: bool) -> bool:
+        """Whether a reply is withheld as a repeat of what the user was just shown. Never the answer to the user's own
+        message, never the content a check found missing, never a draft not shown yet (2026-12-10, live: a letter the
+        owner dictated in three points was written three times and withheld every time, because the acknowledgements of
+        those points had the same words, while the completeness check kept asking for it). Equal words alone do not
+        make a repeat: they are only a reason to ask reply.repeat.check, which knows a draft is new."""
+        if real_user_turn or getattr(self, "headless", False):
+            return False
+        if getattr(self, "_turn_owes_content", False):
+            log_event("engine", "repeat_check_skipped_owed_content", tab_id=self.tab_id)
+            return False
+        try:
+            if self._shows_new_draft(text):
+                log_event("engine", "repeat_check_skipped_new_draft", tab_id=self.tab_id)
+                return False
+        except Exception:  # noqa: BLE001
+            pass
+        if self._recent_repeat_of(text):
+            return await self._says_nothing_new(text, window_s=self.REPEAT_WINDOW_S)
+        return await self._says_nothing_new(text)
+
+    async def _without_repeated_reminders(self, text: str, real_user_turn: bool) -> str:
+        """`text` without reminders of questions already waiting (app/open_questions.py); "" when nothing is left."""
+        if getattr(self, "headless", False):
+            return text
+        if getattr(self, "_turn_owes_content", False):
+            # The content a check found missing is shown whole: the reminder judge cut the body out of an unquoted
+            # letter, judging its paragraphs one by one (2026-12-10).
+            log_event("engine", "reminder_check_skipped_owed_content", tab_id=self.tab_id)
+            return text
+        try:
+            from app.open_questions import without_repeated_reminders
+
+            asked = (getattr(self, "last_real_user_question", "") or "") if real_user_turn else ""
+            left = await without_repeated_reminders(self.workspace_dir, self.tab_id, text, asked)
+        except Exception as exc:  # noqa: BLE001
+            log_event("engine", "open_question_check_failed", tab_id=self.tab_id, error=str(exc)[:200])
+            return text
+        if left != text:
+            log_event("engine", "repeated_reminder_removed", tab_id=self.tab_id, text=text[:300], left=left[:300])
+        return left
 
     def _dr_earlier_messages(self, record: delivery_report.TurnRecord) -> list[str]:
         """What the user has already been shown: this turn's messages and the recent ones from the exact dialogue record

@@ -110,10 +110,12 @@ def since_cursor(store: dict[str, Any], device_id: str) -> int | None:
     return int(value) if value else None
 
 
-def merge_messages(store: dict[str, Any], device_id: str, phone_number: str | None, incoming: list[dict[str, Any]]) -> int:
+def merge_messages(store: dict[str, Any], device_id: str, phone_number: str | None, incoming: list[dict[str, Any]],
+                   added_out: list[dict[str, Any]] | None = None) -> int:
     """Merges `incoming` (one device's dump-response message list) into
     that device's own bucket, deduped. Returns how many were genuinely new
-    (for logging) -- store itself is what callers persist via save_store."""
+    (for logging) -- store itself is what callers persist via save_store.
+    `added_out` collects the genuinely new messages themselves."""
     bucket = _bucket(store, device_id, phone_number)
     seen = {(m.get("threadId"), m.get("date"), m.get("type"), m.get("body")) for m in bucket["messages"]}
     added = 0
@@ -124,6 +126,8 @@ def merge_messages(store: dict[str, Any], device_id: str, phone_number: str | No
             continue
         seen.add(key)
         bucket["messages"].append(msg)
+        if added_out is not None:
+            added_out.append(msg)
         added += 1
         date = msg.get("date")
         if isinstance(date, (int, float)) and date > max_date:

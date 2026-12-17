@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 from app.chat_session_shared import *  # noqa: F401,F403 -- see that module's own header
-from app import action_ledger, product_role, skills
+from app import action_ledger, product_role, skills, tab_profile
 
 
 class EngineLifecycleMixin:
@@ -471,16 +471,66 @@ class EngineLifecycleMixin:
             item = self.queue.pop(0)
             self._input_preparing = True
             self.turn_is_voice = self.turn_is_voice or item["is_voice"]
+            self._begin_turn_matter(item)
             self._rung_advice_begin(item)    # runs alongside the memory advisor; _ladder_before_yield waits for it
             if item.get("memory_advice_for"):
+                self._glue_kept_memory(item)
                 await self._glue_memory_advice(item)
                 await self._glue_library_advice(item)
             self._glue_context_recovery(item)
+            self._glue_instruction_update(item)
             self._dr_begin(item)
             await self._ladder_before_yield(item)
             self._inflight_begin()
             self._input_preparing = False
             yield item["message"]
+    def _begin_turn_matter(self, item: dict[str, Any]) -> None:
+        """Which matter what Caroline says in this turn is filed under (app/dialogue_log.py): a message of the owner waits
+        for the router (app/memory_advisor.py); a report, a digest or a reminder is its own matter (app/turn_matter.py);
+        a continuation of the turn in progress keeps the one it has."""
+        try:
+            from app import dialogue_log, turn_matter
+
+            if item.get("ladder_continuation"):
+                return
+            if item.get("memory_advice_for"):
+                dialogue_log.set_current_matter(self.tab_id)
+                return
+            text = "\n".join(str(b.get("text") or "") for b in item["message"]["message"]["content"]
+                             if isinstance(b, dict) and b.get("type") == "text" and not str(b.get("text") or "").startswith("[Sent: "))
+            dialogue_log.set_current_matter(self.tab_id, *turn_matter.of_internal(text))
+        except Exception as exc:  # noqa: BLE001 -- the record goes on without a matter
+            log_event("engine", "turn_matter_failed", tab_id=self.tab_id, error=str(exc)[:200])
+
+    def _queue_split_parts(self) -> None:
+        """A message of several tasks (app/memory_advisor.py route_block): the turn under way does the first; each other
+        part is submitted as the owner's own message, a turn of its own, already routed to its matter."""
+        try:
+            from app.memory_advisor import hint_route, take_split_parts
+
+            for part in take_split_parts(self.tab_id):
+                text = str(part.get("text") or "").strip()
+                if not text or self.ended:
+                    continue
+                hint_route(self.tab_id, text, part)
+                log_event("engine", "split_part_queued", tab_id=self.tab_id, matter=str(part.get("matter") or "")[:80],
+                          text_len=len(text))
+                self.submit(text, [], is_real_user=True, is_voice=self.turn_is_voice)
+        except Exception as exc:  # noqa: BLE001 -- the parts are lost to this turn only; logged
+            log_event("engine", "split_parts_failed", tab_id=self.tab_id, error=str(exc)[:200])
+
+    def _glue_instruction_update(self, item: dict[str, Any]) -> None:
+        """The system prompt is built when the engine connects; a standing rule stored or withdrawn after that (in
+        this tab or another) reaches the running engine as a block of the next message."""
+        current = instruction_memory_system_prompt_clause(self.workspace_dir)
+        if current == getattr(self, "_instructions_in_prompt", current):
+            return
+        self._instructions_in_prompt = current
+        block = current or "Your owner has withdrawn every standing instruction listed before."
+        item["message"]["message"]["content"].append(
+            {"type": "text", "text": _SYNTHETIC_TURN_MARKER + "The standing instructions have changed. " + block}
+        )
+
     def _result_precedes_pending_input(self) -> bool:
         """True: the ResultMessage just received ends an EARLIER CLI turn, while input of the pending turn is still
         queued or being prepared. See _input_preparing's own __init__ comment."""
@@ -490,6 +540,20 @@ class EngineLifecycleMixin:
         if stale:
             log_event("engine", "result_precedes_pending_input", tab_id=self.tab_id, queued=len(self.queue), preparing=self._input_preparing)
         return stale
+    def _late_note_must_wait(self) -> bool:
+        """True once late information has no answer to go into: a newer message of the user is waiting, or a reply
+        has gone out and no tool is still working."""
+        return bool(getattr(self, "_held_user_messages", None)) or (
+            bool(getattr(self, "real_user_turn_answered", False)) and not getattr(self, "_pending_tool_calls", None))
+
+    def _glue_kept_memory(self, item: dict[str, Any]) -> None:
+        """What memory found too late for an earlier message goes with this one."""
+        from app.memory_advisor import take_kept
+
+        block = take_kept(self.tab_id)
+        if block:
+            item["message"]["message"]["content"].append({"type": "text", "text": _SYNTHETIC_TURN_MARKER + block})
+
     async def _glue_memory_advice(self, item: dict[str, Any]) -> None:
         """The memory advisor (app/memory_advisor.py) for a real user message of the Claude/Codex engines: the
         block goes in as one more text block of the message. Never raises -- the message goes on unchanged."""
@@ -510,6 +574,7 @@ class EngineLifecycleMixin:
                 lookup.add_done_callback(lambda task: self._deliver_late_memory(task, question))
                 return
             block = lookup.result()
+            self._queue_split_parts()
             log_event("engine", "memory_advisor_glue_timing", tab_id=self.tab_id, dialogue_read_ms=dialogue_ms,
                       total_ms=round((time.monotonic() - started) * 1000), block_chars=len(block))
             if block:
@@ -522,9 +587,18 @@ class EngineLifecycleMixin:
         has ended is not reopened for it (each reopening re-reads the whole context and tends to repeat the reply)."""
         if task.cancelled() or task.exception() is not None:
             return
+        self._queue_split_parts()
         block = task.result()
-        if not block or self.ended or not self.turn_pending or self.last_real_user_question != question:
+        if not block or self.ended:
             log_event("engine", "memory_advisor_late_dropped", tab_id=self.tab_id, block_chars=len(block or ""))
+            return
+        if not self.turn_pending or self.last_real_user_question != question or self._late_note_must_wait():
+            # Its reply is out (or a newer message waits): handing it over now would open a second answer to an old
+            # message (2026-11-30). It goes with the next message instead.
+            from app.memory_advisor import keep_for_next
+
+            keep_for_next(self.tab_id, block)
+            log_event("engine", "memory_advisor_late_kept", tab_id=self.tab_id, block_chars=len(block))
             return
         self.inject_proactive(
             "[The memory look-up for the user's latest message finished after you got it. Use it in the reply you are "
@@ -538,7 +612,7 @@ class EngineLifecycleMixin:
         try:
             from app.library_advisor import enabled, library_block
 
-            if not enabled():
+            if not enabled(self.tab_id):
                 return
             dialogue = await asyncio.to_thread(
                 _read_recent_dialogue_lines, self.last_saved_session_id, self.tab_id, self.workspace_dir, 6,
@@ -550,12 +624,17 @@ class EngineLifecycleMixin:
         except Exception as exc:  # noqa: BLE001
             log_event("engine", "library_advisor_glue_failed", tab_id=self.tab_id, error=str(exc)[:200])
     # edition:end
+    def _remember_instructions_in_prompt(self) -> str:
+        self._instructions_in_prompt = instruction_memory_system_prompt_clause(self.workspace_dir)
+        return self._instructions_in_prompt
+
     async def _run_loop(self) -> None:
         set_send(lambda message: self.send(message))
         set_tab_id(self.tab_id)
         set_inject_proactive(lambda text, attachments=None: self.inject_proactive(text, attachments))
         register_inject_proactive(self.tab_id, lambda text, attachments=None: self.inject_proactive(text, attachments))
         register_permission_blocker(self.tab_id, self._on_permission_block_checked)
+        register_permission_peek(self.tab_id, lambda: self.pending_unapproved_action)
         register_send_action_guard(self.tab_id, self._check_action_before_send)
         register_file_transfer_guard(self.tab_id, self._check_file_transfer)
         register_action_closer(self.tab_id, self._on_action_send_completed)
@@ -763,7 +842,7 @@ class EngineLifecycleMixin:
                 self._recent_24h_dialogue_file_path = str(_recent_24h_dialogue_path(self.workspace_dir, self.tab_id))
                 self._schedule_recent_24h_dialogue_refresh()
 
-                mcp_servers = build_mcp_servers()
+                mcp_servers = build_mcp_servers(self.tab_id)
                 # Dynamic backstop (2026-09-22), zero hardcoded names or
                 # keywords -- see compute_foreign_tool_overlap's own
                 # docstring. What THIS turn disallows is exactly what the
@@ -776,12 +855,12 @@ class EngineLifecycleMixin:
                 self._system_prompt_language = current_language_name(self.tab_id)
                 system_prompt_parts = [
                     persona_system_prompt_append(get_persona(self.workspace_dir)),
-                    product_role.role_clause(),  # opt-in: CAROLINE_PRODUCT_ROLE_FILE, set only by a host of one product (app/product_role.py)
+                    product_role.role_clause(self.tab_id),  # opt-in: CAROLINE_PRODUCT_ROLE_FILE, set only by a host of one product (app/product_role.py)
                     owner_profile_system_prompt_clause(get_owner_profile(self.workspace_dir)),
-                    instruction_memory_system_prompt_clause(self.workspace_dir),
-                    working_memory_system_prompt_clause(load_working_memory(self.workspace_dir)),
-                    action_ledger.system_prompt_clause(self.workspace_dir),
-                    memory_topics_system_prompt_clause(self.workspace_dir, self.tab_id),
+                    self._remember_instructions_in_prompt(),
+                    working_memory_system_prompt_clause(load_working_memory(tab_profile.state_dir(self.workspace_dir, self.tab_id))),
+                    action_ledger.system_prompt_clause(tab_profile.state_dir(self.workspace_dir, self.tab_id)),
+                    memory_topics_system_prompt_clause(tab_profile.state_dir(self.workspace_dir, self.tab_id), self.tab_id),
                     *[fn() for fn in ALWAYS_ON_INSTRUCTIONS],
                     continuity_pointer_instruction(load_tab_continuity_archive(self.workspace_dir, self.tab_id)),
                     recent_dialogue_history_instruction(self._recent_24h_dialogue_file_path),
@@ -835,10 +914,10 @@ class EngineLifecycleMixin:
                     # CAROLINE_NO_NATIVE_TOOLS=1 (a hosted deployment with a fixed tool set, the Ferret editor): the Claude CLI's own
                     # tools for shell and files are switched off; its web tools (WebSearch, WebFetch) stay -- the owner, 2026-11-10: the editor's
                     # Caroline in Claude mode must reach the internet. Unset: nothing changes.
-                    "extra_args": {"strict-mcp-config": None, **({"tools": "WebSearch,WebFetch"} if os.environ.get("CAROLINE_NO_NATIVE_TOOLS") == "1" else {})},
+                    "extra_args": {"strict-mcp-config": None, **({"tools": "WebSearch,WebFetch"} if tab_profile.no_native_tools(self.tab_id) else {})},
                     # Caroline's own definition of the default agent -- carries her rules, which a subagent does
                     # NOT inherit from --append-system-prompt. See agent_definitions.py.
-                    "agents": caroline_agents(),
+                    "agents": caroline_agents(self.workspace_dir),
                     "stderr": _stderr_handler,
                     # Claude's own native auto-compaction handles context
                     # ageing now -- explicitly on, and one long-lived client
@@ -897,7 +976,7 @@ class EngineLifecycleMixin:
                 self._open_tool_calls = {}  # a new stream: no call of the old one can still answer
                 self._input_preparing = False
                 if self.engine_kind == "openai":
-                    self.client = CodexEngine(build_codex_options(self.workspace_dir, system_prompt_append, mcp_servers, resume_session_id))
+                    self.client = CodexEngine(build_codex_options(self.workspace_dir, system_prompt_append, mcp_servers, resume_session_id, self.tab_id))
                 else:
                     options = ClaudeAgentOptions(**options_kwargs)
                     self.client = ClaudeEngine(options)
@@ -1066,6 +1145,21 @@ class EngineLifecycleMixin:
                             self._set_conn_state("limited", limit_text)
                             self.suppress_next_conn_state_reset = True
                             self._schedule_one_shot_followup_check("cc_cli_limit_message", self.turn_is_voice)
+                            continue
+
+                    # --- the CLI's own text ("API Error: ...", a <synthetic> message): a status, never a chat bubble ---
+                    # Owner's rule: what Claude (the CLI) says about itself goes to the status bar, not into the dialogue. Only the
+                    # usage-cap text above and the TYPED engine errors below were caught; an untyped one went through as her reply,
+                    # translated (2026-12-13, live: "API Error: an image in the conversation could not be processed and was removed"
+                    # took the place of the important-mail notice). When the API dropped an image, the turn is done again at once:
+                    # the image is gone from the conversation, so the second try goes through.
+                    if isinstance(message, AssistantMessage) and not message.parent_tool_use_id:
+                        cli_text = cli_own_text(message)
+                        if cli_text:
+                            log_event("engine", "cli_text_to_status", tab_id=self.tab_id, error_kind=message.error, text=cli_text[:500])
+                            self._set_conn_state("engine_error", cli_text[:300], arm_ignore_next_result=True)
+                            if IMAGE_REMOVED_PATTERN.search(cli_text):
+                                self._redo_turn_after_image_removed()
                             continue
 
                     # --- structured rate-limit event ---

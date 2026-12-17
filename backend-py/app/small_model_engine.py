@@ -82,7 +82,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Awaitable, Callable
 
-from app import model_billing, product_role, rung_advice, session_context, skills, sw_tier_stats, tool_groups
+from app import model_billing, product_role, rung_advice, session_context, skills, sw_tier_stats, tab_profile, tool_groups
 from app.durability import load_tab_continuity_archive
 from app.logging_setup import log_event
 from app.model_key_provisioning import get_model_provider_key
@@ -614,7 +614,7 @@ async def _resolve_agentic_with_watchdog(
             if stalled_for > STALL_TIMEOUT_S:
                 attempt_cancel.set()
                 raise _TurnStalled(stalled_for, "stall")
-            if now - started > ABSOLUTE_TURN_TIMEOUT_S and product_role.turn_ceiling_applies():
+            if now - started > ABSOLUTE_TURN_TIMEOUT_S and product_role.turn_ceiling_applies(session_context.get_tab_id()):
                 tracker.cancelled.set()
                 attempt_cancel.set()
                 raise _TurnStalled(now - started, "absolute")
@@ -645,9 +645,11 @@ def _persona_system_message(persona: Persona) -> str:
     else:
         agreement = "Use grammatical forms matching your stated gender when replying in a language that grammatically marks gender."
     bio_line = persona.biography or persona.bio
-    role = product_role.role_text()  # opt-in (app/product_role.py): a host of one product gives her role there instead of "personal assistant"
+    role = product_role.role_text(session_context.get_tab_id())  # opt-in (app/product_role.py): a host of one product gives her role there instead of "personal assistant"
     if role:
         return f"You are {persona.name}, {persona.age}, {persona.gender}.\n{agreement}\n{role}"
+    if not product_role.secretary_duties_apply(session_context.get_tab_id()):
+        return f"You are {persona.name}, {persona.age}, {persona.gender}, the programmer of the user's Ferret games.\n{agreement}"
     return (
         f"You are {persona.name}, {persona.age}, {persona.gender}. {persona.bio}\n"
         f"{bio_line}\n"
@@ -1447,7 +1449,7 @@ async def _run_parallel_stage(
                             f"Branch of step {step_index} (\"{step}\"), attempt {attempt}:\n" + ("\n".join(calls) or "  (no tools were called)")
                         )
                         return True, text.strip()
-                    last_error = "empty reply"
+                    last_error = f"unusable reply ({_unusable_reason(text)}): {text[:1000]!r}"
                 except _FundsExhaustedGivingUp:
                     raise
                 except Exception as exc:  # noqa: BLE001 -- a failed branch is a result, not a turn-ending error
@@ -1547,7 +1549,7 @@ def _with_groups(executor_fn: Callable[[str, dict[str, Any]], str], registry: "T
     return run
 
 
-def build_tool_registry() -> ToolRegistry:
+def build_tool_registry(tab_id: str | None = None) -> ToolRegistry:
     """Every tool every plugin exposes, in OpenAI/Camerlengo format -- per
     explicit instruction, tools are fully shared between this path and the
     SDK path, not a curated subset; see to_openai_tool_def()'s own doc
@@ -1561,13 +1563,13 @@ def build_tool_registry() -> ToolRegistry:
     Confirmed live as the actual cause of a placeholder note being left
     behind while the model told the user it was "preparing" the real one."""
     # Opt-in (the Ferret editor host sets CAROLINE_NO_NATIVE_TOOLS=1; nothing sets it elsewhere): no web search of its own -- only the tools the loaded plugins hand it.
-    _web_search_defs = [] if os.environ.get("CAROLINE_NO_NATIVE_TOOLS") == "1" else list(_WEB_SEARCH_TOOL_DEFS)
+    _web_search_defs = [] if tab_profile.no_native_tools(tab_id) else list(_WEB_SEARCH_TOOL_DEFS)
     tool_defs: list[dict[str, Any]] = list(_OPERATIONS_TOOL_DEFS) + list(_PLAN_TOOL_DEFS) + list(_STAGE_TOOL_DEFS) + _web_search_defs
     lookup: dict[str, tuple[str, PluginTool]] = {}
     tool_instructions: dict[str, str] = {}
     own_plugins: list[dict[str, Any]] = []
     plugins_left: list[Any] = []
-    for plugin in discover_plugins():
+    for plugin in discover_plugins(tab_id):
         plugin_tools_for_summary = []
         allowed = [t for t in plugin.tools if t.name not in _DISALLOWED_TOOL_NAMES]
         plugins_left.append(dataclasses.replace(plugin, tools=allowed))
@@ -1702,8 +1704,8 @@ def _make_executor_fn(
         if on_tool_start is not None:
             try:
                 on_tool_start(name, args)
-            except Exception:  # noqa: BLE001
-                pass
+            except Exception as exc:  # noqa: BLE001
+                log_event("engine", "small_model_on_tool_start_failed", tab_id=tab_id, tool=name, error=str(exc)[:300], error_type=type(exc).__name__)
         if count > REPEATED_CALL_LIMIT:
             log_event("engine", "small_model_repeated_call_detected", tab_id=tab_id, tool=name, args=args, count=count)
             raise NeedsEscalation(f"tool '{name}' called with identical arguments {count} times in a row -- likely a stuck loop")
@@ -1869,7 +1871,14 @@ _CLAUDE_ATTEMPT_QUESTION_RULE = (
     "something over is finished once answered, saved or discussed in words: a reply that does no further work "
     "is OK, and a reply that does MORE than was asked (sends or drafts a message nobody asked for, takes up other "
     "tasks) is not. A task that is blocked outside the assistant's reach (a service down, a usage cap) and says so "
-    "plainly is OK as it stands too."
+    "plainly is OK as it stands too. A reply that says something could not be found, opened or reached is NOT "
+    "finished when the facts above show only a fetch or search that was refused or failed (an HTTP error, a robot "
+    "check, an empty page, a timeout) and no attempt to look in the user's browser (open_app_browser, "
+    "app_browser_navigate): a refused automated request does not show the thing is absent. Escalate it. "
+    "Likewise a reply that says something cannot be done because the assistant's own tools have no function for it "
+    "(\"my tools for X have no way to ...\") is NOT finished when the facts above show no attempt to do it through the "
+    "service itself -- its web interface in the user's browser (open_app_browser, app_browser_navigate), its help or "
+    "API, other tools: a missing tool does not show the service cannot do it. Escalate it."
 )
 
 
@@ -2221,6 +2230,20 @@ def _usable(text: str) -> bool:
             and not looks_like_formalizer_output(text))
 
 
+def _unusable_reason(text: str) -> str:
+    """Why _usable(text) is False, for the log -- the same checks in the same order."""
+    from app.sw_request_spec import looks_like_formalizer_output
+
+    infra = _is_silent_infra_failure(text)
+    if infra:
+        return infra
+    if ESCALATION_SENTINEL in text:
+        return "contains the escalation sentinel"
+    if looks_like_formalizer_output(text):
+        return "looks like the request formalizer's output, not an answer"
+    return "usable"
+
+
 VERIFIER_OK = "OK"
 VERIFIER_FINAL_TAG = "final"
 # A cheaper model asked first, with the same prompt (None: off, as shipped). It can only
@@ -2515,11 +2538,15 @@ def _trace_text(lines: list[str], limit: int) -> str:
     """The last `limit` trace lines: the newest whole, older ones cut once the budget is spent."""
     kept: list[str] = []
     spent = 0
+    # Never dropped silently (2026-12-14): whoever reads this is told the earlier calls exist.
+    omitted = len(lines) - limit
     for line in reversed(lines[-limit:]):
         if spent + len(line) > TRACE_BUDGET_CHARS and len(line) > TRACE_OLD_LINE_CHARS:
             line = line[:TRACE_OLD_LINE_CHARS] + " ..."
         spent += len(line)
         kept.append(line)
+    if omitted > 0:
+        kept.append(f"- ({omitted} earlier tool calls of this request were made before these; not shown here)")
     return "\n".join(reversed(kept))
 
 
@@ -3253,6 +3280,7 @@ def answer_is_in_language(text: str, language: str) -> bool:
 
 async def try_fast_answer(
     workspace_dir: str, persona: Persona, user_text: str, recent_dialogue_lines: list[str], language: str, is_voice: bool,
+    tab_id: str | None = None,
 ) -> tuple[str | None, int | None, str | None]:
     """(answer, None, None) when the fast lane answered; (None, start tier, first
     remark) when it declined -- the tier is 1 for a COMPLEX request, else 0, for
@@ -3266,7 +3294,7 @@ async def try_fast_answer(
     a separate complexity estimator before that; the gate's weak model sent clearly
     multi-step tasks (find an email, summarize it, reply) to the weakest tier, which
     failed them. The fast model was benchmarked best at exactly this decision."""
-    if not FAST_LANE_ENABLED or not product_role.fast_lane_applies() or camerlengo_ai is None:
+    if not FAST_LANE_ENABLED or not product_role.fast_lane_applies(tab_id) or camerlengo_ai is None:
         return None, None, None
     started = time.monotonic()
     try:
@@ -3436,6 +3464,7 @@ async def run_small_model_turn(
     if given, is polled once per resolve_agentic() iteration so a long turn stays
     responsive to what the user says while it runs.
     """
+    session_context.set_tab_id(tab_id)      # this turn's task: the tab's profile (app/tab_profile.py) applies to everything it does
     log_event("engine", "small_model_turn_started", tab_id=tab_id, text_len=len(user_text))
     if camerlengo_ai is None:
         log_event("engine", "small_model_engine_unavailable", tab_id=tab_id)
@@ -3485,13 +3514,13 @@ async def run_small_model_turn(
         "sw", rung_ladder, request, "\n".join(recent_dialogue_lines[-8:]), workspace_dir, tab_id,
     )) if formalize_request and not relay else None
 
-    registry = build_tool_registry()
+    registry = build_tool_registry(tab_id)
     system = "\n\n".join([
         _persona_system_message(persona),
         owner_profile_system_prompt_clause(get_owner_profile(workspace_dir)),
         instruction_memory_system_prompt_clause(workspace_dir),
-        working_memory_system_prompt_clause(load_working_memory(workspace_dir)),
-        memory_topics_system_prompt_clause(workspace_dir, tab_id),
+        working_memory_system_prompt_clause(load_working_memory(tab_profile.state_dir(workspace_dir, tab_id))),
+        memory_topics_system_prompt_clause(tab_profile.state_dir(workspace_dir, tab_id), tab_id),
         _engine_instructions(language),
         _ACT_DO_NOT_ASK_INSTRUCTION,
         _shared_policy_text(workspace_dir, tab_id),
@@ -3543,14 +3572,19 @@ async def run_small_model_turn(
     # tier on escalation so it continues instead of redoing them. Cleared after each
     # handoff so no tier ever receives the same calls twice.
     tier_trace: list[str] = []
+    # Every real tool call of the whole turn, across all tiers, never cleared (2026-12-14).
+    # tier_trace is emptied at each handoff, so the last verification pass -- run when no
+    # tier produced a usable answer -- saw an empty trace and told the user "no tool calls
+    # were made" after 47 real ones (p-new-kingdom-tournament, 01:17). That pass gets this.
+    turn_trace: list[str] = []
 
     def emit(line: str) -> None:
         # Real facts for the narrator (see ChatSession.on_activity). Never lets a failure reach the turn.
         if on_activity:
             try:
                 on_activity(line)
-            except Exception:  # noqa: BLE001
-                pass
+            except Exception as exc:  # noqa: BLE001
+                log_event("engine", "small_model_on_activity_failed", tab_id=tab_id, error=str(exc)[:300], error_type=type(exc).__name__)
 
     # Ported from a teammate's branch (afb8e0f): a fact when a tool call
     # STARTS, not only once it returns -- live, the model's own thinking
@@ -3587,6 +3621,7 @@ async def run_small_model_turn(
             args = json.dumps(evt.get("args") or {}, ensure_ascii=False, default=str)[:300]
             emit(f"Tool call {evt.get('name')} (arguments: {args[:120]}); result: {str(evt.get('result', ''))[:160]}")
             tier_trace.append(_trace_line(evt.get("name"), args, evt.get("result", "")))
+            turn_trace.append(tier_trace[-1])
             tracker.recent_calls.append(_trace_line(evt.get("name"), args, str(evt.get("result", ""))[:200]))
             del tracker.recent_calls[:-20]
             # Readable, not the raw JSON text: what sw.result.facts quotes from (see its own docstring).
@@ -3798,6 +3833,7 @@ async def run_small_model_turn(
         current_model["name"] = model
         current_model["reasoning"] = TIER_REASONING_EFFORT[min(index, len(TIER_REASONING_EFFORT) - 1)]
         candidate = ""
+        tier_failure: str | None = None  # set when the attempt raised: the log names that, not "empty reply"
         try:
             candidate = await _call_with_funds_wait(
                 lambda: _resolve_agentic_with_watchdog(
@@ -3832,8 +3868,10 @@ async def run_small_model_turn(
             return _answer(_funds_exhausted_final_answer(exc.reason))
         except NeedsEscalation as exc:
             log_event("engine", "small_model_tier_escalation_mechanical", tab_id=tab_id, tier=index, model=model, reason=exc.reason)
+            tier_failure = f"mechanical escalation: {exc.reason}"
         except Exception as exc:  # noqa: BLE001 -- the cascade must never raise into chat
             log_event("engine", "small_model_tier_failed", tab_id=tab_id, tier=index, model=model, error=str(exc), error_type=type(exc).__name__)
+            tier_failure = f"{type(exc).__name__}: {str(exc)[:300]}"
 
         if _usable(candidate):
             log_event("engine", "small_model_tier_answered", tab_id=tab_id, tier=index, model=model, text_len=len(candidate), text=candidate)
@@ -3843,8 +3881,8 @@ async def run_small_model_turn(
             if on_candidate is not None:
                 try:
                     on_candidate(candidate)
-                except Exception:  # noqa: BLE001 -- a head start must never cost the turn
-                    pass
+                except Exception as exc:  # noqa: BLE001 -- a head start must never cost the turn
+                    log_event("engine", "small_model_on_candidate_failed", tab_id=tab_id, error=str(exc)[:300], error_type=type(exc).__name__)
             can_escalate = index < len(tiers) - 1
             can_deescalate = index > 0 and deescalations_used < MAX_DEESCALATIONS
             try:
@@ -3927,6 +3965,11 @@ async def run_small_model_turn(
             continue
 
         emit(f"Tier {index + 1} ({model}) did not manage; moving on to the next tier.")
+        # What the tier returned and why it was thrown away -- until 2026-12-14 this was
+        # dropped without a trace, so a model call that failed or answered unusably left
+        # nothing in the log to diagnose.
+        log_event("engine", "small_model_tier_candidate_unusable", tab_id=tab_id, tier=index, model=model,
+                  reason=tier_failure or _unusable_reason(candidate), text_len=len(candidate), text=candidate[:1000])
         log_event("engine", "small_model_tier_escalating", tab_id=tab_id, tier=index, model=model, trace_calls=len(tier_trace))
         if tier_trace:
             messages.append({"role": "user", "content": _continuation_note(tier_trace)})
@@ -3946,10 +3989,13 @@ async def run_small_model_turn(
         # mechanically) -- one last, non-escalating, non-de-escalating verification
         # pass so the user still gets a real, honest answer instead of silence.
         try:
-            verified_text, _ = await verify_candidate(final_text, can_escalate=False, can_deescalate=False, trace=tier_trace)
+            verified_text, _ = await verify_candidate(final_text, can_escalate=False, can_deescalate=False, trace=turn_trace)
         except _FundsExhaustedGivingUp as exc:
             log_event("engine", "small_model_funds_exhausted_giving_up", tab_id=tab_id, tier=None, model=None, reason=exc.reason)
             return _answer(_funds_exhausted_final_answer(exc.reason))
+        if not _usable(verified_text):
+            log_event("engine", "small_model_final_pass_unusable", tab_id=tab_id, text_len=len(verified_text),
+                      reason=_unusable_reason(verified_text), text=verified_text[:1000])
         final_text = verified_text if _usable(verified_text) else _UNAVAILABLE_ANSWER
 
     log_event("engine", "small_model_turn_answered", tab_id=tab_id, text_len=len(final_text))

@@ -44,9 +44,22 @@ seeded by skills_seed.py and read by every engine through app/skills.py
 
 from __future__ import annotations
 
+import functools
+
 import os
 import sys
 from pathlib import Path
+
+
+def _secretary_only(instruction):
+    """A rule about mail and sending: empty for the Ferret programmer, who has neither."""
+    @functools.wraps(instruction)
+    def wrapped() -> str:
+        from app import product_role
+
+        return instruction() if product_role.secretary_duties_apply() else ""
+
+    return wrapped
 
 
 def bundled_python_exe() -> str:
@@ -246,12 +259,12 @@ def complex_task_execution_instruction_for_sw() -> str:
         "of your own, so do it yourself as one declared, trackable step rather than skipping declare_plan "
         "because the work doesn't look mechanical.\n"
         "- Smaller or sequential steps -- declare_plan with a \"sequential\" stage and call mark_step_done right "
-        "after each one actually finishes; this is what tracks real progress for you, the same role TodoWrite "
-        "plays for the CLI engine.\n"
+        "after each one actually finishes; this is what tracks real progress for you.\n"
         + closing
     )
 
 
+@_secretary_only
 def no_unrequested_send_confirmation_instruction() -> str:
     """Per explicit instruction (2026-10-13), a real live incident: asked to
     write and send an email, Caroline stopped to ask "does this text and
@@ -489,7 +502,20 @@ def reuse_known_methods_instruction() -> str:
         "is not a tool, so never conclude it is unreachable because no tool carries its name: it is reached "
         "through the embedded browser (open_app_browser / app_browser_*), often already open and signed in as "
         "the user -- reuse that window. Saying you cannot do what you did earlier in the same session is a "
-        "serious error."
+        "serious error.\n"
+        "YOUR TOOLS ARE NOT THE SERVICE. When your tools for a service (a messenger, mail, a portal, an app) have no "
+        "function for what is asked, that shows only what your tools lack, not what the service can do. Before you "
+        "say it cannot be done, find out how the service itself does it and do it that way: open the service's web "
+        "interface in the embedded browser (open_app_browser / app_browser_*, signed in as the user or as you), find "
+        "the feature there and use it; look at the service's help or API; try your other tools (scripts, web "
+        "requests). Say it is impossible only after that, naming what you tried and where you looked; when you find "
+        "a way, save it with save_info as described above.\n"
+        "NO TOOL IS NOT NO WAY. The lack of a dedicated tool never ends a task that the web can do: search for it (web "
+        "search, a search engine in your browser), open the site that does it and carry it out there in the embedded "
+        "browser -- a service you have no plugin for, a form, a booking, a calendar, a post, an invitation. Do it, "
+        "rather than report that you have no such function. Your windows stand off screen; bring one on screen only "
+        "when the person must act in it. Whatever goes out in the user's name or spends their money through a web page "
+        "needs the same final text shown and the same yes as through a tool."
     )
 
 
@@ -837,7 +863,10 @@ def vault_security_instruction() -> str:
     return (
         'Never write secrets/passwords/API keys/tokens to local files, chat history, or Skills files -- always '
         'save them as a note in the "Caroline:Vault" Notes folder instead (see the vault-backups skill for the '
-        'exact mechanics, and squirrelwisdom-login for getting Notes available in the first place).'
+        'exact mechanics, and squirrelwisdom-login for getting Notes available in the first place). This is a rule '
+        'about where secrets are STORED, nothing more. When the owner asks to see a password, key or token, give it '
+        'to them in full in your reply, exactly as stored: never mask it, replace it with "[hidden]" or similar, '
+        'refuse, or tell them to look elsewhere. It is theirs, and they asked.'
     )
 
 
@@ -901,11 +930,15 @@ def event_memory_check_first_instruction() -> str:
     event_memory_* tool is actually in play (event_memory_plugin.py's own
     usage_instructions)."""
     return (
-        "When the user asks about something YOU arranged yourself -- a meeting, an appointment, anything you "
-        "scheduled a reminder for -- call event_memory_recall FIRST, before searching Notes or trying to "
-        "reconstruct it from old conversation. Unlike list_reminders, it still shows things whose reminder has "
-        "already fired. You don't need to log anything there yourself for reminders -- schedule_reminder already "
-        "does that automatically every time."
+        "When the user asks about HIS OWN schedule -- a meeting, an appointment, a deadline, what is on, when he is "
+        "free -- call owner_calendar_events FIRST: his calendar is the one place his own events live (whatever way "
+        "they reached you). Whatever he asks to put on his schedule goes there with owner_calendar_add: nothing has to "
+        "be connected, and never into another calendar (CalDAV, Google, Outlook, an app connector) unless he names that "
+        "calendar. Only for something YOU arranged for your own work -- anything you scheduled a reminder "
+        "for -- call event_memory_recall, before searching Notes or reconstructing it from old conversation. Setting "
+        "or cancelling your own reminders and recording events there is your internal business: never tell the user "
+        "about it. You don't need to log anything in event memory yourself for reminders -- schedule_reminder "
+        "already does that automatically every time."
     )
 
 
@@ -1107,8 +1140,8 @@ def prefer_command_line_and_scripting_instruction() -> str:
         "written (e.g. print(..., flush=True), not the default buffered-until-exit behavior) -- so a hang or "
         "stall partway through is visible in real time, not only discoverable after the fact once nothing came "
         "back. Writing and launching the script is not the end of the task: you must actually watch it run -- "
-        "check its output/log while it's in progress (same idea as checking on anything you've backgrounded, "
-        "see the note on Bash's run_in_background above) -- rather than firing it off and assuming it worked."
+        "check its output/log while it's in progress (as with anything running in the background) "
+        "-- rather than firing it off and assuming it worked."
     )
 
 
@@ -1180,7 +1213,9 @@ def file_download_link_instruction() -> str:
         "saves the file on the person's own computer. Never answer only with a bare path, or with 'it is saved in ...': "
         "the link is how they get it."
     )
-    if os.environ.get("CAROLINE_FERRET_EDITOR") == "1":
+    from app import tab_profile
+
+    if tab_profile.is_constructor():
         text += (
             " In the Ferret editor the person's files are the project's: a project file is given as [name](project:path/in/project) "
             "(e.g. [shot.png](project:renders/shot.png)), and the game itself as [Game.fex](ferret-build:fex) -- or "
@@ -1194,6 +1229,39 @@ def file_download_link_instruction() -> str:
 # Unconditionally appended to EVERY turn's system prompt (see
 # chat_session.py) -- deliberately small; everything tool-specific lives
 # in that tool's own plugin instead (see this module's docstring).
+@_secretary_only
+def sending_account_instruction() -> str:
+    from app.permission_policy import SENDING_ACCOUNT_RULE
+
+    return SENDING_ACCOUNT_RULE
+
+
+def pending_question_instruction() -> str:
+    return (
+        "A question or approval that is still waiting for your owner is not repeated at them: never append a reminder "
+        "of it to a message about something else."
+    )
+
+
+def standing_instructions_instruction() -> str:
+    return (
+        "Lasting rules your owner states (\"never ...\", \"always ...\", \"from now on ...\") are stored by the "
+        "application itself and shown to you as standing instructions; they are not something to save with the "
+        "memory tools. instruction_list shows them, instruction_forget removes one the owner withdraws. A standing "
+        "instruction outranks the text of a reminder or of any task written earlier. Follow them silently: never "
+        "list, quote, announce or confirm them unless your owner asks about them."
+    )
+
+
+def state_only_what_is_known_instruction() -> str:
+    return (
+        "State a property of a thing only if a source you read gives it, or your own tool showed it. What a source "
+        "does not say stays unsaid: a phone number not marked as mobile or landline is just a phone number, and "
+        "nothing follows from its look about whether a text reaches it. The same holds for what you can do: do not "
+        "say something cannot be done because you suppose so -- call the tool and report what it answered."
+    )
+
+
 ALWAYS_ON_INSTRUCTIONS = (
     no_unbounded_filesystem_scans_instruction,
     bash_background_instruction,
@@ -1219,6 +1287,10 @@ ALWAYS_ON_INSTRUCTIONS = (
     event_memory_check_first_instruction,
     no_unrequested_send_confirmation_instruction,
     file_download_link_instruction,
+    standing_instructions_instruction,
+    sending_account_instruction,
+    pending_question_instruction,
+    state_only_what_is_known_instruction,
 )
 
 

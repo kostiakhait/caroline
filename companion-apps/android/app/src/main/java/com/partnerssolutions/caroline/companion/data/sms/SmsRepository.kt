@@ -10,6 +10,7 @@ import android.os.Build
 import android.provider.Telephony
 import android.telephony.SmsManager
 import com.partnerssolutions.caroline.companion.util.Logger
+import kotlin.coroutines.cancellation.CancellationException
 import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.withTimeoutOrNull
 import kotlin.coroutines.resume
@@ -300,7 +301,16 @@ class SmsRepository(private val context: Context) {
      * is a one-shot wait, not a poll loop, since SmsManager's own
      * PendingIntent callback is the authoritative signal.
      */
-    suspend fun send(to: String, text: String): Result<Unit> {
+    suspend fun send(to: String, text: String): Result<Unit> = try {
+        sendOrThrow(to, text)
+    } catch (exc: CancellationException) {
+        throw exc
+    } catch (exc: Exception) {
+        Logger.e("SmsRepository.send failed", exc)
+        Result.failure(exc)
+    }
+
+    private suspend fun sendOrThrow(to: String, text: String): Result<Unit> {
         val sendStartedAt = System.currentTimeMillis()
         val smsManager = if (Build.VERSION.SDK_INT >= 31) context.getSystemService(SmsManager::class.java)
         else @Suppress("DEPRECATION") SmsManager.getDefault()

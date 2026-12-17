@@ -3,9 +3,9 @@ the web (agentic web search, decided with the user 2026-10-23; see
 app/web_research.py for the loop and app/plugins/web_research_plugin.py for
 the tools).
 
-A SEPARATE browser of the backend: not Caroline.NativeHost's WebView2, not
-the Linux embedded-browser windows (_linux_app_browser.py), not anything of
-the user's -- its own headless Chromium, its own empty profile, no window.
+A SEPARATE browser of the backend: not the embedded-browser windows
+(_chromium_app_browser.py, which use the same bundled Chromium but their own
+profiles), not anything of the user's -- its own headless Chromium, its own empty profile, no window.
 The Chromium build is bundled with Caroline (dist/browsers, put there by the
 Makefile on Windows and by linux-shell/provision_runtime.sh on Linux), the
 headless shell of the revision this Playwright version expects; it is
@@ -52,6 +52,11 @@ _BROWSERS_DIR = Path(os.environ.get("CAROLINE_BROWSERS_DIR") or Path(__file__).r
 PROFILE_DIR = Path(WORKSPACE_DIR) / "web_browser_profile"
 _SHELL_NAME = "chrome-headless-shell.exe" if sys.platform == "win32" else "chrome-headless-shell"
 _CHROME_NAME = "chrome.exe" if sys.platform == "win32" else "chrome"
+# Where the full Chromium lies under chromium-*/: one folder deep, except in the macOS application bundle.
+_CHROME_PATTERN = (
+    "chromium-*/*/Google Chrome for Testing.app/Contents/MacOS/Google Chrome for Testing"
+    if sys.platform == "darwin" else f"chromium-*/*/{_CHROME_NAME}"
+)
 # The headless shell (Chromium's old, separate headless build) is told apart from a person's
 # browser at once: seen live 2026-10-24 from the user's own machine (a T-Mobile address, not a
 # data centre), Google and Yandex answered with a captcha, DuckDuckGo with 403, Bing with
@@ -65,6 +70,8 @@ _LAUNCH_ARGS = ["--disable-blink-features=AutomationControlled"]
 _USER_AGENT = (
     "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/151.0.0.0 Safari/537.36"
     if sys.platform == "win32" else
+    "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/151.0.0.0 Safari/537.36"
+    if sys.platform == "darwin" else
     "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/151.0.0.0 Safari/537.36"
 )
 
@@ -85,11 +92,25 @@ def bundled_shell_path() -> Path | None:
     shell -- or None (a dev tree, or a build without it)."""
     if not _BROWSERS_DIR.is_dir():
         return None
-    for pattern in (f"chromium-*/*/{_CHROME_NAME}", f"chromium_headless_shell-*/*/{_SHELL_NAME}"):
+    for pattern in (_CHROME_PATTERN, f"chromium_headless_shell-*/*/{_SHELL_NAME}"):
         found = sorted(_BROWSERS_DIR.glob(pattern))
         if found:
             return found[-1]
     return None
+
+
+def bundled_chromium_path() -> Path | None:
+    """The bundled FULL Chromium (the one that can show windows), or None.
+    The headless shell is not it: it has no window."""
+    if not _BROWSERS_DIR.is_dir():
+        return None
+    found = sorted(_BROWSERS_DIR.glob(_CHROME_PATTERN))
+    return found[-1] if found else None
+
+
+def browser_user_agent() -> str:
+    """The user agent every browser of Caroline's presents: the ordinary desktop Chrome."""
+    return _USER_AGENT
 
 
 @dataclass
@@ -107,6 +128,7 @@ class Page:
     title: str
     text: str
     links: list[dict[str, str]] = field(default_factory=list)   # [{"text", "url"}] in page order
+    status: int | None = None   # the HTTP status the page was answered with
 
 
 class _Browser:
@@ -447,7 +469,8 @@ async def read(url: str, timeout_s: float) -> Page:
     finally:
         if page is not None:
             await _browser.close(page)
-    result = Page(url=landed, title=str(data.get("title") or ""), text=str(data.get("text") or ""), links=list(data.get("links") or []))
+    result = Page(url=landed, title=str(data.get("title") or ""), text=str(data.get("text") or ""), links=list(data.get("links") or []),
+                  status=status)
     log_event("plugin:web", "read_done", url=url[:300], landed=landed[:300], status=status, title=result.title[:200],
               chars=len(result.text), links=len(result.links), ms=int((time.monotonic() - started) * 1000))
     return result

@@ -64,6 +64,8 @@ STATIC_ITEMS: tuple[Item, ...] = (
     Item("subscription", "subscription.json", secret_keys=("ownAnthropicApiKey", "ownOpenaiApiKey")),
     # edition:end
     Item("wizard", "wizard.json"),
+    Item("owner-settings", "owner_settings.json"),
+    Item("notification-policy", "notification_policy.json"),
     Item("ratatosk-own-account", "ratatosk-own-account.json", all_secret=True),
 )
 
@@ -81,12 +83,18 @@ def _items(workspace_dir: str, extra_names: tuple[str, ...] = ()) -> list[Item]:
     restoring, in the notes. An akinakes chain's tab is left out both ways (2026-10-31, explicit instruction): an
     agent makes one per bus task, and in the organization's account they would pile up and reach its other
     machines (seen on the second real run: the owner's desktop tabs restored into the agent, its chains pushed)."""
+    from app import product_role
+
+    if not product_role.secretary_duties_apply():      # the Ferret programmer reads how the account pays, nothing else
+        return [i for i in STATIC_ITEMS if i.name in ("subscription", "wizard")]
     items = list(STATIC_ITEMS)
     seen = {i.name for i in items}
     names = [p.stem for p in sorted(Path(workspace_dir).glob("chat-mode-*.json"))] + list(extra_names)
     for name in names:
         if name.startswith("chat-mode-" + AKINAKES_TAB_PREFIX) or name.startswith("chat-mode-" + CLOSING_FLUSH_TAB_PREFIX):
             continue   # a closed tab's hidden save copy (app/closing_flush.py) lives for one turn: never mirrored
+        if name.startswith("chat-mode-") and "-bg-" in name:
+            continue   # a background task's own tab (app/pseudo_tab.py): hundreds of them, none a setting of the owner's
         if name.startswith("chat-mode-") and _SAFE_NAME.match(name) and name not in seen:
             seen.add(name)
             items.append(Item(name, f"{name}.json"))
@@ -187,6 +195,10 @@ _lock = asyncio.Lock()
 
 async def push_all(workspace_dir: str) -> dict[str, Any]:
     """Writes the notes of every settings file that changed since its last push."""
+    from app import product_role
+
+    if not product_role.secretary_duties_apply():
+        return {"ok": True, "written": []}
     from app.plugins import notes_plugin
 
     account = _account_email()
@@ -196,8 +208,9 @@ async def push_all(workspace_dir: str) -> dict[str, Any]:
     async with _lock:
         state = _load_state(workspace_dir, account)
         wanted: list[tuple[str, str, str]] = []            # (folder, title, text) that differ from the last push
-        for item in _items(workspace_dir):
-            data = _read_json(Path(workspace_dir) / item.filename)
+        # read off the event loop: the list holds a file per chat tab, and reading them on it stopped the backend for seconds
+        read = await asyncio.to_thread(lambda: [(i, _read_json(Path(workspace_dir) / i.filename)) for i in _items(workspace_dir)])
+        for item, data in read:
             if data is None:
                 continue
             plain, secret = _split(item, data)

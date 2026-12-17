@@ -620,6 +620,105 @@ async def telegram_leave_chat(args: dict[str, Any], _rp: Any) -> dict[str, Any]:
     return {"text": f'Left {chat_id} (account="{account}").'}
 
 
+async def _ready_client(args: dict[str, Any]) -> tuple[str, Any, dict[str, Any] | None]:
+    account, error = _account_or_error(args)
+    if error:
+        return account, None, error
+    not_ready = _not_ready(account)
+    if not_ready:
+        return account, None, not_ready
+    return account, get_live_client(account), None
+
+
+def _target_or_error(raw: Any) -> tuple[Any, dict[str, Any] | None]:
+    from app.telegram_discovery import parse_target
+
+    target = parse_target(str(raw or ""))
+    if target is None:
+        return None, {"text": "target must be a @name, a t.me link (public name, +invite, joinchat, or a post t.me/<name>/<number>) "
+                              "or a numeric chat id.", "is_error": True}
+    return target, None
+
+
+async def telegram_search(args: dict[str, Any], rp: Any) -> dict[str, Any]:
+    """scope my_chats | messages | public (default: my_chats first, then public when nothing matches)."""
+    from app import telegram_discovery as discovery
+
+    account, client, error = await _ready_client(args)
+    if error:
+        return error
+    query = str(args.get("query") or "").strip()
+    if not query:
+        return {"text": 'telegram_search needs "query".', "is_error": True}
+    scope = str(args.get("scope") or "my_chats").strip()
+    if scope not in ("my_chats", "messages", "public"):
+        return {"text": 'scope must be "my_chats", "messages" or "public".', "is_error": True}
+    limit = int(args.get("limit") or 20)
+    try:
+        if scope == "my_chats":
+            found = await telegram_find_chat({"query": query, "account": account}, rp)
+            return {"text": f'Chats of this account matching {query!r} (scope "my_chats"; to look beyond them use scope "public"):\n' + found["text"]}
+        rows = await discovery.search(client, query, scope, limit)
+    except Exception as exc:  # noqa: BLE001
+        return {"text": f"Telegram search failed: {exc}", "is_error": True}
+    where = "people, channels and groups on all of Telegram" if scope == "public" else "messages in every chat of this account and in public channels"
+    if not rows:
+        return {"text": f"Telegram found nothing for {query!r} among {where}."}
+    return {"text": f"{len(rows)} result(s) among {where}:\n{rows}"}
+
+
+async def telegram_join(args: dict[str, Any], _rp: Any) -> dict[str, Any]:
+    from app import telegram_discovery as discovery
+
+    account, client, error = await _ready_client(args)
+    if error:
+        return error
+    target, error = _target_or_error(args.get("target"))
+    if error:
+        return error
+    try:
+        done = await discovery.join(client, target)
+    except ValueError as exc:
+        return {"text": f"Not joined: {exc}.", "is_error": True}
+    except Exception as exc:  # noqa: BLE001
+        return {"text": f"Telegram refused or could not join: {exc}", "is_error": True}
+    return {"text": f'{done} (account="{account}")'}
+
+
+async def telegram_leave(args: dict[str, Any], _rp: Any) -> dict[str, Any]:
+    from app import telegram_discovery as discovery
+
+    account, client, error = await _ready_client(args)
+    if error:
+        return error
+    target, error = _target_or_error(args.get("target"))
+    if error:
+        return error
+    try:
+        done = await discovery.leave(client, target)
+    except Exception as exc:  # noqa: BLE001
+        return {"text": f"Could not leave: {exc}", "is_error": True}
+    return {"text": f'{done} (account="{account}")'}
+
+
+async def telegram_read_post(args: dict[str, Any], _rp: Any) -> dict[str, Any]:
+    from app import telegram_discovery as discovery
+
+    account, client, error = await _ready_client(args)
+    if error:
+        return error
+    target, error = _target_or_error(args.get("target"))
+    if error:
+        return error
+    try:
+        post = await discovery.read_post(client, target, bool(args.get("with_comments", True)), int(args.get("limit") or 50))
+    except ValueError as exc:
+        return {"text": f"Could not read the post: {exc}.", "is_error": True}
+    except Exception as exc:  # noqa: BLE001
+        return {"text": f"Telegram could not give the post: {exc}", "is_error": True}
+    return {"text": str(post)}
+
+
 def _usage_instructions() -> str:
     return (
         "TWO separate Telegram accounts, chosen with \"account\" on every tool: \"self\" (the default -- your "
@@ -630,8 +729,12 @@ def _usage_instructions() -> str:
         "telegram_login_start(phone, account) sends a code via Telegram itself, then "
         "telegram_login_finish(code, account) completes it (or asks for a 2FA password if the account has one). "
         "`chat` everywhere is the numeric chat id from telegram_list_chats/telegram_add_contact or a proactive "
-        "new-message notification, never a guessed name. telegram_search_messages is per-chat only -- Telethon "
-        "has no single-call search across every chat the way Slack's search.messages does.\n"
+        "new-message notification, never a guessed name. telegram_search_messages is per-chat; "
+        "telegram_search(query, scope) searches beyond one chat: scope \"public\" finds channels, groups and people the account "
+        "is NOT in, scope \"messages\" searches the messages of every chat. A channel or person is not \"not found\" until "
+        "scope \"public\" was tried. telegram_join(target) joins by @name, t.me link or invite; telegram_leave(target) "
+        "leaves; telegram_read_post(target, with_comments) reads a post and the comments under it. Joining or leaving "
+        "from the owner's account only when the owner asked.\n"
         "Messaging someone cold: Telegram only lets an account message someone already \"known\" to it (a "
         "contact, or an existing chat) -- a bare phone number it has never seen is refused. "
         "telegram_send_message resolves a phone number given as `chat` on its own (adding the contact if "
@@ -820,5 +923,83 @@ PLUGIN = Plugin(
             "(default) or \"owner\".",
             {"chat": str, "account": str | None}, telegram_leave_chat,
         ),
+        PluginTool(
+            "telegram_search",
+            "Searches Telegram. `scope`: \"my_chats\" (default: chats this account already has, by meaning), "
+            "\"public\" (people, channels and groups anywhere on Telegram, by name or @name -- how to find a channel "
+            "the account is not in), \"messages\" (text of messages across ALL chats of the account and public "
+            "channels). Never conclude a channel or person does not exist from my_chats alone: try \"public\". "
+            "`account`: \"self\" (default) or \"owner\".",
+            {"query": str, "scope": str | None, "limit": int | None, "account": str | None}, telegram_search,
+        ),
+        PluginTool(
+            "telegram_join",
+            "Joins a channel or group: `target` is a @name, a t.me link, or an invite link (t.me/+..., "
+            "t.me/joinchat/...). From the owner's account only when the owner asked for it; from your own account "
+            "it is your call. Says plainly when the admins must approve the request, or when the target cannot be "
+            "joined (a person, a t.me/c/ link).",
+            {"target": str, "account": str | None}, telegram_join,
+        ),
+        PluginTool(
+            "telegram_leave",
+            "Leaves a channel or group by @name, t.me link or numeric chat id. `account`: \"self\" (default) or "
+            "\"owner\" (only when the owner asked).",
+            {"target": str, "account": str | None}, telegram_leave,
+        ),
+        PluginTool(
+            "telegram_read_post",
+            "Reads one channel post by its link (t.me/<channel>/<number>) and, with `with_comments` (default true), "
+            "the comments under it -- the place where people leave links and replies. `limit` caps the comments "
+            "(default 50). `account`: \"self\" (default) or \"owner\".",
+            {"target": str, "with_comments": bool | None, "limit": int | None, "account": str | None}, telegram_read_post,
+        ),
     ],
 )
+
+
+# Registered for messengers_search (the telegram_search/_join/_leave/_read_post tools above are the same functions).
+from app.plugins import messenger_discovery as _md
+
+
+class _TgError(Exception):
+    pass
+
+
+def _tg_client(account: str) -> Any:
+    not_ready = _not_ready(account)
+    if not_ready:
+        raise _TgError(not_ready["text"])
+    return get_live_client(account)
+
+
+async def _tg_find_my_chats(account: str, query: str, limit: int) -> Any:
+    from app import telegram_discovery as discovery  # noqa: F401 -- keeps the module with its tools
+
+    dialogs = await _tg_client(account).get_dialogs(limit=2000)
+    return cap_count(await find_by_name(query, [_dialog_row(d) for d in dialogs]))[0]
+
+
+async def _tg_search(scope: str, account: str, query: str, limit: int) -> Any:
+    from app import telegram_discovery as discovery
+
+    return await discovery.search(_tg_client(account), query, scope, limit)
+
+
+async def _tg_search_messages(account: str, query: str, limit: int) -> Any:
+    return await _tg_search("messages", account, query, limit)
+
+
+async def _tg_search_public(account: str, query: str, limit: int) -> Any:
+    return await _tg_search("public", account, query, limit)
+
+
+_md.register("telegram", _md.Capabilities(
+    label="Telegram",
+    accounts=lambda: [a for a in ACCOUNTS if app_configured() and get_live_client(a) is not None],
+    find_my_chats=_tg_find_my_chats,
+    search_messages=_tg_search_messages,
+    search_public=_tg_search_public,
+    errors=(_TgError,),
+    valid_account=is_valid_account,
+    default_account=DEFAULT_ACCOUNT,
+))

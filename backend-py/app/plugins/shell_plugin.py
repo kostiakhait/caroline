@@ -149,7 +149,7 @@ def _usage_instructions() -> str:
     )
 
 
-_SHELL_KIND = "Windows shell" if sys.platform == "win32" else "shell"
+_SHELL_KIND = "Windows shell" if sys.platform == "win32" else "macOS shell" if sys.platform == "darwin" else "shell"
 
 PLUGIN = Plugin(
     name="shell",

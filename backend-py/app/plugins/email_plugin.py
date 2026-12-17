@@ -103,9 +103,16 @@ def _creds_kwargs(args: dict[str, Any]) -> dict[str, Any]:
     existing wire field names (imapServer/smtpServer) here, at the one
     boundary that needs to know both, so Camerlengo's own API contract
     doesn't have to change."""
-    kwargs: dict[str, Any] = {"address": args["address"], "password": args["password"], "imapServer": args["imapHost"]}
-    if args.get("imapPort") is not None:
-        kwargs["imapPort"] = args["imapPort"]
+    kwargs: dict[str, Any] = {"address": args["address"], "password": args["password"]}
+    if _is_pop3(args):
+        kwargs.update({"protocol": "pop3", "popServer": args["popHost"]})
+        names = ("popPort", "popSecurity", "user")
+    else:
+        kwargs["imapServer"] = args["imapHost"]
+        names = ("imapPort", "imapSecurity", "user")
+    for name in names:
+        if args.get(name) not in (None, ""):
+            kwargs[name] = args[name]
     if args.get("smtpHost"):
         kwargs["smtpServer"] = args["smtpHost"]
     if args.get("smtpPort") is not None:
@@ -113,14 +120,39 @@ def _creds_kwargs(args: dict[str, Any]) -> dict[str, Any]:
     return kwargs
 
 
+def _is_pop3(args: dict[str, Any]) -> bool:
+    return bool(args.get("popHost")) and not args.get("imapHost")
+
+
+def _uids(args: dict[str, Any]) -> list[Any]:
+    """The letters a call is about: `uids`, or the single `uid`."""
+    many = args.get("uids") or ([args["uid"]] if args.get("uid") not in (None, "") else [])
+    if not many:
+        raise ValueError("pass `uid`, or `uids` for several letters")
+    return many
+
+
+def _target(uids: list[Any]) -> dict[str, Any]:
+    return {"uid": uids[0]} if len(uids) == 1 else {"uids": uids}
+
+
 @_with_saved_credentials
 async def email_list_folders(args: dict[str, Any], _rp: Any) -> dict[str, Any]:
     async def do(session: str) -> Any:
-        result = await call_v2("email:listFolders", session=session, **_creds_kwargs(args))
+        extra = {"counts": True} if args.get("counts") else {}
+        result = await call_v2("email:listFolders", session=session, **extra, **_creds_kwargs(args))
         return {k: v for k, v in result.items() if k not in (".status", ".msgid")}
 
     data = await _sessions.with_session(do)
     return {"text": json.dumps(data, indent=2, ensure_ascii=False)}
+
+
+# tool parameter -> email:listMessages parameter
+_LIST_FILTERS = {
+    "sender": "from", "to": "to", "subject": "subject", "text": "text", "seen": "seen", "flagged": "flagged",
+    "unflagged": "unflagged", "answered": "answered", "unanswered": "unanswered", "hasAttachments": "hasAttachments",
+    "largerThan": "largerThan", "smallerThan": "smallerThan", "beforeUid": "beforeUid", "preview": "preview",
+}
 
 
 @_with_saved_credentials
@@ -137,6 +169,9 @@ async def email_list_messages(args: dict[str, Any], _rp: Any) -> dict[str, Any]:
             extra["sinceDate"] = args["sinceIso"]
         if args.get("untilIso"):
             extra["untilDate"] = args["untilIso"]
+        for name, wire in _LIST_FILTERS.items():
+            if args.get(name) not in (None, ""):
+                extra[wire] = args[name]
         result = await call_v2("email:listMessages", **extra)
         return result.get("messages") or []
 
@@ -145,10 +180,28 @@ async def email_list_messages(args: dict[str, Any], _rp: Any) -> dict[str, Any]:
         # What Caroline herself wrote to this sender / in this thread, from the action log (2026-11-04).
         if isinstance(message, dict) and (mark := action_ledger.short_mark_for_mail(WORKSPACE_DIR, message.get("from"), message.get("subject"))):
             message["action_log"] = mark
+    if isinstance(messages, list):
+        try:
+            from app import mail_reports
+
+            folder = args.get("folder") or "INBOX"
+            await mail_reports.annotate(WORKSPACE_DIR, args["address"], folder, messages)
+            # Important letters still waiting for the owner's reaction come with every listing of their folder, even
+            # when the window or the unread filter left them out (2026-12-02): they are reported until he reacts. Not
+            # with a search (`query`): that is a question about something else.
+            if not args.get("query"):
+                for waiting in mail_reports.awaiting_reaction(
+                        WORKSPACE_DIR, args["address"], folder, {m.get("uid") for m in messages if isinstance(m, dict)}):
+                    messages.append({**waiting, "awaitingReaction": True})
+        except Exception as exc:  # noqa: BLE001 -- the list itself must still come back
+            from app.logging_setup import log_event
+
+            log_event("plugin:email", "mail_report_annotate_failed", error=str(exc)[:200])
     return {"text": json.dumps(messages, indent=2, ensure_ascii=False)}
 
 
-async def email_latest_uid(address: str, password: str, imap_host: str, folder: str = "INBOX", query: str | None = None) -> int | None:
+async def email_latest_uid(address: str, password: str, imap_host: str | None, folder: str = "INBOX", query: str | None = None,
+                           creds: dict[str, Any] | None = None) -> int | None:
     """Per explicit instruction (2026-10-12): the reply-expected auto-
     checker's own email probe (chat_session.py's _reply_watch_tick) needs
     to know whether NEW mail has landed in a mailbox since a message was
@@ -161,9 +214,16 @@ async def email_latest_uid(address: str, password: str, imap_host: str, folder: 
     credentials shape as every other function here, called directly with
     plain arguments rather than through the args-dict tool contract."""
     async def do(session: str) -> Any:
+        asked = {"query": query} if query else {}
+        if creds and _is_pop3(creds):
+            # POP3 names its letters with strings in no order: how many there are (or match) is what grows with new mail.
+            result = await call_v2("email:listMessages", session=session, limit=1000,
+                                   **_creds_kwargs({**creds, "address": address, "password": password}), **asked)
+            return result.get("total") if result.get("total") is not None else len(result.get("messages") or [])
+        other = {k: creds[k] for k in ("imapPort", "imapSecurity", "user") if creds and creds.get(k) not in (None, "")}
         result = await call_v2(
             "email:listMessages", session=session, folder=folder, limit=1,
-            address=address, password=password, imapServer=imap_host, **({"query": query} if query else {}),
+            address=address, password=password, imapServer=imap_host, **other, **asked,
         )
         messages = result.get("messages") or []
         return int(messages[0]["uid"]) if messages else None
@@ -208,6 +268,27 @@ def _truncate_body(data: dict[str, Any], body_offset: int) -> None:
             data[field] = window
 
 
+async def _calendar_parts(args: dict[str, Any], message: dict[str, Any]) -> str:
+    """Invitations, cancellations and answers attached to a letter, put into the owner's calendar (app/invitations.py)."""
+    from app import invitations
+
+    async def download(index: int) -> bytes:
+        result = await _sessions.with_session(lambda session: call_v2(
+            "email:downloadAttachment", session=session, folder=args["folder"], uid=args["uid"],
+            attachmentIndex=index, **_creds_kwargs(args)))
+        return base64.b64decode(result["content"])
+
+    return await invitations.read_letter(WORKSPACE_DIR, str(args.get("address") or ""), message, download)
+
+
+@_with_saved_credentials
+async def email_calendar_parts(args: dict[str, Any], _rp: Any) -> dict[str, Any]:
+    """Not a tool: the mail watch's look into a new letter for an invitation or an answer to one."""
+    message = await _sessions.with_session(lambda session: call_v2(
+        "email:getMessage", session=session, folder=args["folder"], uid=args["uid"], **_creds_kwargs(args)))
+    return {"text": await _calendar_parts(args, message)}
+
+
 @_with_saved_credentials
 async def email_get_message(args: dict[str, Any], _rp: Any) -> dict[str, Any]:
     async def do(session: str) -> Any:
@@ -246,6 +327,7 @@ async def email_get_message(args: dict[str, Any], _rp: Any) -> dict[str, Any]:
     # set no reminder), so its own words are taken out of whatever form it came in.
     auto_reminders.consider_in_background(
         email_thread.letter_for_reminders(data), f"a letter in the mailbox {args.get('address') or ''}", get_tab_id())
+    text += await _calendar_parts(args, data)
     return {"text": text}
 
 
@@ -309,30 +391,80 @@ async def email_get_thread(args: dict[str, Any], _rp: Any) -> dict[str, Any]:
 _SUBJECT_QUERY = re.compile(r"^\s*((re|fw|fwd|aw|sv|antw|ответ|пересл)(\[\d+\])?\s*:\s*)+", re.IGNORECASE)
 
 
+def _uid_messages(args: dict[str, Any]) -> list[dict[str, Any]]:
+    return [{"uid": u} for u in (args.get("uids") or [])]
+
+
+@_with_saved_credentials
+async def email_reported(args: dict[str, Any], _rp: Any) -> dict[str, Any]:
+    """Call after telling the owner about letters: the ledger notes it, and letters that are not important are marked read."""
+    from app import mail_reports
+
+    folder = args.get("folder") or "INBOX"
+    messages = _uid_messages(args)
+    if not messages:
+        return {"text": 'email_reported needs "uids".', "is_error": True}
+    to_mark = mail_reports.record_reported(WORKSPACE_DIR, args["address"], folder, messages)
+    for m in [] if _is_pop3(args) else to_mark:          # POP3 keeps no read marks
+        await _sessions.with_session(lambda session, uid=m["uid"]: call_v2(
+            "email:markFlag", session=session, folder=folder, uid=uid, flag="\\Seen", set=True, **_creds_kwargs(args)))
+    kept = len(messages) - len(to_mark)
+    return {"text": f"Noted {len(messages)} letter(s) as reported; {len(to_mark)} marked read" + (f", {kept} important one(s) left unread until the owner reacts." if kept else ".")}
+
+
+@_with_saved_credentials
+async def email_feedback(args: dict[str, Any], _rp: Any) -> dict[str, Any]:
+    """Call when the owner reacted to important letters (answered, decided, said it is dealt with): they are marked read."""
+    from app import mail_reports
+
+    folder = args.get("folder") or "INBOX"
+    messages = _uid_messages(args)
+    if not messages:
+        return {"text": 'email_feedback needs "uids".', "is_error": True}
+    mail_reports.record_feedback(WORKSPACE_DIR, args["address"], folder, messages)
+    for m in [] if _is_pop3(args) else messages:
+        await _sessions.with_session(lambda session, uid=m["uid"]: call_v2(
+            "email:markFlag", session=session, folder=folder, uid=uid, flag="\\Seen", set=True, **_creds_kwargs(args)))
+    return {"text": f"Marked {len(messages)} letter(s) read: the owner has reacted to them."}
+
+
 @_with_saved_credentials
 async def email_mark(args: dict[str, Any], _rp: Any) -> dict[str, Any]:
+    if _is_pop3(args):
+        raise ValueError("a POP3 mailbox keeps no marks")
+    uids = _uids(args)
+    if args.get("flag") in ("\\Seen", "\\Seen", "Seen") and args.get("set"):
+        from app import mail_reports
+
+        for uid in uids:
+            if reason := mail_reports.blocks_read_mark(WORKSPACE_DIR, args["address"], args["folder"], uid):
+                return {"text": reason, "is_error": True}
     await _sessions.with_session(lambda session: call_v2(
-        "email:markFlag", session=session, folder=args["folder"], uid=args["uid"],
+        "email:markFlag", session=session, folder=args["folder"], **_target(uids),
         flag=args["flag"], set=bool(args["set"]), **_creds_kwargs(args),
     ))
-    return {"text": f'{"Added" if args["set"] else "Removed"} flag {args["flag"]} on uid {args["uid"]} in {args["folder"]}.'}
+    return {"text": f'{"Added" if args["set"] else "Removed"} flag {args["flag"]} on uid {", ".join(map(str, uids))} in {args["folder"]}.'}
 
 
 @_with_saved_credentials
 async def email_move(args: dict[str, Any], _rp: Any) -> dict[str, Any]:
+    if _is_pop3(args):
+        raise ValueError("a POP3 mailbox has no folders to move letters between")
+    uids = _uids(args)
     await _sessions.with_session(lambda session: call_v2(
-        "email:moveMessage", session=session, folder=args["folder"], uid=args["uid"],
+        "email:moveMessage", session=session, folder=args["folder"], **_target(uids),
         destFolder=args["destFolder"], **_creds_kwargs(args),
     ))
-    return {"text": f'Moved uid {args["uid"]} from {args["folder"]} to {args["destFolder"]}.'}
+    return {"text": f'Moved uid {", ".join(map(str, uids))} from {args["folder"]} to {args["destFolder"]}.'}
 
 
 @_with_saved_credentials
 async def email_delete(args: dict[str, Any], _rp: Any) -> dict[str, Any]:
+    uids = _uids(args)
     await _sessions.with_session(lambda session: call_v2(
-        "email:deleteMessage", session=session, folder=args["folder"], uid=args["uid"], **_creds_kwargs(args),
+        "email:deleteMessage", session=session, folder=args["folder"], **_target(uids), **_creds_kwargs(args),
     ))
-    return {"text": f'Deleted uid {args["uid"]} from {args["folder"]}.'}
+    return {"text": f'Deleted uid {", ".join(map(str, uids))} from {args["folder"]}.'}
 
 
 @_with_saved_credentials
@@ -524,23 +656,19 @@ async def email_send(args: dict[str, Any], _rp: Any) -> dict[str, Any]:
             extra["cc"] = args["cc"]
         if args.get("bcc"):
             extra["bcc"] = args["bcc"]
+        if args.get("inlineImages"):
+            extra["inlineImages"] = args["inlineImages"]
         if args.get("inReplyTo"):
             extra["inReplyTo"] = args["inReplyTo"]
         if args.get("references"):
             extra["references"] = args["references"]
         if args.get("attachments"):
-            wire_attachments = []
-            for a in args["attachments"]:
-                p = Path(a["path"])
-                wire_attachments.append({
-                    "filename": a.get("filename") or p.name,
-                    "content": base64.b64encode(p.read_bytes()).decode("ascii"),
-                    "content_type": a.get("contentType") or "application/octet-stream",
-                })
-            extra["attachments"] = wire_attachments
+            extra["attachments"] = _wire_attachments(args["attachments"])
         return await call_v2("email:send", **extra)
 
     result = await _sessions.with_session(do)
+    from app import invitations
+    invitations.on_sent(WORKSPACE_DIR, args.get("attachments"))
     # Per explicit instruction (2026-10-13): save every actual recipient of a message Caroline
     # sends -- see upsert_contacts_from_emails' own docstring. to/cc/bcc are model-supplied
     # strings, either bare addresses or "Name <addr>" -- getaddresses handles both. Excludes the
@@ -551,6 +679,58 @@ async def email_send(args: dict[str, Any], _rp: Any) -> dict[str, Any]:
     asyncio.ensure_future(upsert_contacts_from_emails(pairs, exclude=own_addresses))
     sent_note = f'Saved a copy to Sent.' if result.get("savedToSentFolder") else "Not saved to Sent (no address/credentials given, or no Sent folder)."
     return {"text": f'Sent to {", ".join(args["to"])} (subject: "{args["subject"]}"). Message-Id: {result.get("messageId")}. {sent_note}'}
+
+
+async def email_discover(args: dict[str, Any], _rp: Any) -> dict[str, Any]:
+    """The servers of an address, found by the server: the domain's own autoconfig, Mozilla's database, the ports."""
+    result = await _sessions.with_session(lambda session: call_v2("email:discover", session=session, address=args["address"]))
+    settings = result.get("settings") or {}
+    flat: dict[str, Any] = {}
+    for kind, prefix in (("imap", "imap"), ("pop3", "pop"), ("smtp", "smtp")):
+        if server := settings.get(kind):
+            flat[f"{prefix}Host"], flat[f"{prefix}Port"] = server["host"], server["port"]
+            if prefix != "smtp" and server.get("security") != "tls":
+                flat[f"{prefix}Security"] = server.get("security")
+            if prefix != "smtp" and str(server.get("user") or "").lower() != str(args["address"]).lower():
+                flat["user"] = server.get("user")
+    return {"text": json.dumps(flat, indent=2, ensure_ascii=False)}
+
+
+@_with_saved_credentials
+async def email_save_draft(args: dict[str, Any], _rp: Any) -> dict[str, Any]:
+    if _is_pop3(args):
+        raise ValueError("a POP3 mailbox has no drafts folder on the server")
+    extra: dict[str, Any] = {k: _address_strings(args[k]) for k in ("to", "cc", "bcc") if args.get(k) is not None}
+    for name in ("folder", "subject", "text", "html", "inReplyTo", "references", "replaceUid", "from"):
+        if args.get(name) not in (None, ""):
+            extra[name] = args[name]
+    if args.get("attachments"):
+        extra["attachments"] = _wire_attachments(args["attachments"])
+    result = await _sessions.with_session(lambda session: call_v2(
+        "email:saveDraft", session=session, **extra, **_creds_kwargs(args)))
+    return {"text": f'Draft saved in "{result.get("folder")}", uid {result.get("uid")}.'}
+
+
+@_with_saved_credentials
+async def email_wait_for_new_mail(args: dict[str, Any], _rp: Any) -> dict[str, Any]:
+    if _is_pop3(args):
+        raise ValueError("a POP3 mailbox cannot announce new mail: list it again later")
+    extra = {k: args[k] for k in ("folder", "sinceUid", "seconds") if args.get(k) not in (None, "")}
+    result = await _sessions.with_session(lambda session: call_v2(
+        "email:waitForNews", session=session, **extra, **_creds_kwargs(args)))
+    return {"text": json.dumps({"news": result.get("news"), "latestUid": result.get("latestUid")})}
+
+
+def _wire_attachments(items: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    out = []
+    for a in items:
+        p = Path(a["path"])
+        out.append({
+            "filename": a.get("filename") or p.name,
+            "content": base64.b64encode(p.read_bytes()).decode("ascii"),
+            "content_type": a.get("contentType") or "application/octet-stream",
+        })
+    return out
 
 
 def _credentials_convention_instruction() -> str:
@@ -572,7 +752,10 @@ def _credentials_convention_instruction() -> str:
         "skip a field just because a source you're reading happened to phrase it differently, and never treat "
         "smtpHost as skippable or assume it equals imapHost -- real providers almost always use two DIFFERENT "
         "hosts for IMAP vs. SMTP (e.g. Gmail: imap.gmail.com vs. smtp.gmail.com); omitting or guessing it wrong "
-        "breaks sending with a confusing low-level error instead of a clear one."
+        "breaks sending with a confusing low-level error instead of a clear one.\n\n"
+        "Servers you do not know are found by email_discover, do not guess them and do not ask the user for them "
+        "first. A mailbox that only speaks POP3 is given by popHost (and popPort) INSTEAD of imapHost: it has one "
+        "folder and no read marks -- listing, reading, attachments, sending and deleting work."
     )
 
 
@@ -595,6 +778,26 @@ def _check_sent_mail_too_instruction() -> str:
         "when the next message in the thread is from the person he asked. Quote what the other party actually "
         "wrote; do not fill in what you assume she meant, and do not add emotion or tone (rudeness, urgency) "
         "that the letter does not contain."
+    )
+
+
+def _mail_report_rules_instruction() -> str:
+    return (
+        "What to report from the mailbox is decided by each letter's `report` field in email_list_messages, never by the "
+        "read/unread flag (a letter read on the phone or by the owner is still reported if you have not reported it). "
+        "reportCode \"new\": an important letter not reported yet: report it. \"repeat\": an important letter the owner "
+        "has not reacted to: report it again -- in EVERY report until the owner reacts, however old it is. For both, "
+        "say in the report that you consider the letter important and are therefore waiting for the owner's reaction. "
+        "\"skip\": not important (mailings, promotions, routine notices): do not report it at all, not even as a count "
+        "or a list of senders. \"done\": do not mention it. A listing also carries the folder's important letters "
+        "still waiting for a reaction that fell outside its window (awaitingReaction: true): they belong in the report "
+        "too. List recent mail, not only unseenOnly, when checking for what to report. After a report call "
+        "email_reported(address, folder, uids) with the uids of the letters you reported AND of the skipped ones: the "
+        "skipped (not important) are marked read, important ones stay unread. When the owner reacts to an important "
+        "letter in any way (answers it, decides, says it is dealt with, not important, or to stop reminding) call "
+        "email_feedback, which marks it read and ends the reminders; email_mark refuses to mark an important letter "
+        "read before that. What counts as important is judged for you, by the owner's own rules (standing "
+        "instructions) first."
     )
 
 
@@ -632,14 +835,15 @@ def _usage_instructions() -> str:
         read_content_not_headers_instruction(),
         fresh_mail_check_instruction(),
         _check_sent_mail_too_instruction(),
-        _mark_discussed_emails_read_instruction(),
+        _mail_report_rules_instruction(),
         follow_explicit_parameters_instruction(),
     ))
 
 
 _CREDENTIAL_PARAMS = {
     "address": str, "password": str | None, "imapHost": str | None,
-    "imapPort": int | None, "smtpHost": str | None, "smtpPort": int | None,
+    "imapPort": int | None, "smtpHost": str | None, "smtpPort": int | None, "user": str | None,
+    "imapSecurity": str | None, "popHost": str | None, "popPort": int | None, "popSecurity": str | None,
 }
 
 
@@ -651,7 +855,7 @@ PLUGIN = Plugin(
             "email_list_folders",
             "Lists every IMAP folder/mailbox for the given account (INBOX, Sent, Trash, custom folders, "
             "etc.), plus the best-guess special folders (inbox/sent/trash/drafts/spam)." + _ACCOUNT_PARAM_NOTE,
-            {**_CREDENTIAL_PARAMS}, email_list_folders,
+            {**_CREDENTIAL_PARAMS, "counts": bool | None}, email_list_folders,
         ),
         PluginTool(
             "email_list_messages",
@@ -661,8 +865,16 @@ PLUGIN = Plugin(
             "[since, until) date interval (day granularity only -- IMAP has no finer filter). Need the "
             "actual content (to/from/cc/body/attachments), not just this metadata, for every message in "
             "a folder/date range? Use email_read_range instead of listing then fetching each uid one by "
-            "one. Checking more than one mailbox or folder at once? Use email_list_messages_batch." + _ACCOUNT_PARAM_NOTE,
-            {**_CREDENTIAL_PARAMS, "folder": str | None, "limit": int | None, "unseenOnly": bool | None, "query": str | None, "sinceIso": str | None, "untilIso": str | None},
+            "one. Checking more than one mailbox or folder at once? Use email_list_messages_batch. The mail server "
+            "filters for you: `sender`, `to`, `subject`, `text` (body), `seen`, `flagged`, `unflagged`, `answered`, "
+            "`unanswered`, `hasAttachments`, `largerThan`/`smallerThan` (bytes), all applied together. `preview`: true "
+            "adds each letter's first words and recipients. Next page: the same call with `beforeUid` = the last uid "
+            "you got." + _ACCOUNT_PARAM_NOTE,
+            {**_CREDENTIAL_PARAMS, "folder": str | None, "limit": int | None, "unseenOnly": bool | None, "query": str | None, "sinceIso": str | None, "untilIso": str | None,
+             "sender": str | None, "to": str | None, "subject": str | None, "text": str | None, "seen": bool | None,
+             "flagged": bool | None, "unflagged": bool | None, "answered": bool | None, "unanswered": bool | None,
+             "hasAttachments": bool | None, "largerThan": int | None, "smallerThan": int | None,
+             "beforeUid": int | str | None, "preview": bool | None},
             email_list_messages,
         ),
         PluginTool(
@@ -671,7 +883,7 @@ PLUGIN = Plugin(
             f"attachment list) by folder + uid. A body longer than {EMAIL_BODY_MAX_CHARS} characters "
             "comes back truncated with a note telling you how long it really is and what bodyOffset to "
             "call again with to keep reading -- never assume a truncated body IS the whole message." + _ACCOUNT_PARAM_NOTE,
-            {**_CREDENTIAL_PARAMS, "folder": str, "uid": int, "bodyOffset": int | None}, email_get_message,
+            {**_CREDENTIAL_PARAMS, "folder": str, "uid": int | str, "bodyOffset": int | None}, email_get_message,
         ),
         PluginTool(
             "email_get_thread",
@@ -681,27 +893,40 @@ PLUGIN = Plugin(
             "uid of any one letter of the thread. Use it before you report on a letter that is part of a correspondence, "
             "and before you draft or send an answer in it: the latest letter is where things stand, and earlier letters "
             "change what it means. A long correspondence comes in pages: `fromLetter` (1-based) continues it." + _ACCOUNT_PARAM_NOTE,
-            {**_CREDENTIAL_PARAMS, "folder": str, "uid": int, "fromLetter": int | None}, email_get_thread,
+            {**_CREDENTIAL_PARAMS, "folder": str, "uid": int | str, "fromLetter": int | None}, email_get_thread,
+        ),
+        PluginTool(
+            "email_reported",
+            "Call right after telling the owner about letters of a mailbox: records them as reported (so they are not "
+            "reported again) and marks the ones that are not important as read. Important ones stay unread until "
+            "email_feedback." + _ACCOUNT_PARAM_NOTE,
+            {**_CREDENTIAL_PARAMS, "folder": str | None, "uids": list}, email_reported,
+        ),
+        PluginTool(
+            "email_feedback",
+            "Call when the owner reacted to important letters (answered, decided, said they are dealt with): marks them "
+            "read and stops the reminders." + _ACCOUNT_PARAM_NOTE,
+            {**_CREDENTIAL_PARAMS, "folder": str | None, "uids": list}, email_feedback,
         ),
         PluginTool(
             "email_mark",
             'Adds or removes an IMAP flag on a message, e.g. flag:"\\\\Seen" set:true to mark read, or '
             'flag:"\\\\Flagged" for starring. Marking several messages at once (possibly across different '
             "mailboxes)? Use email_mark_batch instead." + _ACCOUNT_PARAM_NOTE,
-            {**_CREDENTIAL_PARAMS, "folder": str, "uid": int, "flag": str, "set": bool}, email_mark,
+            {**_CREDENTIAL_PARAMS, "folder": str, "uid": int | str | None, "uids": list | None, "flag": str, "set": bool}, email_mark,
         ),
         PluginTool(
             "email_move",
             "Moves a message from one folder to another (e.g. archiving, filing into a project folder). "
             "Moving several messages at once? Use email_move_batch instead." + _ACCOUNT_PARAM_NOTE,
-            {**_CREDENTIAL_PARAMS, "folder": str, "uid": int, "destFolder": str}, email_move,
+            {**_CREDENTIAL_PARAMS, "folder": str, "uid": int | str | None, "uids": list | None, "destFolder": str}, email_move,
         ),
         PluginTool(
             "email_delete",
             "Deletes a message -- moves it to the account's Trash folder if one exists, otherwise flags "
             "\\Deleted and expunges it. Deleting several messages at once (a cleanup list, possibly across "
             "different mailboxes)? Use email_delete_batch instead." + _ACCOUNT_PARAM_NOTE,
-            {**_CREDENTIAL_PARAMS, "folder": str, "uid": int}, email_delete,
+            {**_CREDENTIAL_PARAMS, "folder": str, "uid": int | str | None, "uids": list | None}, email_delete,
         ),
         PluginTool(
             "email_create_folder",
@@ -719,7 +944,7 @@ PLUGIN = Plugin(
             "email_download_attachment",
             "Saves one attachment from a message to a local file path, by its index in email_get_message's "
             "attachment list." + _ACCOUNT_PARAM_NOTE,
-            {**_CREDENTIAL_PARAMS, "folder": str, "uid": int, "attachmentIndex": int, "savePath": str}, email_download_attachment,
+            {**_CREDENTIAL_PARAMS, "folder": str, "uid": int | str, "attachmentIndex": int, "savePath": str}, email_download_attachment,
         ),
         PluginTool(
             "email_send",
@@ -738,7 +963,32 @@ PLUGIN = Plugin(
                 "to": list, "subject": str, "from": str | None,
                 "text": str | None, "html": str | None, "cc": list | None, "bcc": list | None,
                 "attachments": list | None, "inReplyTo": str | None, "references": list | None,
+                "user": str | None, "imapSecurity": str | None, "popHost": str | None, "popPort": int | None,
+                "popSecurity": str | None,
             }, email_send,
+        ),
+        PluginTool(
+            "email_discover",
+            "Finds the IMAP or POP3 and the SMTP server of a mail address (the domain's own settings, the public "
+            "database of providers, the usual ports). Use it before connecting a new mailbox.",
+            {"address": str}, email_discover,
+        ),
+        PluginTool(
+            "email_save_draft",
+            "Saves a letter being written in the mailbox's drafts folder, where the user's other mail programs see it "
+            "too: nothing is sent. `replaceUid` replaces the earlier version of the same draft." + _ACCOUNT_PARAM_NOTE,
+            {**_CREDENTIAL_PARAMS, "folder": str | None, "to": list | None, "cc": list | None, "bcc": list | None,
+             "subject": str | None, "text": str | None, "html": str | None, "attachments": list | None,
+             "inReplyTo": str | None, "references": list | None, "replaceUid": int | None, "from": str | None},
+            email_save_draft,
+        ),
+        PluginTool(
+            "email_wait_for_new_mail",
+            "Waits (at most 50 seconds) for the mail server to say that a folder changed, and answers at once when a "
+            "letter arrives. `sinceUid`: the newest uid you know of. For a letter expected right now (a code, a "
+            "confirmation)." + _ACCOUNT_PARAM_NOTE,
+            {**_CREDENTIAL_PARAMS, "folder": str | None, "sinceUid": int | None, "seconds": int | None},
+            email_wait_for_new_mail,
         ),
         PluginTool(
             "email_send_reply",
@@ -749,7 +999,7 @@ PLUGIN = Plugin(
             "(email_get_message) so you know what you are answering. `to` is only for sending the answer somewhere other "
             "than the sender. Same mailbox parameters and the same approval rules as email_send." + _ACCOUNT_PARAM_NOTE,
             {
-                **_CREDENTIAL_PARAMS, "folder": str, "uid": int, "text": str | None, "html": str | None,
+                **_CREDENTIAL_PARAMS, "folder": str, "uid": int | str, "text": str | None, "html": str | None,
                 "replyAll": bool | None, "to": list | None, "cc": list | None, "bcc": list | None,
                 "from": str | None, "attachments": list | None,
             }, email_send_reply,

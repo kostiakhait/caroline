@@ -413,3 +413,42 @@ def test_stall_check_leaves_the_turn_if_the_switch_fails():
     session._ladder.failures = 5
     run(session._ladder_stall_check())
     assert session._ladder.model == "haiku"
+
+
+def test_a_turn_raised_in_its_middle_sends_what_the_lower_rung_said_before_the_answer(monkeypatch):
+    # 2026-12-02, the 14:00 mail report: the lower rung's opening line was held, the turn was raised to the top model,
+    # whose report went out at once; the held line went out only at the end, after it, and a background turn relayed
+    # that line as its result -- the report was lost.
+    verdicts(monkeypatch)
+    session = Session()
+    run(session._ladder_before_yield(user_item()))
+    assert session._ladder_hold(text_wire("I will check the mail now."))
+    session._ladder.failures = 5
+    run(session._ladder_stall_check())
+    assert [cl.visible_text(e["message"]) for e in session.sent] == ["I will check the mail now."]
+    assert not session._ladder_hold(text_wire("The report."))
+    session.sent.append({"type": "sdk_message", "message": text_wire("The report.")})
+    run(session._ladder_on_result(result_msg("The report.")))
+    assert [cl.visible_text(e["message"]) for e in session.sent] == ["I will check the mail now.", "The report."]
+
+
+def _call(tool, **args):
+    return {"type": "assistant", "message": {"content": [{"type": "tool_use", "id": tool, "name": tool, "input": args}]}}
+
+
+def test_a_report_that_only_looked_its_tool_up_is_not_done():
+    turn = cl.LadderTurn(user_text="report on the mail")
+    turn.observe(_call("mcp__caroline-tools__describe_tool", name="email_list_messages"))
+    assert "email_list_messages" in turn.unused_lookup()
+    turn.observe(_call("mcp__caroline-tools__call_tool", name="email_list_messages", args={}))
+    assert turn.unused_lookup() == ""
+
+
+def test_a_direct_call_counts_and_the_owners_own_turn_is_left_to_the_checker():
+    turn = cl.LadderTurn(user_text="report")
+    turn.observe(_call("mcp__caroline-tools__describe_tool", name="email_list_messages"))
+    turn.observe(_call("mcp__caroline-email__email_list_messages"))
+    assert turn.unused_lookup() == ""
+    asked = cl.LadderTurn(user_text="what does the tool take?", real_user=True)
+    asked.observe(_call("mcp__caroline-tools__describe_tool", name="email_list_messages"))
+    assert asked.unused_lookup() == ""

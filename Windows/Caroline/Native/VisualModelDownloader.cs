@@ -14,7 +14,7 @@ public sealed record VisualModelDownloadProgress(long BytesDownloaded, long Tota
 }
 
 /// <summary>
-/// Downloads one purchased Visual Mode model (.xcfa) into ModelsDir, at
+/// Downloads one Visual Mode model (.fxa; a legacy .xcfa is removed by the backend once this one is verified) into ModelsDir, at
 /// RUNTIME -- unlike CarolineInstaller's own ModelsInstaller/Downloader
 /// (Windows/CarolineInstaller/), which only ever run at install/update time
 /// for the fixed Caroline/Peter set. Triggered by the Python backend's
@@ -48,7 +48,7 @@ public static class VisualModelDownloader
 
     public static string ModelsDir => Path.Combine(AppContext.BaseDirectory, "..", "art", "models");
 
-    public static string DestPathFor(string modelName) => Path.Combine(ModelsDir, modelName + ".xcfa");
+    public static string DestPathFor(string modelName) => Path.Combine(ModelsDir, modelName + ".fxa");
 
     /// <summary>Fetches the co-located .sha256 sidecar's first 64 hex chars -- same convention as
     /// CarolineInstaller/ModelsInfo.cs's own ExtractHex64. Null if missing/malformed.</summary>

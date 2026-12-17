@@ -77,12 +77,15 @@ RESTART_WINDOW_S = 10 * 60
 # for the two separate real incidents each constant's value came from.
 CHECK_INTERVAL_S = 30
 BAD_CHECKS_BEFORE_ACTION = 2
+# A backend whose process is alive is busy far more often than hung (2026-12-14: killed after two slow answers, in the middle of the
+# owner's work, and she told him she had been restarted). It is ended only after this many unanswered checks in a row, about 6 minutes.
+BAD_CHECKS_WHEN_ALIVE = 10
 STARTUP_GRACE_S = 10 * 60
 STUCK_TURN_MS = 5 * 60_000
 
 
 def _set_parent_death_signal() -> None:
-    """Linux: ask the kernel to SIGKILL this process when its parent dies.
+    """Linux (macOS watches from inside the process instead, see app/parent_watch.py): ask the kernel to SIGKILL this process when its parent dies.
 
     Signal handlers in the parent can't cover this -- a GUI host (Avalonia on
     X11) may exit on SIGTERM without running any managed cleanup, and SIGKILL
@@ -91,6 +94,9 @@ def _set_parent_death_signal() -> None:
     spawn (preexec_fn) and at this process's own startup, so both
     supervisor.py and the backend it owns are covered.
     """
+    if sys.platform == "darwin":
+        return
+
     import ctypes
     import signal
 
@@ -111,6 +117,14 @@ def _resolve_pythonw_exe() -> str:
     console-subsystem child) -- this collapses to a single bundled
     `python3`, falling back to "python3" on PATH for the same dev/debug
     reason as the Windows branch."""
+    # A host (RoCat) keeps the runtime apart from the application (a downloaded part of its own) and names the interpreter:
+    # CAROLINE_PYTHON_PATH. A standalone install does not set it before this point (the defaults below are made for the child).
+    host = os.environ.get("CAROLINE_PYTHON_PATH")
+    if host and os.environ.get("CAROLINE_HOSTED") and os.path.exists(host):
+        if sys.platform == "win32":
+            w = Path(host).with_name("pythonw.exe")
+            return str(w if w.exists() else host)
+        return host
     if sys.platform != "win32":
         isolated = _ROOT_DIR / "runtime" / "python" / "bin" / "python3"
         return str(isolated) if isolated.exists() else "python3"
@@ -134,52 +148,40 @@ def _child_env() -> dict[str, str]:
     # outside the app dir, and says where they are through these two variables.
     env.setdefault("CAROLINE_MODELS_DIR", str(_ROOT_DIR / "art" / "models"))
     env.setdefault("CAROLINE_WHISPER_MODEL_PATH", str(_ROOT_DIR / "art" / "whisper-model"))
+    # The runtime paths below are defaults: a value the host (RoCat) already put in the environment wins.
     env["CAROLINE_PORT"] = str(BACKEND_PORT)
     if sys.platform == "win32":
-        env["CAROLINE_FFMPEG_PATH"] = str(_ROOT_DIR / "runtime" / "ffmpeg" / "ffmpeg.exe")
-        env["CAROLINE_CODEX_PATH"] = str(_ROOT_DIR / "runtime" / "codex" / "bin" / "codex-app-server.exe")
-        env["CAROLINE_PYTHON_PATH"] = str(_ROOT_DIR / "runtime" / "python" / "python.exe")
-        # Caroline.NativeHost.exe (the embedded-browser host, 2026-10-03 extraction out of
-        # Caroline.exe -- see app_browser_plugin.py's own doc comment) publishes as a SIBLING of
-        # Caroline.exe and this backend-py dir inside the same app-<hash> folder (_APP_DIR, not
-        # _ROOT_DIR -- see the Makefile's own publish step), same layout Caroline.exe itself lives
-        # at relative to AppContext.BaseDirectory.
-        env["CAROLINE_NATIVEHOST_EXE_PATH"] = str(_APP_DIR / "Caroline.NativeHost.exe")
-        # app/whatsapp_channel.py's Baileys sidecar (docs/MESSENGER_INTEGRATIONS_PLAN.md,
-        # 2026-10-06) -- same sibling-of-app-dir convention as every other runtime here.
-        env["CAROLINE_NODE_PATH"] = str(_ROOT_DIR / "runtime" / "node" / "node.exe")
-        # Sibling of backend-py inside the same app-<hash> dir (_APP_DIR, not
-        # _ROOT_DIR) -- same layout CAROLINE_NATIVEHOST_EXE_PATH above uses,
-        # since the Makefile publishes it there too (see its own "whatsapp-sidecar" recipe).
-        env["CAROLINE_WHATSAPP_SIDECAR_DIR"] = str(_APP_DIR / "whatsapp-sidecar")
-        # app/messenger_channel.py's fca-unofficial sidecar -- same sibling-
-        # of-app-dir convention as CAROLINE_WHATSAPP_SIDECAR_DIR just above.
-        env["CAROLINE_MESSENGER_SIDECAR_DIR"] = str(_APP_DIR / "messenger-sidecar")
-        # app/signal_channel.py's signal-cli daemon -- same two-piece
-        # (runtime + tool) shape as Node/whatsapp-sidecar just above.
-        env["CAROLINE_JAVA_HOME"] = str(_ROOT_DIR / "runtime" / "java")
-        env["CAROLINE_SIGNAL_CLI_BAT"] = str(_ROOT_DIR / "runtime" / "signal-cli" / "bin" / "signal-cli.bat")
+        env.setdefault("CAROLINE_FFMPEG_PATH", str(_ROOT_DIR / "runtime" / "ffmpeg" / "ffmpeg.exe"))
+        env.setdefault("CAROLINE_CODEX_PATH", str(_ROOT_DIR / "runtime" / "codex" / "bin" / "codex-app-server.exe"))
+        env.setdefault("CAROLINE_PYTHON_PATH", str(_ROOT_DIR / "runtime" / "python" / "python.exe"))
+        # app/signal_channel.py's signal-cli daemon (runtime + tool).
+        env.setdefault("CAROLINE_JAVA_HOME", str(_ROOT_DIR / "runtime" / "java"))
+        env.setdefault("CAROLINE_SIGNAL_CLI_BAT", str(_ROOT_DIR / "runtime" / "signal-cli" / "bin" / "signal-cli.bat"))
+    elif sys.platform == "darwin":
+        runtime = _ROOT_DIR / "runtime"
+        env.setdefault("CAROLINE_FFMPEG_PATH", str(runtime / "ffmpeg" / "ffmpeg"))
+        env.setdefault("CAROLINE_CODEX_PATH", str(runtime / "codex" / "bin" / "codex-app-server"))
+        env.setdefault("CAROLINE_PYTHON_PATH", str(runtime / "python" / "bin" / "python3"))
+        env.setdefault("CAROLINE_JAVA_HOME", str(runtime / "java"))
+        env.setdefault("CAROLINE_SIGNAL_CLI_BAT", str(runtime / "signal-cli" / "bin" / "signal-cli"))
+        env.setdefault("PLAYWRIGHT_BROWSERS_PATH", str(_ROOT_DIR / "browsers"))
+        # An application started from the Finder gets a bare PATH: the bundled tools go first (a Mac without the
+        # developer tools has no git of its own), then what the owner has installed.
+        env.setdefault("GIT_EXEC_PATH", str(runtime / "git" / "libexec" / "git-core"))
+        env.setdefault("GIT_TEMPLATE_DIR", str(runtime / "git" / "share" / "git-core" / "templates"))
+        env["PATH"] = os.pathsep.join([
+            str(runtime / "git" / "bin"), str(runtime / "ffmpeg"), str(runtime / "python" / "bin"),
+            env.get("PATH", ""), "/opt/homebrew/bin", "/usr/local/bin",
+        ])
     else:
-        env["CAROLINE_FFMPEG_PATH"] = str(_ROOT_DIR / "runtime" / "ffmpeg" / "ffmpeg")
-        env["CAROLINE_CODEX_PATH"] = str(_ROOT_DIR / "runtime" / "codex" / "bin" / "codex-app-server")
-        env["CAROLINE_PYTHON_PATH"] = str(_ROOT_DIR / "runtime" / "python" / "bin" / "python3")
-        # Added 2026-10-21 (Linux parity pass, messenger-integrations testing
-        # plan) -- these four had no Linux branch at all before, so every
-        # messenger channel needing one silently had nothing to resolve.
-        # whatsapp-sidecar/messenger-sidecar are copied as siblings of
-        # backend-py by `make dist-linux` now too (same convention as the
-        # Windows build's own stamp rules), so _APP_DIR (backend-py's
-        # parent) is the right base on both platforms even though it
-        # happens to equal _ROOT_DIR here (no versioned app-<hash> subdir
-        # on Linux).
-        env["CAROLINE_NODE_PATH"] = str(_ROOT_DIR / "runtime" / "node" / "bin" / "node")
-        env["CAROLINE_WHATSAPP_SIDECAR_DIR"] = str(_APP_DIR / "whatsapp-sidecar")
-        env["CAROLINE_MESSENGER_SIDECAR_DIR"] = str(_APP_DIR / "messenger-sidecar")
+        env.setdefault("CAROLINE_FFMPEG_PATH", str(_ROOT_DIR / "runtime" / "ffmpeg" / "ffmpeg"))
+        env.setdefault("CAROLINE_CODEX_PATH", str(_ROOT_DIR / "runtime" / "codex" / "bin" / "codex-app-server"))
+        env.setdefault("CAROLINE_PYTHON_PATH", str(_ROOT_DIR / "runtime" / "python" / "bin" / "python3"))
         # signal-cli's "-Linux-native" build (see linux-shell/provision_
         # runtime.sh) is a self-contained GraalVM native-image binary --
         # no JRE, so no CAROLINE_JAVA_HOME here; app/signal_channel.py's
         # own _require_tooling() only checks JAVA_HOME on win32.
-        env["CAROLINE_SIGNAL_CLI_BAT"] = str(_ROOT_DIR / "runtime" / "signal-cli" / "signal-cli")
+        env.setdefault("CAROLINE_SIGNAL_CLI_BAT", str(_ROOT_DIR / "runtime" / "signal-cli" / "signal-cli"))
     return env
 
 
@@ -355,7 +357,8 @@ class Supervisor:
             "supervisor", "bad_check", reason=reason,
             count=self._consecutive_bad_checks, in_grace=in_grace,
         )
-        if in_grace or self._consecutive_bad_checks < BAD_CHECKS_BEFORE_ACTION:
+        needed = BAD_CHECKS_WHEN_ALIVE if self.is_running() else BAD_CHECKS_BEFORE_ACTION
+        if in_grace or self._consecutive_bad_checks < needed:
             return
         self._consecutive_bad_checks = 0
         await self.restart(reason)
@@ -484,6 +487,10 @@ async def post_restart() -> JSONResponse:
 
 
 if __name__ == "__main__":
-    if sys.platform != "win32":
+    if sys.platform == "darwin":
+        from app.parent_watch import end_with_parent
+
+        end_with_parent()
+    elif sys.platform != "win32":
         _set_parent_death_signal()
     uvicorn.run(app, host="127.0.0.1", port=SUPERVISOR_PORT)

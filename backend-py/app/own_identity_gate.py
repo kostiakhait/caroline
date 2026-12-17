@@ -1,4 +1,5 @@
-"""The final-text gate for sends under the owner's own identity (2026-11-20, explicit order).
+"""The final-text gate for sends under the owner's own identity (2026-11-20, explicit order; relaxed 2026-12-02: a soft
+permission the owner gave in advance -- app/send_permissions.py -- lets the sends it covers go without the showing).
 
 The owner's rule: whatever goes out under HIS name (his mailboxes, his messengers) goes out only after the FINAL
 exact text was shown to him on the screen and he said yes AFTER seeing it. A direct order does not approve it; an edit
@@ -52,6 +53,16 @@ def split_quoted(text: str) -> list[tuple[bool, str]]:
     return [(q, "".join(lines)) for q, lines in runs]
 
 
+def shows_new_draft(text: str, shown: list[str]) -> bool:
+    """True when `text` shows a draft (a quoted run) that none of the `shown` messages showed: new content, even when
+    it is made of words the user was just shown, and the question under it is asked for the first time (2026-12-10)."""
+    drafts = [normalize(chunk) for quoted, chunk in split_quoted(text) if quoted and chunk.strip()]
+    if not drafts:
+        return False
+    seen = [normalize(s) for s in shown]
+    return any(not any(draft in s for s in seen) for draft in drafts)
+
+
 # A blank left in a draft: [вариант], [your name], {date}, ____ (2026-11-27, tab 1: a letter under the owner's name was
 # shown to him with "[вариант]" in it, among points he had not asked for). A markdown link and a bare number are not blanks.
 _PLACEHOLDER = re.compile(r"\[(?!\d+\])[^\[\]\n]{1,80}\](?!\()|\{[^{}\n]{1,60}\}|_{3,}")
@@ -74,6 +85,28 @@ def body_of(args: dict[str, Any] | None) -> str:
         if isinstance(value, str) and value.strip():
             return value
     return ""
+
+
+def call_text(tool_name: str, args: dict[str, Any] | None) -> str:
+    """A send call as the approval judges read it: the tool and every argument, long values cut."""
+    lines = [f"tool: {tool_name}"]
+    for key, value in (args or {}).items():
+        lines.append(f"{key}: {str(value)[:1500]}")
+    return "\n".join(lines)
+
+
+def unanswered_questions(entries: list[dict[str, Any]]) -> list[str]:
+    """The assistant's messages on the screen since the user last typed that ask something (the last three)."""
+    asking: list[str] = []
+    for entry in reversed(entries):
+        if entry.get("role") == dialogue_log.USER and not dialogue_log.is_incoming(entry):
+            break
+        if entry.get("role") != dialogue_log.ASSISTANT or entry.get("kind") not in (dialogue_log.SHOWN, dialogue_log.REPORT):
+            continue
+        text = entry.get("text") or ""
+        if "?" in text or "\uff1f" in text or _has_quote(text):
+            asking.append(text)
+    return asking[:3][::-1]
 
 
 def shown_entry(entries: list[dict[str, Any]], body: str) -> Optional[dict[str, Any]]:
@@ -124,6 +157,11 @@ def approval_window(entries: list[dict[str, Any]], body: str, sent_ms: int = 0) 
         elif _has_quote(text):
             break  # another draft stood on the screen: what was said then answered that one
     return shown, messages_after(entries, max(first, sent_ms))
+
+
+# How many of the user's messages after a shown draft the approval judge reads: enough that a go is still among them
+# after he went on to ask why nothing had happened (2026-12-14: it was read from the last three, and fell out).
+ANSWERS_JUDGED = 8
 
 
 def missing_reason(body: str, shown: Optional[dict[str, Any]], answers: list[str], approved: bool) -> Optional[str]:

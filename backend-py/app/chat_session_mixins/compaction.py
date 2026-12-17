@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 from app.chat_session_shared import *  # noqa: F401,F403 -- see that module's own header
+from app import tab_profile
 
 
 class CompactionMixin:
@@ -205,7 +206,7 @@ class CompactionMixin:
             from app import action_ledger
 
             self.inject_proactive(
-                MEMORY_FLUSH_BEFORE_COMPACTION_TEXT + action_ledger.flush_addendum(self.workspace_dir), suppress_narration=True,
+                MEMORY_FLUSH_BEFORE_COMPACTION_TEXT + action_ledger.flush_addendum(tab_profile.state_dir(self.workspace_dir, self.tab_id)), suppress_narration=True,
             )
             return
         self._memory_flushed_for_compaction = False

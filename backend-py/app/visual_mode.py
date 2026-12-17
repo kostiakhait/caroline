@@ -7,8 +7,11 @@ and which model file to point it at.
 
 from __future__ import annotations
 
+import asyncio
 import json
 import os
+import shutil
+import urllib.request
 from datetime import datetime
 from pathlib import Path
 from typing import Literal
@@ -32,6 +35,31 @@ VisualModelSource = Literal["caroline", "peter"]
 # Windows/CarolineInstaller/ModelsInfo.cs's own (now-removed) BaseUrl.
 BUILTIN_MODELS_BASE_URL = "https://downloader.multi-portal.org/apps/caroline/models"
 BUILTIN_MODEL_NAMES = frozenset({"CarolineA", "CarolineB", "PeterA", "PeterB"})
+
+# Models are downloaded as .fxa (a tenth of the size of the .xcfa of the same voice, the same picture; 2026-12-05). A machine
+# that still holds the old .xcfa keeps using it until the .fxa has arrived and been verified; then the .xcfa is removed.
+MODEL_EXT = ".fxa"
+LEGACY_MODEL_EXT = ".xcfa"
+
+
+def model_file(name: str) -> Path | None:
+    """The file that backs a model now: its .fxa, else a legacy .xcfa, else None."""
+    base = Path(models_dir())
+    for ext in (MODEL_EXT, LEGACY_MODEL_EXT):
+        if (base / f"{name}{ext}").exists():
+            return base / f"{name}{ext}"
+    return None
+
+
+def drop_legacy_model(name: str) -> bool:
+    """Removes the old .xcfa of a model whose .fxa is on disk. True if one was removed."""
+    base = Path(models_dir())
+    old = base / f"{name}{LEGACY_MODEL_EXT}"
+    if (base / f"{name}{MODEL_EXT}").exists() and old.exists():
+        old.unlink()
+        log_event("engine", "visual_model_legacy_removed", model_name=name)
+        return True
+    return False
 
 
 def _settings_path(workspace_dir: str) -> Path:
@@ -145,8 +173,8 @@ def resolve_visual_model(workspace_dir: str) -> dict | None:
     all (see that function's own doc comment)."""
     override_name = get_active_visual_model_override(workspace_dir)
     if override_name:
-        override_path = Path(models_dir()) / f"{override_name}.xcfa"
-        if override_path.exists():
+        override_path = model_file(override_name)
+        if override_path is not None:
             log_event("engine", "visual_mode_resolve_model", source="purchased", model_name=override_name, model_path=str(override_path), available=True)
             return {"source": "purchased", "variant": None, "modelPath": str(override_path)}
         # Activated but the file isn't actually on disk yet (download still
@@ -160,11 +188,12 @@ def resolve_visual_model(workspace_dir: str) -> dict | None:
         return None
 
     variant = "A" if datetime.now().day % 2 == 0 else "B"
-    file_name = f"{'Caroline' if persona.profile_key == 'caroline' else 'Peter'}{variant}.xcfa"
-    model_path = str(Path(models_dir()) / file_name)
-    if not Path(model_path).exists():
-        log_event("engine", "visual_mode_resolve_model", model_path=model_path, available=False)
+    name = f"{'Caroline' if persona.profile_key == 'caroline' else 'Peter'}{variant}"
+    found = model_file(name)
+    if found is None:
+        log_event("engine", "visual_mode_resolve_model", model_path=str(Path(models_dir()) / f"{name}{MODEL_EXT}"), available=False)
         return None
+    model_path = str(found)
 
     log_event("engine", "visual_mode_resolve_model", source=persona.profile_key, variant=variant, model_path=model_path, available=True)
     return {"source": persona.profile_key, "variant": variant, "modelPath": model_path}
@@ -195,21 +224,61 @@ def _builtin_names_for_profile(workspace_dir: str) -> list[str]:
 
 def missing_builtin_models(workspace_dir: str) -> list[str]:
     """Which of the current persona's two day-parity files (both needed --
-    see resolve_visual_model's own A/B rotation) aren't on disk yet."""
+    see resolve_visual_model's own A/B rotation) are not on disk yet as .fxa
+    (a legacy .xcfa still works but is replaced by the download)."""
     base = Path(models_dir())
-    return [name for name in _builtin_names_for_profile(workspace_dir) if not (base / f"{name}.xcfa").exists()]
+    return [name for name in _builtin_names_for_profile(workspace_dir) if not (base / f"{name}{MODEL_EXT}").exists()]
 
 
-def background_download_order(workspace_dir: str) -> list[str]:
-    """All four built-in models, the current persona's own two first (they are the ones Visual Mode needs soonest)."""
-    first = _builtin_names_for_profile(workspace_dir)
-    return first + sorted(BUILTIN_MODEL_NAMES - set(first))
+# A model is fetched only when the disk has this many times what is still to be downloaded (2026-12-02), on every platform.
+DISK_ROOM_FACTOR = 2
 
 
-def missing_background_models(workspace_dir: str) -> list[str]:
-    """The built-in models that are not on disk yet, in the order they are fetched in."""
+def _remote_size(url: str) -> int:
+    request = urllib.request.Request(url, method="HEAD", headers={"User-Agent": "Caroline"})
+    with urllib.request.urlopen(request, timeout=30) as response:
+        return int(response.headers["Content-Length"])
+
+
+def _free_bytes() -> int:
+    folder = Path(models_dir()).absolute()
+    while not folder.exists() and folder != folder.parent:
+        folder = folder.parent   # the folder is made by the first download
+    return shutil.disk_usage(folder).free
+
+
+def _space_problem(files: list[tuple[str, str]]) -> str | None:
     base = Path(models_dir())
-    return [name for name in background_download_order(workspace_dir) if not (base / f"{name}.xcfa").exists()]
+    try:
+        left = 0
+        for name, url in files:
+            partial = base / f"{name}{MODEL_EXT}.downloading"
+            left += max(0, _remote_size(url) - (partial.stat().st_size if partial.exists() else 0))
+        free = _free_bytes()
+    except Exception as exc:
+        log_event("engine", "visual_model_space_check_failed", error=str(exc))
+        return "The Visual Mode model was not downloaded: its size could not be checked."
+    if free >= left * DISK_ROOM_FACTOR:
+        return None
+    gb = 1_000_000_000
+    return (f"Visual Mode models were not downloaded: {left * DISK_ROOM_FACTOR / gb:.0f} GB of free disk space is needed "
+            f"(twice the download), {free / gb:.0f} GB is free.")
+
+
+async def space_problem(files: list[tuple[str, str]]) -> str | None:
+    """Why the files (name, url) must not be downloaded now, or None when there is room."""
+    problem = await asyncio.to_thread(_space_problem, files)
+    if problem:
+        log_event("engine", "visual_model_download_refused", models=[name for name, _ in files], reason=problem)
+    return problem
+
+
+async def builtin_space_problem(names: list[str]) -> str | None:
+    return await space_problem([(name, f"{BUILTIN_MODELS_BASE_URL}/{name}{MODEL_EXT}") for name in names])
+
+
+def download_refused_message(problem: str) -> dict:
+    return {"type": "visual_model_download_refused", "message": problem}
 
 
 def builtin_download_message(name: str) -> dict:
@@ -218,18 +287,18 @@ def builtin_download_message(name: str) -> dict:
     return {
         "type": "visual_model_download_start",
         "modelName": name,
-        "url": f"{BUILTIN_MODELS_BASE_URL}/{name}.xcfa",
-        "shaUrl": f"{BUILTIN_MODELS_BASE_URL}/{name}.xcfa.sha256",
+        "url": f"{BUILTIN_MODELS_BASE_URL}/{name}{MODEL_EXT}",
+        "shaUrl": f"{BUILTIN_MODELS_BASE_URL}/{name}{MODEL_EXT}.sha256",
     }
 
 
 class BackgroundDownloads:
-    """The built-in models come to the machine on their own, one after the other, whether or not Visual Mode is turned on
-    (they used to come only when the Settings toggle was turned on, so a user who tried it later waited for tens of GB, and
-    a machine that never did had no model at all). Started at every start of the backend (once per process, at the moment
-    the first window connects) for whatever is not on disk yet; each finished file starts the next. A failed file stops the chain (no network, no disk space): the next
-    start of Caroline tries again from where the partial file ended. Files the Settings toggle already started are not
-    started twice."""
+    """The two models of the character selected now (A and B) come to the machine on their own, one after the other,
+    whether or not Visual Mode is turned on; the other character's are not fetched until it is selected. Started at every
+    start of the backend (once per process, at the moment the first window connects) and when the character changes; each
+    finished file starts the next. A failed file stops the chain (no network, no disk space): the next start of Caroline
+    tries again from where the partial file ended. Files the Settings toggle already started are not started twice.
+    The caller checks the disk room (builtin_space_problem) before sending each download."""
 
     def __init__(self) -> None:
         self.queue: list[str] = []
@@ -238,9 +307,19 @@ class BackgroundDownloads:
 
     def begin(self, workspace_dir: str, already_started: set[str]) -> str | None:
         self.skip = set(already_started)
-        self.queue = [n for n in missing_background_models(workspace_dir) if n not in self.skip]
+        self.queue = [n for n in missing_builtin_models(workspace_dir) if n not in self.skip]
         self.current = None
         return self._next()
+
+    def retarget(self, workspace_dir: str) -> str | None:
+        """The character changed. The name to start now, or None (nothing missing, or a download is under way: the new
+        character's files follow it)."""
+        self.queue = [n for n in missing_builtin_models(workspace_dir) if n not in self.skip and n != self.current]
+        return None if self.current else self._next()
+
+    def stop(self) -> None:
+        self.queue.clear()
+        self.current = None
 
     def _next(self) -> str | None:
         self.current = self.queue.pop(0) if self.queue else None
@@ -251,8 +330,7 @@ class BackgroundDownloads:
         if name != self.current:
             return None   # not ours: a purchased model, or one the toggle started
         if not ok:
-            self.queue.clear()
-            self.current = None
+            self.stop()
             return None
         return self._next()
 
@@ -306,8 +384,8 @@ async def trigger_builtin_download_now(name: str) -> bool:
         await send({
             "type": "visual_model_download_start",
             "modelName": name,
-            "url": f"{BUILTIN_MODELS_BASE_URL}/{name}.xcfa",
-            "shaUrl": f"{BUILTIN_MODELS_BASE_URL}/{name}.xcfa.sha256",
+            "url": f"{BUILTIN_MODELS_BASE_URL}/{name}{MODEL_EXT}",
+            "shaUrl": f"{BUILTIN_MODELS_BASE_URL}/{name}{MODEL_EXT}.sha256",
         })
         log_event("engine", "visual_model_builtin_download_triggered", model_name=name)
         return True

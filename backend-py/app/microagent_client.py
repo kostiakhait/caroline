@@ -223,7 +223,7 @@ def _llm_call(model_class: str, prompt: str, timeout_s: float, reasoning: str | 
     return {"text": envelope.get("text", ""), "usage": envelope.get("usage")}
 
 
-def build_local_runtime(max_active_agents: int = _MAX_ACTIVE_AGENTS):
+def build_local_runtime(max_active_agents: int = _MAX_ACTIVE_AGENTS, careful: bool = False):
     """A Microagent.Runtime backed by Camerlengo's microagent:call
     primitive, or None if Microagent.py couldn't be resolved -- every
     caller must fall back to the existing remote command in that case (see
@@ -235,6 +235,11 @@ def build_local_runtime(max_active_agents: int = _MAX_ACTIVE_AGENTS):
         Microagent.Rung(Microagent.MODEL_NANO, True, _REASONING_RUNG2),
         Microagent.Rung(Microagent.MODEL_MINI, True, _REASONING_RUNG3),
     )
+    if careful:   # a module's CAREFUL: a wrong verdict cannot be taken back, so no nano rung
+        ladder = (
+            Microagent.Rung(Microagent.MODEL_MINI, True, _REASONING_RUNG1),
+            Microagent.Rung(Microagent.MODEL_MINI, True, _REASONING_RUNG3),
+        )
     return Microagent.Runtime(_llm_call, ladder=ladder, call_timeout_s=_CALL_TIMEOUT_S,
                                agent_deadline_s=_AGENT_DEADLINE_S, max_active_agents=max_active_agents)
 

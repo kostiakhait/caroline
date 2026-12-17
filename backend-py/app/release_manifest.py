@@ -22,7 +22,14 @@ from typing import Any
 # The public half of the release key, hex. Made once by `tools/release.py keygen`; the private half never enters a repository.
 RELEASE_PUBLIC_KEY = "7c347b8cb521198c71f4e83cc4430e03764c788258fa2c185fbbdbdde16d3f97"
 
-PLATFORMS = ("windows", "linux-x86_64", "beroun", "xopek")
+PLATFORMS = ("windows", "linux-x86_64", "beroun", "xopek", "macos-arm64", "macos-x86_64")
+# The Mac builds have a manifest of their own: an updater refuses a manifest naming a platform it does not know, so a
+# Mac entry in release.json would stop every Caroline installed before the Mac one from updating.
+MAC_MANIFEST = "release-mac.json"
+
+
+def manifest_name(platform: str) -> str:
+    return MAC_MANIFEST if platform.startswith("macos-") else "release.json"
 _VERSION = re.compile(r"^(\d+)\.(\d+)\.(\d+)$")
 _SHA256 = re.compile(r"^[0-9a-f]{64}$")
 

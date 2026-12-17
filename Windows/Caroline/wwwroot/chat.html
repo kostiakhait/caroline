@@ -42,6 +42,18 @@
     </div>
   </div>
 
+  <!-- 2026-12-13: a confirmation of her own, not confirm(): in RoCat's side panel confirm() shows nothing and answers "no" at
+       once, so Delete in the agents and reminders list never did anything. -->
+  <div class="confirm-overlay" id="askConfirmOverlay">
+    <div class="confirm-modal">
+      <div class="confirm-title" id="askConfirmTitle"></div>
+      <div class="confirm-actions">
+        <button id="askConfirmCancelBtn" class="secondary">Cancel</button>
+        <button id="askConfirmOkBtn" class="danger">Delete</button>
+      </div>
+    </div>
+  </div>
+
   <div class="messages" id="messages"></div>
 
   <div class="voice-controls" id="voiceControls" hidden>
@@ -119,6 +131,20 @@
         </div>
       </section>
 
+      <section class="settings-section" id="hotkeysSection" style="display:none">
+        <h4>Hotkeys</h4>
+        <p class="settings-hint">Global keys of the browser that hosts Caroline: show or hide her panel, and start or stop voice recording. A key is a letter, a digit or F1-F12; at least one modifier is needed.</p>
+        <div class="settings-field-row">
+          <div class="settings-field"><label>Show / hide</label>
+            <span id="hotkeyMods"><label class="settings-checkbox"><input type="checkbox" data-bit="2" /> Ctrl</label> <label class="settings-checkbox"><input type="checkbox" data-bit="1" /> Alt</label> <label class="settings-checkbox"><input type="checkbox" data-bit="4" /> Shift</label> <label class="settings-checkbox"><input type="checkbox" data-bit="8" /> Win</label></span>
+            <input id="hotkeyKey" maxlength="3" style="width:4em" /></div>
+          <div class="settings-field"><label>Voice recording</label>
+            <span id="hotkeyVoiceMods"><label class="settings-checkbox"><input type="checkbox" data-bit="2" /> Ctrl</label> <label class="settings-checkbox"><input type="checkbox" data-bit="1" /> Alt</label> <label class="settings-checkbox"><input type="checkbox" data-bit="4" /> Shift</label> <label class="settings-checkbox"><input type="checkbox" data-bit="8" /> Win</label></span>
+            <input id="hotkeyVoiceKey" maxlength="3" style="width:4em" /></div>
+        </div>
+        <div class="settings-row"><button id="hotkeysSaveBtn">Save hotkeys</button> <span id="hotkeysStatus" class="settings-hint"></span></div>
+      </section>
+
       <section class="settings-section">
         <h4>Window</h4>
         <label class="settings-checkbox">
@@ -136,8 +162,22 @@
       </section>
 
       <section class="settings-section">
+        <h4>Standing rules</h4>
+        <p class="settings-hint">What you told Caroline always or never to do. She follows these in every tab and task.</p>
+        <div id="instructionsList"></div>
+      </section>
+
+      <section class="settings-section">
+        <h4>Incoming messages</h4>
+        <p class="settings-hint">What you hear about messages in your own accounts. Rules you give in chat appear here too.</p>
+        <div id="notificationModes"></div>
+        <div class="settings-field"><label>Digest every (minutes)</label><input id="digestMinutes" type="number" min="1" /></div>
+        <div class="settings-field"><label>Remind of an unanswered question at most every (minutes)</label><input id="questionReminderMinutes" type="number" min="1" /></div>
+      </section>
+
+      <section class="settings-section">
         <h4>Continuous dialogue</h4>
-        <p class="settings-hint">Caroline answers every message -- typed as well as spoken -- aloud, or with the animated window when visual mode is on, and keeps talking while she works.</p>
+        <p class="settings-hint">Caroline answers every message -- typed as well as spoken -- aloud, or with the animated window when visual mode is on, and keeps talking while she works. She also speaks what she tells you on her own: reminders, reports, important letters and calendar notes.</p>
         <label class="settings-checkbox">
           <input type="checkbox" id="continuousDialogueEnabled" />
           Continuous dialogue
@@ -199,6 +239,17 @@
         <div class="settings-row">
           <button id="swLoginBtn">Log in / Register with SquirrelWisdom</button>
           <button id="swTopUpBtn" class="secondary">Top up</button>
+        </div>
+        <div id="swTopUpForm" style="display:none">
+          <div class="settings-field">
+            <label for="swTopUpAmount">Amount, US dollars (1 USD = 1000 PIA)</label>
+            <input id="swTopUpAmount" type="number" min="1" max="1000" step="1" value="10" />
+          </div>
+          <div class="settings-row">
+            <button id="swPayPalBtn">Pay with PayPal</button>
+            <button id="swRevolutBtn">Pay with Revolut</button>
+          </div>
+          <div id="swTopUpStatus" class="settings-status"></div>
         </div>
 
       </section>

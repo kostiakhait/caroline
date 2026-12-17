@@ -25,6 +25,7 @@ import os
 from pathlib import Path
 from typing import Any
 
+from app import tab_profile
 from app.durability import openai_transcripts_dir
 from app.engines.codex_engine import CodexOptions
 from app.logging_setup import log_event
@@ -76,8 +77,8 @@ _NATIVE_TOOL_OFF = [
 ]
 
 
-def _native_tool_overrides() -> list[str]:
-    return list(_NATIVE_TOOL_OFF) if os.environ.get("CAROLINE_NO_NATIVE_TOOLS") == "1" else []
+def _native_tool_overrides(tab_id: str | None = None) -> list[str]:
+    return list(_NATIVE_TOOL_OFF) if tab_profile.no_native_tools(tab_id) else []
 
 
 def has_chatgpt_or_device_login(workspace_dir: str) -> bool:
@@ -158,7 +159,7 @@ def openai_unavailable_reason(workspace_dir: str) -> str | None:
 
 
 def build_codex_options(
-    workspace_dir: str, system_prompt: str | None, mcp_servers: dict[str, Any], resume_thread_id: str | None,
+    workspace_dir: str, system_prompt: str | None, mcp_servers: dict[str, Any], resume_thread_id: str | None, tab_id: str | None = None,
 ) -> CodexOptions:
     exe = codex_exe_path()
     if exe is None:
@@ -166,7 +167,7 @@ def build_codex_options(
     home = codex_home_dir(workspace_dir)
     os.makedirs(home, exist_ok=True)
     extra_env: dict[str, str] = {}
-    config_overrides = [*_config_overrides(), *_native_tool_overrides()]
+    config_overrides = [*_config_overrides(), *_native_tool_overrides(tab_id)]
     if resolve_openai_source(workspace_dir) == "key":
         key = get_own_openai_api_key(workspace_dir)
         if key:

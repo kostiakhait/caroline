@@ -19,10 +19,13 @@ class FakeResponse:
     def json(self):
         return self.data
 
+    content = b"1"
+
 
 class FakeHttp:
     def __init__(self, answers: dict | None = None) -> None:
         self.posted: list[tuple[str, dict]] = []
+        self.got: list[tuple[str, dict | None]] = []
         self.answers = answers or {}  # url -> response data
 
     async def post(self, url: str, json: dict | None = None, **_kw) -> FakeResponse:
@@ -30,12 +33,20 @@ class FakeHttp:
         return FakeResponse(self.answers.get(url))
 
     async def get(self, url: str, params: dict | None = None, **_kw) -> FakeResponse:
+        self.got.append((url, params))
         return FakeResponse(self.answers.get(url))
 
 
 def task(chain_id: str = "c1", task_type: str = "task.write_section") -> dict:
     msg = ch.make_message("coordinator", task_type, chain_id=chain_id, return_to="chatGateway", target_agent_uids=["writerAgent"], doc_id="d1", section_name="Intro")
     return msg
+
+
+@pytest.fixture(autouse=True)
+def signed_in_organization(monkeypatch):
+    """The engine is Claude by default and an organization without a sign-in takes no task (test_akinakes_org_settings.py
+    checks that refusal); what is tested here is what a signed-in one does with its tasks."""
+    monkeypatch.setenv("CLAUDE_CODE_OAUTH_TOKEN", "test-sign-in")
 
 
 @pytest.fixture
@@ -64,13 +75,19 @@ def test_load_config_needs_bus_and_uid(monkeypatch):
     assert config is not None and config.bus_url == "http://bus" and config.role == "writer"
 
 
-def test_chat_mode_defaults_to_sw_and_can_be_chosen(monkeypatch):
+def test_chat_mode_defaults_to_claude_and_the_organization_chooses(monkeypatch):
+    # Owner, 2026-12-03: "stop using SW mode"; the organization's engine (its settings) wins over the env.
+    import app.akinakes_org_settings as org
+    monkeypatch.setattr(org, "_org_engine", "")
     monkeypatch.delenv("AKINAKES_CHAT_MODE", raising=False)
-    assert ch.chat_mode() == "sw"
-    monkeypatch.setenv("AKINAKES_CHAT_MODE", "Claude")
     assert ch.chat_mode() == "claude"
+    monkeypatch.setenv("AKINAKES_CHAT_MODE", "OpenAI")
+    assert ch.chat_mode() == "openai"
     monkeypatch.setenv("AKINAKES_CHAT_MODE", "gpt")
-    assert ch.chat_mode() == "sw"
+    assert ch.chat_mode() == "claude"
+    monkeypatch.setattr(org, "_org_engine", "openai")
+    monkeypatch.setenv("AKINAKES_CHAT_MODE", "claude")
+    assert ch.chat_mode() == "openai"
 
 
 def test_result_is_a_reply_in_the_same_chain(channel):
@@ -290,6 +307,13 @@ def with_registry(monkeypatch) -> FakeHttp:
     return http
 
 
+def test_registry_is_asked_for_live_agents_only(monkeypatch):
+    http = with_registry(monkeypatch)
+    agents = run(ch._registry_agents())
+    assert set(agents) == {a["uid"] for a in REGISTRY}
+    assert http.got == [("http://registry/agents", {"status": "active"})]
+
+
 def test_a_bus_task_must_be_a_task_or_query(monkeypatch):
     http = orchestrator(monkeypatch)
     with pytest.raises(ValueError, match="task_type must start"):
@@ -318,6 +342,42 @@ def test_a_bus_task_may_name_its_own_room_among_its_fields(monkeypatch):
     assert payload["room_id"] == "other-room" and payload["note"] == "Ship it"
     assert payload["user_uid"] == "alice" and payload["original_text"] == "Shorten the intro"  # always from the message
     assert ch._bus_tasks["m1"]["room_id"] == "ws-default/r1"  # the result is still told in the message's room
+
+
+def test_a_document_asked_for_in_a_room_belongs_to_it(monkeypatch):
+    http = orchestrator(monkeypatch)
+    run(ch.publish_bus_task("m1", "docCreator", "task.create_document", {"title": "Rules"}))
+    assert http.posted[0][1]["payload"]["project_id"] == "ws-default/r1"
+
+
+def test_a_named_room_of_a_document_is_kept(monkeypatch):
+    http = orchestrator(monkeypatch)
+    run(ch.publish_bus_task("m1", "docCreator", "task.create_document", {"title": "Rules", "project_id": "p1"}))
+    assert http.posted[0][1]["payload"]["project_id"] == "p1"
+
+
+def test_a_member_that_is_not_running_is_neither_listed_nor_handed_to(monkeypatch):
+    http = with_registry(monkeypatch)
+    http.answers["http://chat/rooms/ws-default/r1/members"] = [{"ptype": "agent", "uid": "projectSecretary"},
+                                                               {"ptype": "agent", "uid": "deadAgent"}]
+    assert [a["uid"] for a in run(ch.room_agents("m1"))["agents"]] == ["projectSecretary"]
+    with pytest.raises(ValueError, match="Not running"):
+        run(ch.hand_to_agents("m1", ["deadAgent"], None))
+    assert http.posted == []
+
+
+def test_a_usage_limit_is_told_in_the_room_once(monkeypatch):
+    http = orchestrator(monkeypatch)
+    run(ch.on_usage_limit("m1", "You've hit your session limit"))
+    run(ch.on_usage_limit("m1", "You've hit your session limit"))
+    run(ch.on_turn_end("m1"))
+    assert [p["payload"]["text"] for _, p in http.posted] == ["The agents cannot answer now: You've hit your session limit"]
+
+
+def test_the_relay_turn_is_told_what_was_asked(monkeypatch):
+    msg = ch.make_message("memoryAgent", "result.memory_remember", chain_id="m1", saved=True)
+    text = ch.render_relay_text(msg, "m1-relay-x", {"asked": "Remember the coffee day", "asked_by": "alice"})
+    assert "Remember the coffee day" in text and "alice" in text
 
 
 def test_a_bus_task_is_checked_against_what_the_agent_declares(monkeypatch):
@@ -546,7 +606,7 @@ def test_level_secretary_switch_from_env(monkeypatch):
     assert ch.load_config().level == ""
     monkeypatch.setenv("AKINAKES_LEVEL_SECRETARY", "Project")
     assert ch.load_config().level == "project"
-    monkeypatch.setenv("AKINAKES_LEVEL_SECRETARY", "team")
+    monkeypatch.setenv("AKINAKES_LEVEL_SECRETARY", "department")
     assert ch.load_config().level == ""
 
 
@@ -619,12 +679,12 @@ def test_a_worker_takes_only_broadcasts_of_the_types_it_declares_and_never_its_o
     assert injected == ["w1", "a1"]
 
 
-def test_a_role_that_declares_nothing_still_takes_every_task(monkeypatch, channel):
-    """Unchanged default: the type check applies only to a role that declares its types."""
+def test_a_role_that_declares_nothing_takes_no_task_sent_to_everyone(monkeypatch, channel):
+    """2026-12-15, live: eleven roles that declared nothing each ran a Claude turn on one broadcast request."""
     injected = []
     with pytest.raises(asyncio.CancelledError):
         run(ch._poll_forever(PollOnce([level_request()]), ch._config, lambda key, *a, **k: injected.append(key), None))
-    assert injected == ["L1"]
+    assert injected == []
 
 
 def test_a_reply_to_a_routed_task_is_unchanged_by_the_sender_option():
@@ -794,3 +854,165 @@ def test_the_memory_queries_are_answered_with_the_old_agents_result_types():
         ch._check_schema("result.memory_recall", recall["replies"][0]["schema"], {"results": ["bare text"], "sufficient": True})
     remember = ch.reply_spec("query.memory_remember")
     assert [r["payload_type"] for r in remember["replies"]] == ["result.memory_remember"] and remember["echo"] == ["request_uid"]
+
+
+# --- nested bureaus -------------------------------------------------------------------------------------------------
+
+BUREAU_TREE = [{"id": "ws1", "name": "Org", "room_type": "workspace", "children": [
+    {"id": "b1", "name": "Accounting", "room_type": "bureau", "children": [
+        {"id": "b2", "name": "Payroll", "room_type": "bureau", "parent_id": "b1", "children": [
+            {"id": "b3", "name": "Taxes", "room_type": "bureau", "parent_id": "b2", "children": []}]}]},
+    {"id": "b9", "name": "Legal", "room_type": "bureau", "children": []}]}]
+
+
+def bureau_secretary(monkeypatch):
+    http = level_secretary(monkeypatch, {
+        "http://chat/rooms/tree": BUREAU_TREE,
+        "http://chat/rooms/b1/members": [{"uid": "alice", "ptype": "user"}, {"uid": "writerAgent", "ptype": "agent"}],
+        "http://chat/rooms/b2/members": [{"uid": "bob", "ptype": "user"}, {"uid": "writerAgent", "ptype": "agent"}],
+        "http://chat/rooms/b3/members": [{"uid": "carol", "ptype": "user"}],
+    })
+    ch._config.level = "bureau"
+    ch._pending["L1"] = level_request()
+    ch._level["L1"] = {"room": {"id": "b1", "name": "Accounting"}, "origin": {"id": "b1"}, "why": ""}
+    return http
+
+
+def test_a_request_is_taken_by_the_topmost_bureau_it_belongs_to():
+    rooms = [{"id": "b1", "parent_id": "ws1"}, {"id": "b2", "parent_id": "b1"}, {"id": "b3", "parent_id": "b2"}, {"id": "b9", "parent_id": "ws1"}]
+    assert ch.topmost(rooms[2], rooms)["id"] == "b1"
+    assert ch.topmost(rooms[3], rooms)["id"] == "b9"
+    looped = [{"id": "x", "parent_id": "y"}, {"id": "y", "parent_id": "x"}]
+    assert ch.topmost(looped[0], looped)["id"] in {"x", "y"}  # a loop ends, it does not hang
+
+
+def test_the_bureau_secretary_sees_the_bureaus_nested_in_its_room(monkeypatch):
+    bureau_secretary(monkeypatch)
+    nested = run(ch._nested_rooms("b1"))
+    assert [r["id"] for r in nested] == ["b2", "b3"]
+    assert run(ch._nested_rooms("b9")) == []
+    shown = run(ch.level_room("L1"))
+    assert [r["id"] for r in shown["nested"]] == ["b2", "b3"] and shown["nested"][0]["members"][0]["uid"] == "bob"
+
+
+def test_work_goes_into_a_nested_bureau_but_not_into_one_outside(monkeypatch):
+    http = bureau_secretary(monkeypatch)
+    with pytest.raises(ValueError, match="is not a room nested in"):
+        run(ch.level_post("L1", "hello", "b9"))
+    http.answers["http://chat/internal/rooms/b2/agent_message"] = {"seq": 7}
+    assert run(ch.level_post("L1", "Payroll, please prepare the report", "b2")) == 7
+    assert ch._level["L1"]["posted"] == {"b2": 7} and "posted_seq" not in ch._level["L1"]
+    run(ch.level_publish_subtask("L1", "writerAgent", "task.write_section", {"doc_id": "d1", "section_name": "Plan"}, "b2"))
+    body = http.posted[-1][1]
+    assert body["payload"]["room_id"] == "b2" and body["envelope"]["routing"]["route"] == ["writerAgent"]
+    http.answers["http://chat/rooms/b2/messages"] = [{"sender_uid": "bob", "text": "done"}]
+    got = run(ch.wait_for_level_results("L1", 1))
+    assert got["room_replies"] == [{"from": "bob", "text": "done", "room_id": "b2"}]
+
+
+def test_a_team_secretary_exists_and_reaches_the_bureaus_inside_its_team(monkeypatch):
+    monkeypatch.setenv("AKINAKES_LEVEL_SECRETARY", "team")
+    assert ch._level_from_env() == "team"
+    http = level_secretary(monkeypatch, {
+        "http://chat/rooms/tree": [{"id": "ws1", "name": "Org", "room_type": "workspace", "children": [
+            {"id": "t1", "name": "Finance", "room_type": "team", "children": [
+                {"id": "b1", "name": "Accounting", "room_type": "bureau", "children": []},
+                {"id": "t2", "name": "Audit", "room_type": "team", "parent_id": "t1", "children": []}]}]}],
+    })
+    ch._config.level = "team"
+    assert [r["id"] for r in run(ch._nested_rooms("t1"))] == ["b1", "t2"]
+    text = ch.render_level_text(level_request(), "team", {"id": "t1", "name": "Finance"}, {"id": "t1"}, "")
+    assert "keeps no records of its own" in text and "secretary of this team" in text
+
+
+# --- people take part ----------------------------------------------------------------------------------------------
+
+def test_a_question_to_people_is_kept_reminded_and_resumed(monkeypatch, tmp_path):
+    from app import akinakes_people as ap
+    monkeypatch.setenv("AKINAKES_STATE_DIR", str(tmp_path))
+    http = bureau_secretary(monkeypatch)
+    http.answers["http://chat/internal/rooms/b1/agent_message"] = {"seq": 5}
+    with pytest.raises(ValueError, match="not people of the room: writerAgent"):
+        run(ch.level_ask_people("L1", ["writerAgent"], "Figures?"))
+    done = run(ch.level_ask_people("L1", ["alice"], "Send the Q3 figures"))
+    assert done["asked"] == ["alice"] and "Send the Q3 figures" in http.posted[-1][1]["payload"]["text"]
+    resumed, posted, room = [], [], {"msgs": []}
+
+    async def read(room_id, after):
+        return room["msgs"]
+
+    async def post(room_id, text):
+        posted.append(text)
+        return 6
+
+    async def resume(ask, answers, missing):
+        resumed.append((answers, missing))
+
+    t0 = ap.open_asks()[0]["asked_at"]
+    run(ap.check(read, post, resume, now=t0 + 60))          # too early: nothing
+    assert posted == [] and resumed == []
+    run(ap.check(read, post, resume, now=t0 + 5 * 3600))    # silent for hours: one reminder
+    assert len(posted) == 1 and "Reminder (1 of 3)" in posted[0] and resumed == []
+    room["msgs"] = [{"sender_uid": "alice", "payload": {"text": "Q3: 120k"}}, {"sender_uid": "bureauSecretary", "payload": {"text": "x"}}]
+    run(ap.check(read, post, resume, now=t0 + 6 * 3600))    # answered: the turn resumes, once
+    assert resumed == [({"alice": ["Q3: 120k"]}, [])] and ap.open_asks() == []
+    run(ap.check(read, post, resume, now=t0 + 7 * 3600))
+    assert len(resumed) == 1
+
+
+def test_a_silent_person_ends_the_wait_after_the_reminders(monkeypatch, tmp_path):
+    from app import akinakes_people as ap
+    monkeypatch.setenv("AKINAKES_STATE_DIR", str(tmp_path))
+    ap.add({"chain_id": "L1", "room_id": "b1", "uids": ["alice"], "text": "Figures?", "seq": 1}, remind_after_s=10)
+    got, posted = [], []
+
+    async def read(*_a):
+        return []
+
+    async def post(room_id, text):
+        posted.append(text)
+        return 2
+
+    async def resume(ask, answers, missing):
+        got.append(missing)
+
+    base = ap.open_asks()[0]["asked_at"]
+    for i in range(1, 6):
+        run(ap.check(read, post, resume, now=base + 11 * i))
+    assert len(posted) == ap.MAX_REMINDERS and got == [["alice"]] and ap.open_asks() == []
+
+
+def test_the_resumed_turn_gets_the_words_of_the_people(monkeypatch, tmp_path):
+    http = bureau_secretary(monkeypatch)
+    ch._pending.clear()
+    injected = []
+    monkeypatch.setattr(ch, "_inject", lambda key, text, request, relay=False: injected.append((key, text)))
+    ask = {"chain_id": "L1", "room_id": "b1", "uids": ["alice", "bob"], "text": "Figures?", "reminders": 3, "level": "bureau",
+           "level_room": {"id": "b1", "name": "Accounting"}, "origin": {"id": "b1"}, "sender_uid": "chatSecretary",
+           "asked_by": "alice", "request_text": "Prepare the Q3 report", "request_room_id": "b1"}
+    run(ch._resume_people(ask, {"alice": ["Q3: 120k"]}, ["bob"]))
+    (key, text), = injected
+    assert key == "L1" and "alice: Q3: 120k" in text and "bob did not answer after 3 reminders" in text
+    assert "Prepare the Q3 report" in text and ch._level["L1"]["room"]["id"] == "b1"
+
+
+# --- competition ---------------------------------------------------------------------------------------------------
+
+def test_agents_compete_and_the_choice_is_kept_as_their_history(monkeypatch, tmp_path):
+    from app import akinakes_competition as comp
+    monkeypatch.setenv("AKINAKES_STATE_DIR", str(tmp_path))
+    http = bureau_secretary(monkeypatch)
+    http.answers["http://chat/rooms/b1/members"] = [{"uid": "writerAgent", "ptype": "agent"}, {"uid": "writer2", "ptype": "agent"}]
+    http.answers["http://registry/agents"] = [{"uid": u, "accepts": [{"type": "task.write_section"}], "role": "writer"} for u in ("writerAgent", "writer2")]
+    with pytest.raises(ValueError, match="at least two"):
+        run(ch.level_compete("L1", ["writerAgent"], "task.write_section", {}))
+    out = run(ch.level_compete("L1", ["writerAgent", "writer2"], "task.write_section", {"doc_id": "d1"}))
+    assert out["entrants"] == ["writerAgent", "writer2"] and out["history"]["writerAgent"]["acceptance"] is None
+    routes = [p[1]["envelope"]["routing"]["route"] for p in http.posted]
+    assert routes == [["writerAgent"], ["writer2"]]
+    with pytest.raises(ValueError, match="did not compete"):
+        run(ch.level_choose_result("L1", "task.write_section", "other", "evaluator", "x"))
+    run(ch.level_choose_result("L1", "task.write_section", "writer2", "evaluator", "clearer plan"))
+    assert "writer2 was chosen over writerAgent" not in "" and "was chosen over writerAgent" in http.posted[-1][1]["payload"]["text"]
+    assert comp.history("task.write_section", ["writer2", "writerAgent"]) == {
+        "writer2": {"competed": 1, "won": 1, "acceptance": 1.0}, "writerAgent": {"competed": 1, "won": 0, "acceptance": 0.0}}

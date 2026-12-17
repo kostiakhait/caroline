@@ -25,6 +25,7 @@ import java.util.UUID
  * of this phone's own number to prefill the setup screen's confirmation
  * field -- see CompanionPrefs.bestEffortDetectedNumber. */
 val COMPANION_REQUIRED_PERMISSIONS: Array<String> = buildList {
+    add(Manifest.permission.READ_PHONE_STATE)
     add(Manifest.permission.SEND_SMS)
     add(Manifest.permission.READ_SMS)
     add(Manifest.permission.READ_CONTACTS)
@@ -61,13 +62,6 @@ fun isCompanionServiceRunning(context: Context): Boolean {
     return running
 }
 
-// Generous over CompanionOpsService's own 5s POLL_INTERVAL_MS -- a single
-// slow tick (one real network round trip taking a few seconds longer than
-// usual) must not itself read as "stuck"; this is about catching a poll
-// coroutine that has gone silent for multiple missed intervals, not about
-// shaving the margin as tight as possible.
-private const val POLL_TICK_STALE_AFTER_MS = 30_000L
-
 /** The real health signal (per explicit instruction, 2026-09-30, after a
  * real incident -- see CompanionOpsService.pollLoop's own call-site
  * comment): the Service OBJECT existing (isCompanionServiceRunning) only
@@ -77,17 +71,17 @@ private const val POLL_TICK_STALE_AFTER_MS = 30_000L
  * service nominally "running" the whole time, then resolved in 9s the
  * moment the app was genuinely reopened (a fresh pollJob). This also
  * correctly reports unhealthy when the service isn't running at all
- * (lastPollTickAt stays 0 / old from before it stopped), so callers only
+ * (each loop's last tick stays 0 / old from before it stopped), so callers only
  * need this one check, not isCompanionServiceRunning separately. */
 fun isCompanionServiceHealthy(context: Context): Boolean {
     if (!isCompanionServiceRunning(context)) {
         Logger.i("isCompanionServiceHealthy: false (service not running)")
         return false
     }
-    val lastTick = CompanionPrefs.lastPollTickAt
-    val ageMs = System.currentTimeMillis() - lastTick
-    val healthy = lastTick != 0L && ageMs < POLL_TICK_STALE_AFTER_MS
-    Logger.i("isCompanionServiceHealthy: $healthy (lastTick=$lastTick, ageMs=$ageMs)")
+    val now = System.currentTimeMillis()
+    val stuck = stuckLoops(PollLoop.entries.associateWith { CompanionPrefs.lastPollTick(it) }, now)
+    val healthy = stuck.isEmpty()
+    Logger.i("isCompanionServiceHealthy: $healthy (stuck=$stuck)")
     return healthy
 }
 
@@ -182,7 +176,6 @@ object CompanionPrefs {
     private const val KEY_ENABLED = "sms_contacts_enabled"
     private const val KEY_DEVICE_ID = "device_id"
     private const val KEY_PHONE_NUMBER = "phone_number"
-    private const val KEY_LAST_POLL_TICK_AT = "last_poll_tick_at"
 
     private var prefs: SharedPreferences? = null
 
@@ -197,22 +190,12 @@ object CompanionPrefs {
             prefs?.edit()?.putBoolean(KEY_ENABLED, value)?.apply()
         }
 
-    /** Written by CompanionOpsService.pollLoop on every single iteration
-     * (System.currentTimeMillis()), BEFORE that iteration's own work --
-     * see its own call-site comment for the real incident this exists to
-     * catch: the Service object can stay alive while its poll coroutine
-     * has silently died, which isCompanionServiceRunning's ActivityManager
-     * check alone can't tell apart from "alive and working". SharedPreferences
-     * (not an in-memory field) specifically so a reader outside the
-     * service's own instance -- CompanionTabsScreen's ON_RESUME check,
-     * CompanionWatchdogWorker's periodic check -- sees the real value. 0
-     * (never ticked) is the correct default, not current time -- a
-     * service that has never started should read as stale, not healthy. */
-    var lastPollTickAt: Long
-        get() = prefs?.getLong(KEY_LAST_POLL_TICK_AT, 0L) ?: 0L
-        set(value) {
-            prefs?.edit()?.putLong(KEY_LAST_POLL_TICK_AT, value)?.apply()
-        }
+    /** When each of CompanionOpsService's loops last made progress (0: never). */
+    fun lastPollTick(loop: PollLoop): Long = prefs?.getLong("last_poll_tick_${loop.name}", 0L) ?: 0L
+
+    fun markPollTick(loop: PollLoop) {
+        prefs?.edit()?.putLong("last_poll_tick_${loop.name}", System.currentTimeMillis())?.apply()
+    }
 
     /**
      * This install's own stable identity for the multi-phone companion

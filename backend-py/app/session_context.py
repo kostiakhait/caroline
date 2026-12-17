@@ -122,6 +122,19 @@ def register_permission_blocker(tab_id: str, fn: PermissionBlockerFn) -> None:
     _permission_blocker_by_tab[tab_id] = fn
 
 
+def has_permission_block(tab_id: str | None) -> bool:
+    """Whether a block is pending, without consuming it."""
+    fn = _permission_peek_by_tab.get(tab_id) if tab_id else None
+    return bool(fn()) if fn else tab_id in _permission_blocker_by_tab
+
+
+_permission_peek_by_tab: dict[str, Any] = {}
+
+
+def register_permission_peek(tab_id: str, fn: Any) -> None:
+    _permission_peek_by_tab[tab_id] = fn
+
+
 def get_permission_block(tab_id: str | None, tool_name: str = "", args: "dict[str, Any] | None" = None) -> str | None:
     """The reason a tool call must not run right now, or None when nothing
     is blocking this tab. Calling this is also how the blocker gets
@@ -130,6 +143,20 @@ def get_permission_block(tab_id: str | None, tool_name: str = "", args: "dict[st
     mutates anything, it just forwards to whatever the tab registered."""
     fn = _permission_blocker_by_tab.get(tab_id) if tab_id else None
     return fn(tool_name, args or {}) if fn else None
+
+
+# Tabs whose latest checked send is not held by the dialogue guard's pending block: it goes out under the assistant's
+# own identity or a persona (2026-11-30), or the user's yes to its exact text was just verified (2026-12-14).
+_own_send_tabs: set[str] = set()
+
+
+def note_send_identity(tab_id: str | None, own: bool) -> None:
+    if tab_id:
+        (_own_send_tabs.add if own else _own_send_tabs.discard)(tab_id)
+
+
+def send_was_own(tab_id: str | None) -> bool:
+    return tab_id in _own_send_tabs
 
 
 # Every live ChatSession's send-action guard by tab id (see register_send_action_guard).
@@ -161,7 +188,16 @@ async def check_send_action(tab_id: str | None, tool_name: str, args: "dict[str,
     means no guard to ask -- never blocks on that account alone, same
     non-fatal shape as get_permission_block."""
     fn = _send_action_guard_by_tab.get(tab_id) if tab_id else None
-    return await fn(tool_name, args) if fn else None
+    if fn:
+        return await fn(tool_name, args)
+    # No session to ask (2026-12-02): a send in the OWNER's name never goes unchecked -- nobody could have shown him
+    # its text. Anything else goes on as before.
+    from app import send_identity
+    from app.workspace_dir import WORKSPACE_DIR
+    if send_identity.resolve(tool_name, args, WORKSPACE_DIR) == send_identity.USER_OWN:
+        return (f"{tool_name}: it goes out in the owner's name, and no conversation with him is attached to this call, "
+                "so its final text cannot be shown to him. It is not sent.")
+    return None
 
 
 _file_transfer_guard_by_tab: dict[str, SendActionGuardFn] = {}

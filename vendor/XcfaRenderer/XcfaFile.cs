@@ -42,10 +42,23 @@ public sealed class XcfaCatalog
     public BlobRef? BaseBg { get; init; }
     /// <summary>Null means "no face region -- full-frame compositing" (matches the Python model's face_region being optional).</summary>
     public FaceRegion? FaceRegion { get; init; }
+    /// <summary>Set for an .fxa with masks: its per-frame masks cover this box only. Null: they cover the whole frame.</summary>
+    public MaskBox? MaskBox { get; init; }
 }
 
 /// <summary>
-/// Reads the .xcfa v2 binary container: a 16-byte header (magic, version,
+/// Where the per-frame alpha masks of an .fxa belong: they cover only the face box
+/// (X, Y, W, H) of a FullW x FullH frame, outside it the base mask applies.
+/// </summary>
+public readonly record struct MaskBox(int FullW, int FullH, int X, int Y, int W, int H);
+
+/// <summary>
+/// Reads a face model: an .xcfa v2, or an .fxa v2 (the compact compiled form --
+/// every distinct frame stored once, segments are lists of frame numbers, no
+/// stored flows; port of FaceAnimation/Fxa.py). Both come out as the same
+/// XcfaCatalog, told apart by the magic, not by the file name.
+///
+/// The .xcfa v2 binary container: a 16-byte header (magic, version,
 /// catalog offset) followed by data blobs (base-image JPEG, per-segment
 /// frame JPEGs, int8 flow blobs, optional PNG alpha masks), then a msgpack
 /// catalog, then an 8-byte trailing catalog-length sentinel. Direct port of
@@ -54,6 +67,7 @@ public sealed class XcfaCatalog
 public sealed class XcfaFile : IDisposable
 {
     private const string Magic = "XCFA";
+    private const string FxaMagic = "FXA1";
     private readonly FileStream _stream;
 
     public XcfaCatalog Catalog { get; }
@@ -72,11 +86,12 @@ public sealed class XcfaFile : IDisposable
             Span<byte> header = stackalloc byte[16];
             ReadExact(stream, header);
             var magic = System.Text.Encoding.ASCII.GetString(header[..4]);
-            if (magic != Magic)
-                throw new InvalidDataException($"Not an .xcfa file (magic was \"{magic}\", expected \"{Magic}\").");
+            var isFxa = magic == FxaMagic;
+            if (magic != Magic && !isFxa)
+                throw new InvalidDataException($"Not a face model (magic was \"{magic}\", expected \"{Magic}\" or \"{FxaMagic}\").");
             var version = BitConverter.ToUInt32(header[4..8]);
             if (version != 2)
-                throw new NotSupportedException($".xcfa version {version} is not supported (only v2).");
+                throw new NotSupportedException($"{(isFxa ? ".fxa" : ".xcfa")} version {version} is not supported (only v2).");
             var catalogOffset = (long)BitConverter.ToUInt64(header[8..16]);
 
             stream.Seek(-8, SeekOrigin.End);
@@ -88,7 +103,7 @@ public sealed class XcfaFile : IDisposable
             var catalogBytes = new byte[catalogLen];
             ReadExact(stream, catalogBytes);
 
-            var catalog = ParseCatalog(catalogBytes);
+            var catalog = isFxa ? ParseFxaCatalog(catalogBytes) : ParseCatalog(catalogBytes);
             return new XcfaFile(stream, catalog);
         }
         catch
@@ -104,7 +119,7 @@ public sealed class XcfaFile : IDisposable
         while (total < buffer.Length)
         {
             var n = stream.Read(buffer[total..]);
-            if (n == 0) throw new EndOfStreamException("Unexpected end of .xcfa file.");
+            if (n == 0) throw new EndOfStreamException("Unexpected end of face model file.");
             total += n;
         }
     }
@@ -122,16 +137,7 @@ public sealed class XcfaFile : IDisposable
         var root = doc.RootElement;
 
         var hasBg = root.TryGetProperty("has_bg", out var hasBgEl) && hasBgEl.GetBoolean();
-
-        FaceRegion? faceRegion = null;
-        if (root.TryGetProperty("face_region", out var frEl) && frEl.ValueKind == JsonValueKind.Object)
-        {
-            faceRegion = new FaceRegion(
-                frEl.GetProperty("x_frac").GetSingle(),
-                frEl.GetProperty("y_frac").GetSingle(),
-                frEl.GetProperty("w_frac").GetSingle(),
-                frEl.GetProperty("h_frac").GetSingle());
-        }
+        var faceRegion = ReadFaceRegion(root);
 
         return new XcfaCatalog
         {
@@ -144,6 +150,64 @@ public sealed class XcfaFile : IDisposable
             HasBg = hasBg,
             BaseBg = hasBg && root.TryGetProperty("base_bg", out var baseBgEl) ? ReadBlobRef(baseBgEl) : null,
             FaceRegion = faceRegion,
+        };
+    }
+
+    private static FaceRegion? ReadFaceRegion(JsonElement root)
+    {
+        if (!root.TryGetProperty("face_region", out var frEl) || frEl.ValueKind != JsonValueKind.Object)
+            return null;
+        return new FaceRegion(
+            frEl.GetProperty("x_frac").GetSingle(),
+            frEl.GetProperty("y_frac").GetSingle(),
+            frEl.GetProperty("w_frac").GetSingle(),
+            frEl.GetProperty("h_frac").GetSingle());
+    }
+
+    private static XcfaCatalog ParseFxaCatalog(byte[] catalogBytes)
+    {
+        using var doc = JsonDocument.Parse(MessagePack.MessagePackSerializer.ConvertToJson(catalogBytes));
+        var root = doc.RootElement;
+
+        var full = root.GetProperty("full").EnumerateArray().Select(e => e.GetInt32()).ToArray();
+        var crop = root.GetProperty("crop").EnumerateArray().Select(e => e.GetInt32()).ToArray();
+        var frames = root.GetProperty("frames").EnumerateArray().Select(ReadBlobRef).ToArray();
+        var hasBg = root.TryGetProperty("bg", out var bgEl);
+        var masks = hasBg ? bgEl.EnumerateArray().Select(ReadBlobRef).ToArray() : null;
+
+        XcfaSegment ParseFxaSegment(JsonElement seg)
+        {
+            var refs = seg.GetProperty("frames").EnumerateArray().Select(e => e.GetInt32()).ToArray();
+            return new XcfaSegment
+            {
+                Id = seg.GetProperty("id").GetInt32(),
+                FrameCount = refs.Length,
+                MeanFeatures = ReadFloatBlob(seg.GetProperty("mf")),
+                AudioFeatures = ReadAudioFeatures(seg.GetProperty("af")),
+                Blink = seg.TryGetProperty("blink", out var blinkEl) && blinkEl.GetBoolean(),
+                Height = full[1],
+                Width = full[0],
+                IsSilence = (seg.TryGetProperty("sil", out var silEl) && silEl.GetBoolean())
+                    || seg.TryGetProperty("sil_mul", out _),
+                SilenceMul = seg.TryGetProperty("sil_mul", out var silMulEl) ? silMulEl.GetSingle() : 0f,
+                Frames = refs.Select(u => frames[u]).ToArray(),
+                Flows = Array.Empty<FlowRef>(), // not stored: computed while rendering
+                BgFrames = masks is null ? null : refs.Select(u => masks[u]).ToArray(),
+            };
+        }
+
+        return new XcfaCatalog
+        {
+            CfaVersion = root.TryGetProperty("cfa_v", out var cfaV) ? cfaV.GetInt32() : 4,
+            Version = root.GetProperty("v").GetInt32(),
+            Fps = root.TryGetProperty("fps", out var fpsEl) ? fpsEl.GetSingle() : 5f,
+            FlowDiv = 8,
+            Base = ReadBlobRef(root.GetProperty("base")),
+            Segments = root.GetProperty("segments").EnumerateArray().Select(ParseFxaSegment).ToArray(),
+            HasBg = hasBg,
+            BaseBg = hasBg ? ReadBlobRef(root.GetProperty("base_bg")) : null,
+            FaceRegion = ReadFaceRegion(root),
+            MaskBox = hasBg ? new MaskBox(full[0], full[1], crop[0], crop[1], crop[2], crop[3]) : null,
         };
     }
 

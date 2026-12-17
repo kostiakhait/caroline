@@ -126,7 +126,9 @@ public sealed class Encoder : IDisposable
         bool useAlpha = false, string ffmpeg = "ffmpeg", string? videoBitrate = null)
     {
         var isWebm = outputPath.EndsWith(".webm", StringComparison.OrdinalIgnoreCase);
-        var alpha = useAlpha && isWebm;
+        // ".mov" -> HEVC with an alpha channel through VideoToolbox: macOS' player shows no VP9 alpha.
+        var isMov = outputPath.EndsWith(".mov", StringComparison.OrdinalIgnoreCase);
+        var alpha = useAlpha && (isWebm || isMov);
 
         var dir = Path.GetDirectoryName(Path.GetFullPath(outputPath));
         if (!string.IsNullOrEmpty(dir)) Directory.CreateDirectory(dir);
@@ -164,6 +166,17 @@ public sealed class Encoder : IDisposable
                 args.Add("-pix_fmt"); args.Add("yuv420p");
             }
             args.Add("-c:a"); args.Add("libopus");
+            args.Add("-b:a"); args.Add("128k");
+        }
+        else if (isMov && alpha)
+        {
+            args.Add("-c:v"); args.Add("hevc_videotoolbox");
+            args.Add("-allow_sw"); args.Add("1");
+            args.Add("-alpha_quality"); args.Add("0.75");
+            args.Add("-b:v"); args.Add(videoBitrate ?? "2M");
+            args.Add("-pix_fmt"); args.Add("bgra");
+            args.Add("-tag:v"); args.Add("hvc1");
+            args.Add("-c:a"); args.Add("aac");
             args.Add("-b:a"); args.Add("128k");
         }
         else

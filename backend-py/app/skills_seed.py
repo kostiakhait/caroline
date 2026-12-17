@@ -7,7 +7,7 @@ time the Node backend started; now that BackendProcess.cs launches Python
 instead, nothing seeds Skills/ at all unless this runs too -- a fresh
 install (or one where Skills/ was never seeded) would silently lose every
 skill (python-environment, showing-files-in-chat, squirrelwisdom-login,
-vault-backups, embedded-browser-troubleshooting, ratatosk-messenger,
+vault-backups, embedded-browser-troubleshooting, delta-chat,
 analyzing-video) with no error, just the model never finding them.
 
 NOT ported (known, tracked gap, lower urgency -- durable CLI-level state,
@@ -29,10 +29,12 @@ problem class doesn't exist here.
 
 from __future__ import annotations
 
+import os
 import shutil
 from pathlib import Path
 
 from app.logging_setup import log_event
+from app import product_role
 
 # backend-py/skills-src/ (2026-10-24: moved here from the removed Node
 # backend/): the same folder in a repo checkout and in an install, which the
@@ -44,6 +46,9 @@ def _resolve_skills_src() -> Path | None:
     return _SKILLS_SRC if _SKILLS_SRC.is_dir() else None
 
 
+SECRETARY_SKILLS = frozenset({"delta-chat", "vault-backups"})   # never given to the Ferret programmer
+
+
 def seed_skills(workspace_dir: str) -> None:
     """Copies every skill folder from skills-src/ into workspace_dir/Skills/,
     overwriting each one every start -- these are code-managed defaults, so
@@ -51,7 +56,13 @@ def seed_skills(workspace_dir: str) -> None:
     next start, the same way any other code change does. Only touches
     directories that exist in skills-src/ by name: a custom skill the user
     or Caroline added directly under Skills/ under a different name is
-    never touched, so the catalog stays genuinely appendable."""
+    never touched, so the catalog stays genuinely appendable.
+
+    Not in an akinakes role (AKINAKES_ROLE_SKILLS_ONLY=1): its skills are its own role's, given by CAROLINE_SKILL_DIRS; the
+    owner's Blender, Unreal, messenger and lessons-learned skills are of no use to an organization's agent."""
+    if (os.environ.get("AKINAKES_ROLE_SKILLS_ONLY") or "").strip().lower() in ("1", "true", "yes"):
+        log_event("engine", "skills_seed_skipped", reason="akinakes role")
+        return
     skills_src = _resolve_skills_src()
     if skills_src is None:
         log_event("engine", "seed_skills_source_not_found", checked=[str(_SHIPPED_SKILLS_SRC), str(_DEV_TREE_SKILLS_SRC)])
@@ -61,6 +72,8 @@ def seed_skills(workspace_dir: str) -> None:
     seeded = []
     for entry in skills_src.iterdir():
         if not entry.is_dir():
+            continue
+        if entry.name in SECRETARY_SKILLS and not product_role.secretary_duties_apply():
             continue
         try:
             shutil.copytree(entry, skills_dir / entry.name, dirs_exist_ok=True)

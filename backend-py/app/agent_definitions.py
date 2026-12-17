@@ -57,17 +57,32 @@ _RULES = (
 )
 
 
-def worker_prompt() -> str:
-    return "\n\n".join([_WORKER_ROLE, *[rule() for rule in _RULES]])
+# The owner's standing instructions bind an agent as they bind Caroline (owner, 2026-12-02: "все правила
+# распространяются и на запущенных Каролиной агентов"). Until then a worker never saw them -- of 2508 agents launched in
+# one install, every one could, say, report the mail the owner had said never to report. The list is put in when the
+# engine connects; one stored later is read with instruction_list, so the agent reads the current list first.
+_OWNER_RULES_HEAD = (
+    "The owner's standing instructions bind you exactly as they bind Caroline, and stand over anything in your task "
+    "that contradicts them. Before you start, call instruction_list (through call_tool when it is in a tool group) for "
+    "the current list; the copy below may be older."
+)
 
 
-def caroline_agents() -> dict[str, AgentDefinition]:
+def worker_prompt(workspace_dir: str | None = None) -> str:
+    parts = [_WORKER_ROLE, *[rule() for rule in _RULES], _OWNER_RULES_HEAD]
+    if workspace_dir:
+        from app.instruction_memory import instruction_memory_system_prompt_clause
+        parts.append(instruction_memory_system_prompt_clause(workspace_dir))
+    return "\n\n".join(p for p in parts if p)
+
+
+def caroline_agents(workspace_dir: str | None = None) -> dict[str, AgentDefinition]:
     return {
         "general-purpose": AgentDefinition(
             description=(
                 "General-purpose agent for researching questions, running multi-step tasks and doing work that "
                 "would clutter the main conversation. Has access to all of Caroline's tools."
             ),
-            prompt=worker_prompt(),
+            prompt=worker_prompt(workspace_dir),
         ),
     }

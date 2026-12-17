@@ -23,8 +23,8 @@ from app.policies import prefer_cropped_screenshots_instruction
 if sys.platform == "win32":
     from app.plugins import _win32 as win
 else:
-    from app.plugins import _x11_capture as x11cap
-    from app.plugins import _x11_window as x11win
+    from app.plugins._desktop import capture as x11cap
+    from app.plugins._desktop import window as x11win
     from app.plugins._image_util import crop_and_downscale, to_png
     from app.plugins.screenshot_plugin import _take_screenshot_linux
 
@@ -161,7 +161,7 @@ PLUGIN = Plugin(
             "capture_window",
             "Captures a single window's current content as a PNG, by handle -- works even if the window is not "
             "the foreground/active window or is partially covered by other windows, since it reads the "
-            "window's own content (PrintWindow on Windows, the X Composite extension on Linux) rather than "
+            "window's own content (PrintWindow on Windows, the X Composite extension on Linux, the system's window capture on macOS) rather than "
             "cropping a screen capture. Does not work on a minimized window. Optional x/y/width/height crop a sub-rectangle out of the captured bitmap, and "
             "maxWidth downscales proportionally if the result is wider than that."
             " Linux only: the first capture of a window on a desktop without a compositor waits for the window to "

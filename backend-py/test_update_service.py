@@ -104,6 +104,17 @@ def test_a_release_without_this_platform_is_not_an_update(server, tmp_path):
     assert service(base, tmp_path, platform="linux-x86_64").run_once()["status"] == "up_to_date"
 
 
+def test_a_mac_reads_its_own_manifest_and_the_others_never_see_it(server, tmp_path):
+    root, base = server
+    publish(root, artifacts={"macos-arm64": ("Caroline-1.1.0-arm64.dmg", 0)})
+    assert service(base, tmp_path, platform="macos-arm64").run_once()["status"] == "up_to_date"  # nothing in release-mac.json yet
+    for name in ("release.json", "release.json.sig"):
+        (root / name).replace(root / name.replace("release", "release-mac"))
+    state = service(base, tmp_path, platform="macos-arm64").run_once()
+    assert state["status"] == "ready" and state["path"].endswith("Caroline-1.1.0-arm64.dmg")
+    assert service(base, tmp_path).run_once()["status"] == "up_to_date"
+
+
 def test_a_ready_file_is_not_downloaded_twice(server, tmp_path):
     root, base = server
     publish(root)

@@ -32,7 +32,7 @@ from uuid import uuid4
 
 import httpx
 
-from app import akinakes_maintainer
+from app import akinakes_audit, akinakes_competition, akinakes_maintainer, akinakes_people
 from app.logging_setup import log_event
 from app.task_supervisor import supervise
 
@@ -73,6 +73,10 @@ class ChannelConfig:
     # Event types this role takes as work (AGENT_SUBSCRIBES, comma separated). Every other role ignores events. Only the
     # document maintainer uses it (akinakes_maintainer.py): the Document Service events become one turn per document.
     subscribes: list[str] = field(default_factory=list)
+    # The audit role (AGENT_AUDIT=1) stores every event of the bus that has a chainId (akinakes_audit.py).
+    audit: bool = False
+    # The trainer role (AKINAKES_TRAINER=1, agent_builder): teaches other roles and tries them on tasks (akinakes_training.py).
+    trainer: bool = False
 
 
 @dataclass
@@ -133,10 +137,12 @@ def load_config() -> ChannelConfig | None:
         accepts=[t.strip() for t in (os.environ.get("AGENT_ACCEPTS") or "").split(",") if t.strip()],
         level=_level_from_env(),
         subscribes=[t.strip() for t in (os.environ.get("AGENT_SUBSCRIBES") or "").split(",") if t.strip()],
+        audit=(os.environ.get("AGENT_AUDIT") or "").strip().lower() in ("1", "true", "yes"),
+        trainer=(os.environ.get("AKINAKES_TRAINER") or "").strip().lower() in ("1", "true", "yes"),
     )
 
 
-LEVEL_KINDS = ("project", "bureau")
+LEVEL_KINDS = ("project", "team", "bureau")
 
 
 def _level_from_env() -> str:
@@ -167,14 +173,33 @@ CHAT_MODES = ("sw", "claude", "openai")
 
 
 def chat_mode() -> str:
-    """The engine a chain's session runs on: AKINAKES_CHAT_MODE, else sw. main.py writes it into a new chain tab before
-    the session starts, because the session's own default-to-sw rule runs later, in its run loop: the task injected
-    right after start() was read in the "claude" default and went to a Claude CLI that a container cannot run (the
-    silent turn of the 2026-10-31 run). An unknown value falls back to sw."""
-    mode = (os.environ.get("AKINAKES_CHAT_MODE") or "").strip().lower()
+    """The engine a chain's session runs on: the organization's engine (its settings in auth_svc, akinakes_org_settings),
+    else AKINAKES_CHAT_MODE, else claude. main.py writes it into a new chain tab before the session starts, because the
+    session's own default-to-sw rule runs later, in its run loop. The default is claude, not sw (owner, 2026-12-03:
+    "stop using SW mode"; on the SW path the small model skipped the named tool and published a made-up result). An
+    unknown value falls back to claude."""
+    from app.akinakes_org_settings import org_engine
+    mode = org_engine() or (os.environ.get("AKINAKES_CHAT_MODE") or "").strip().lower()
     if mode and mode not in CHAT_MODES:
         log_event("engine", "akinakes_chat_mode_unknown", value=mode)
-    return mode if mode in CHAT_MODES else "sw"
+    return mode if mode in CHAT_MODES else "claude"
+
+
+async def refuse_if_engine_unready(chain_id: str) -> bool:
+    """True when the task was answered as blocked because the organization's engine cannot run (no Claude sign-in, no
+    Codex): the person is told what to do instead of waiting for a turn that cannot start."""
+    from app.akinakes_org_settings import engine_unready_reason
+    from app.workspace_dir import WORKSPACE_DIR
+    mode = chat_mode()
+    reason = engine_unready_reason(WORKSPACE_DIR, mode)
+    if reason is None:
+        return False
+    log_event("plugin:akinakes-channel", "engine_unready", chain_id=chain_id, mode=mode)
+    try:
+        await publish_blocked(chain_id, reason)
+    except Exception as exc:  # noqa: BLE001 -- the task is dropped either way; the log keeps why
+        log_event("plugin:akinakes-channel", "engine_unready_reply_failed", chain_id=chain_id, error=str(exc))
+    return True
 
 
 # --- envelope builders, ported from agent_lib/builders.py -------------------------------------------------------------
@@ -535,7 +560,9 @@ def match_scope(scope: list[dict[str, Any]], room_id: str) -> bool:
 # It sees every human chat.message of every room. What happens to the message is the model's decision, made with the
 # tools below: nothing here classifies, matches or routes by rule.
 
-WAIT_REPLIES_MAX_S = 90
+WAIT_REPLIES_MAX_S = 120
+# An agent on a subscription takes 30-60 s to answer; a shorter wait told the room "no answer" just before the answer came.
+WAIT_REPLIES_MIN_S = 75
 WAIT_POLL_S = 2.0
 
 
@@ -550,7 +577,10 @@ async def _registry_agents() -> dict[str, dict[str, Any]]:
     if not _config.registry_url:
         return {}
     try:
-        reg = await _http.get(f"{_config.registry_url}/agents", timeout=10)
+        # Only live agents (2026-12-03): the Registry reports an agent inactive when its heartbeats stop, and a task or a
+        # catalog entry for a dead agent is never answered (2026-11-03, live: the OOM-killed old agents stayed in the
+        # bus catalog and the coordinator offered them).
+        reg = await _http.get(f"{_config.registry_url}/agents", params={"status": "active"}, timeout=10)
         reg.raise_for_status()
         return {a.get("uid"): a for a in reg.json()}
     except Exception as exc:  # noqa: BLE001 -- the caller still has what it read elsewhere
@@ -587,7 +617,8 @@ async def room_agents(chain_id: str) -> dict[str, Any]:
     except Exception as exc:  # noqa: BLE001 -- the member list alone is still useful
         log_event("plugin:akinakes-channel", "room_unreadable", room_id=room_id, error=str(exc))
     known = await _registry_agents()
-    return {"room": room, "agents": [_describe_agent(uid, known.get(uid) or {}) for uid in uids]}
+    # A member that is not running would never answer (2026-12-14, live: a request was handed to one and was lost).
+    return {"room": room, "agents": [_describe_agent(uid, known.get(uid) or {}) for uid in uids if not known or uid in known]}
 
 
 async def bus_agents(chain_id: str) -> list[dict[str, Any]]:
@@ -621,6 +652,11 @@ async def hand_to_agents(chain_id: str, agent_uids: list[str], text: str | None)
     if strangers:
         raise ValueError(f"Not agents of this room, nothing was sent: {', '.join(strangers)}. The room's agents are: "
                          f"{', '.join(members) or 'none'} (room_agents tells what each does).")
+    known = await _registry_agents()
+    dead = [u for u in agent_uids if known and u not in known]
+    if dead:
+        raise ValueError(f"Not running, nothing was sent: {', '.join(dead)}. room_agents lists the agents of the room "
+                         "that are running.")
     sent: list[str] = []
     for uid in agent_uids:
         msg = make_message(_config.agent_uid, "chat.message", chain_id=chain_id, ttl_seconds=300, target_agent_uids=[uid])
@@ -638,6 +674,12 @@ LEVEL_REQUEST = "task.level_request"
 # How long the coordinator waits for some agent to claim a task it broadcast before it tells the room nobody took it.
 CLAIM_WAIT_S = 120.0
 NOT_TAKEN = "system.not_taken"
+
+
+def _keep_in_room(task_type: str, task_fields: dict[str, Any]) -> None:
+    """People see a document only in its room, so one made for a request belongs to the room it was asked in."""
+    if task_type == "task.create_document" and not task_fields.get("project_id"):
+        task_fields["project_id"] = task_fields["room_id"]
 
 
 async def publish_bus_task(chain_id: str, agent_uid: str, task_type: str, fields: dict[str, Any]) -> dict[str, Any]:
@@ -669,6 +711,7 @@ async def publish_bus_task(chain_id: str, agent_uid: str, task_type: str, fields
     # announce in) keeps the model's choice. Who asked and their words always come from the message. (2026-11-02,
     # live: a task with room_id among its fields crashed with "multiple values for keyword argument 'room_id'".)
     task_fields = {"room_id": room_id, **fields, "user_uid": payload.get("sender_uid"), "original_text": payload.get("text", "")}
+    _keep_in_room(task_type, task_fields)
     msg = make_message(_config.agent_uid, task_type, chain_id=chain_id, route=[agent_uid], return_to=_config.agent_uid,
                        **task_fields)
     ack = await _publish(msg)
@@ -692,6 +735,7 @@ async def _broadcast_bus_task(chain_id: str, original: dict[str, Any], task_type
     task_fields = {**fields, "room_id": room_id, "asked_by": payload.get("sender_uid"),
                    "user_uid": payload.get("sender_uid"), "original_text": payload.get("text", "")}
     task_fields.setdefault("text", payload.get("text", ""))
+    _keep_in_room(task_type, task_fields)
     ack = await _publish(make_message(_config.agent_uid, task_type, chain_id=chain_id, **task_fields))
     _answered.add(chain_id)
     _bus_tasks[chain_id] = {"room_id": room_id, "asked_by": payload.get("sender_uid") or "", "asked": payload.get("text") or ""}
@@ -722,7 +766,7 @@ async def wait_for_agent_replies(chain_id: str, seconds: float) -> dict[str, Any
     payload = original.get("payload") or {}
     room_id, seq = payload.get("room_id") or "", int(payload.get("seq") or 0)
     asked = set(_asked.get(chain_id) or [])
-    deadline = time.monotonic() + max(1.0, min(float(seconds), WAIT_REPLIES_MAX_S))
+    deadline = time.monotonic() + max(WAIT_REPLIES_MIN_S, min(float(seconds), WAIT_REPLIES_MAX_S))
     while True:
         resp = await _http.get(f"{_config.chat_url}/rooms/{room_id}/messages", headers={"X-User-Email": _config.agent_uid},
                                params={"after_seq": seq, "limit": CHAT_HISTORY_LIMIT}, timeout=15)
@@ -761,12 +805,14 @@ def relay_words(msg: dict[str, Any], asked: dict[str, str]) -> str:
     return f'{asked.get("asked_by") or "someone"} asked in the chat room:\n{asked["asked"]}\n\n{answer}\n\n{ROOM_SECRETARY_TASK}'
 
 
-def render_relay_text(msg: dict[str, Any], key: str) -> str:
+def render_relay_text(msg: dict[str, Any], key: str, asked: dict[str, str] | None = None) -> str:
     payload = msg.get("payload") or {}
+    words = (asked or {}).get("asked") or ""
+    request = f"The request it answers, from {(asked or {}).get('asked_by') or 'someone'}:\n<<<\n{words}\n>>>\n" if words else ""
     return (
         # No chainId, type or room id in the header (2026-11-05, live runs 4 and 6): the model copied them into the room
         # post ("Update from the Agent Bus ... Reference task id ... Room: ..."). The tools know this turn without them.
-        f"[An agent has finished work that came from this room. What it answered:\n"
+        f"[An agent has finished work that came from this room. {request}What it answered:\n"
         f"{json.dumps({k: v for k, v in payload.items() if k not in ('type', 'room_id')}, ensure_ascii=False, indent=2)}\n\n"
         "Look at chat_history first: if the room already has this (an earlier message of yours or of another agent says the same), "
         "post nothing; if you said it was in progress or was not yet known, post what is new. Otherwise tell the room "
@@ -786,6 +832,23 @@ NUDGE_TEXT = (
 )
 
 
+async def on_usage_limit(chain_id: str, said: str) -> None:
+    """The organization's subscription refused the turn: whoever waits for this chain is told at once, with the CLI's own
+    words (when the limit resets). The session's own retries tell the room nothing (2026-12-15, live: silence)."""
+    if chain_id not in _pending or chain_id in _answered:
+        return
+    text = f"The agents cannot answer now: {said}"
+    log_event("plugin:akinakes-channel", "usage_limit", chain_id=chain_id, said=said[:200])
+    try:
+        if _config is not None and (_config.orchestrator or is_chat(chain_id)):
+            await post_chat(chain_id, text)
+        else:
+            await publish_blocked(chain_id, text)
+    except Exception as exc:  # noqa: BLE001 -- the log keeps why nobody was told
+        log_event("plugin:akinakes-channel", "usage_limit_reply_failed", chain_id=chain_id, error=str(exc))
+    _answered.add(chain_id)  # on_turn_end then only forgets the chain
+
+
 async def on_turn_end(chain_id: str) -> None:
     """Call when a session's turn ended. Nothing published for the chain -> the task's blocked reply (agent.pass for a
     chat message)."""
@@ -799,7 +862,7 @@ async def on_turn_end(chain_id: str) -> None:
                 _inject(chain_id, NUDGE_TEXT, requester_words(_pending[chain_id]), True)
                 return
             if _config is not None and _config.orchestrator:
-                await post_chat(chain_id, "I could not handle that request. Could you say it another way?")
+                await post_chat(chain_id, "Something went wrong on my side and I could not answer this. Nothing was done. Please try again in a moment.")
             else:
                 await publish_blocked(chain_id, "The agent's turn ended without publishing a result.")
         except Exception as exc:  # noqa: BLE001
@@ -895,6 +958,62 @@ async def _rooms_view(level: str, origin_id: str) -> tuple[list[dict[str, Any]],
     return mine, origin
 
 
+def topmost(room: dict[str, Any], rooms: list[dict[str, Any]]) -> dict[str, Any]:
+    """The topmost room of its level that holds this one (owner, 2026-12-03: a request from the bus is taken by the
+    topmost bureau it belongs to, which passes work down into nested bureaus itself). Follows each room's parent."""
+    by_id = {r.get("id"): r for r in rooms}
+    seen = {room.get("id")}
+    while True:
+        parent = by_id.get(room.get("parent_id"))
+        if parent is None or parent.get("id") in seen:
+            return room
+        seen.add(parent.get("id"))
+        room = parent
+
+
+def _nested_types(level: str) -> set[str]:
+    """Room types that sit inside a room of this level and take work from its secretary: its own kind (bureaus in
+    bureaus), and the bureaus of a team."""
+    return {level} | ({"bureau"} if level == "team" else set())
+
+
+async def _nested_rooms(room_id: str) -> list[dict[str, Any]]:
+    """The rooms of the secretary's level that sit inside this room, at any depth (Chat Service's room tree, where a
+    bureau can have several parents)."""
+    assert _config is not None and _http is not None
+    resp = await _http.get(f"{_config.chat_url}/rooms/tree", headers={"X-User-Email": _config.agent_uid},
+                           params={"all": "1"}, timeout=15)
+    resp.raise_for_status()
+    found: dict[str, dict[str, Any]] = {}
+
+    def walk(node: dict[str, Any], inside: bool, path: frozenset) -> None:
+        nid = node.get("id")
+        if nid in path:
+            return  # a room already on this path is not entered again
+        if inside and node.get("room_type") in _nested_types(_config.level):
+            found.setdefault(nid, {"id": nid, "name": node.get("name"), "type": node.get("room_type"),
+                                   "parent_id": node.get("parent_id")})
+        for child in node.get("children") or []:
+            walk(child, inside or nid == room_id, path | {nid})
+
+    for root in resp.json() or []:
+        walk(root, False, frozenset())
+    return list(found.values())
+
+
+async def _work_room(chain_id: str, room_id: str = "") -> str:
+    """The room a level tool works in: the request's own room, or a room nested inside it."""
+    state = _level_state(chain_id)
+    own = (state["room"] or {}).get("id")
+    if not own:
+        raise ValueError("This request has no room of your level.")
+    if not room_id or room_id == own:
+        return own
+    if room_id not in {r["id"] for r in await _nested_rooms(own)}:
+        raise ValueError(f'"{room_id}" is not a room nested in "{own}". level_room lists the nested ones.')
+    return room_id
+
+
 async def _decide_ownership(level: str, text: str, origin: dict[str, Any], rooms: list[dict[str, Any]]) -> dict[str, Any] | None:
     from app.microagents.akinakes_level_ownership import LEVEL_OWNERSHIP
     from app.plugins.voice_api import _run_local_microagent
@@ -933,6 +1052,8 @@ async def _consider_level_request(msg: dict[str, Any], config: ChannelConfig, in
         if not addressed:
             return
         room = next((r for r in rooms if r["id"] == origin.get("id")), {})
+    if room.get("id"):
+        room = topmost(room, rooms)
     if chain_id in _pending:
         return
     try:
@@ -950,6 +1071,9 @@ async def _consider_level_request(msg: dict[str, Any], config: ChannelConfig, in
         except Exception as exc:  # noqa: BLE001
             log_event("plugin:akinakes-channel", "before_task_failed", error=str(exc))
     log_event("plugin:akinakes-channel", "task_received", chain_id=chain_id, task_type=LEVEL_REQUEST)
+    if await refuse_if_engine_unready(chain_id):
+        _level.pop(chain_id, None)
+        return
     inject(chain_id, render_level_text(msg, config.level, room, origin, why), requester_words(msg))
 
 
@@ -971,16 +1095,24 @@ async def level_room(chain_id: str) -> dict[str, Any]:
         return {"room": None, "asked_in": state["origin"], "note": f"No {_config.level if _config else 'level'} is known for this request."}
     known = await _registry_agents()
     members = [_describe_member(m, known) for m in await _room_members(room["id"])]
-    return {"room": {k: room.get(k) for k in ("id", "name", "type", "parent_id", "parent_name")}, "members": members,
-            "asked_in": state["origin"]}
+    result = {"room": {k: room.get(k) for k in ("id", "name", "type", "parent_id", "parent_name")}, "members": members,
+              "asked_in": state["origin"]}
+    try:
+        nested = await _nested_rooms(room["id"])
+    except Exception as exc:  # noqa: BLE001 -- the room itself is still shown
+        log_event("plugin:akinakes-channel", "level_nested_unreadable", room_id=room["id"], error=str(exc))
+        nested = []
+    if nested:
+        async def inner(r: dict[str, Any]) -> dict[str, Any]:
+            return {**r, "members": [_describe_member(m, known) for m in await _room_members(r["id"])]}
+        result["nested"] = await asyncio.gather(*(inner(r) for r in nested))
+    return result
 
 
-async def level_post(chain_id: str, text: str) -> int:
-    """Posts in the level's room, as this secretary. Returns the message's seq."""
+async def level_post(chain_id: str, text: str, room_id: str = "") -> int:
+    """Posts in the level's room (or in a room nested in it), as this secretary. Returns the message's seq."""
     assert _config is not None and _http is not None
-    room_id = (_level_state(chain_id)["room"] or {}).get("id")
-    if not room_id:
-        raise ValueError("This request has no room of your level to post in.")
+    room_id = await _work_room(chain_id, room_id)
     if not text.strip():
         raise ValueError("The message text is empty.")
     resp = await _http.post(
@@ -990,18 +1122,162 @@ async def level_post(chain_id: str, text: str) -> int:
     resp.raise_for_status()
     data = resp.json() if resp.content else {}
     seq = int((data or {}).get("seq") or 0) if isinstance(data, dict) else 0
-    _level[chain_id]["posted_seq"] = seq
+    state = _level[chain_id]
+    state.setdefault("posted", {})[room_id] = seq
+    if room_id == (state["room"] or {}).get("id"):
+        state["posted_seq"] = seq
     log_event("plugin:akinakes-channel", "level_posted", chain_id=chain_id, room_id=room_id, text_len=len(text))
     return seq
 
 
-async def level_publish_subtask(chain_id: str, agent_uid: str, task_type: str, fields: dict[str, Any]) -> dict[str, Any]:
-    """A part of the work for an agent member of the level's room, addressed to it; its result comes back here."""
+async def _read_room(room_id: str, after_seq: int) -> list[dict[str, Any]]:
+    assert _config is not None and _http is not None
+    resp = await _http.get(f"{_config.chat_url}/rooms/{room_id}/messages", headers={"X-User-Email": _config.agent_uid},
+                           params={"after_seq": after_seq, "limit": CHAT_HISTORY_LIMIT}, timeout=15)
+    resp.raise_for_status()
+    data = resp.json()
+    return data if isinstance(data, list) else data.get("messages") or []
+
+
+async def _post_room(room_id: str, text: str) -> int:
+    assert _config is not None and _http is not None
+    resp = await _http.post(
+        f"{_config.chat_url}/internal/rooms/{room_id}/agent_message",
+        json={"sender_uid": _config.agent_uid, "sender_type": "agent", "msg_type": "agent_message", "payload": {"text": text}},
+        headers={"x-internal-key": _config.chat_key}, timeout=15)
+    resp.raise_for_status()
+    data = resp.json() if resp.content else {}
+    return int((data or {}).get("seq") or 0) if isinstance(data, dict) else 0
+
+
+async def level_ask_people(chain_id: str, uids: list[str], text: str, room_id: str = "", remind_after_hours: float = 0) -> dict[str, Any]:
+    """Asks people of the room (or of a nested room) for their part of the work. The question is posted in the room and
+    kept; the turn ends, and when they have answered (or the reminders have run out) the secretary gets a new turn."""
     assert _config is not None
     state = _level_state(chain_id)
+    target = await _work_room(chain_id, room_id)
+    people = {m.get("uid") for m in await _room_members(target) if m.get("ptype") != "agent"}
+    wrong = [u for u in uids if u not in people]
+    if not uids or wrong:
+        raise ValueError(f'These are not people of the room: {", ".join(wrong) or "(none given)"}. Its people are: {", ".join(sorted(people)) or "none"}.')
+    if not text.strip():
+        raise ValueError("The question is empty.")
+    seq = await _post_room(target, f'{", ".join(uids)}: {text}')
+    original = _pending.get(chain_id) or {}
+    payload = original.get("payload") or {}
+    record = akinakes_people.add({
+        "chain_id": chain_id, "room_id": target, "uids": list(uids), "text": text, "seq": seq,
+        "level": _config.level, "level_room": state["room"], "origin": state["origin"],
+        "sender_uid": (original.get("envelope") or {}).get("senderUid") or CHAT_SECRETARY_UID,
+        "asked_by": payload.get("asked_by") or payload.get("user_uid"),
+        "request_text": payload.get("text") or payload.get("original_text") or "", "request_room_id": payload.get("room_id"),
+    }, remind_after_hours * 3600 if remind_after_hours else None)
+    return {"ask_id": record["id"], "asked": uids, "room_id": target}
+
+
+async def level_compete(chain_id: str, agent_uids: list[str], task_type: str, fields: dict[str, Any], room_id: str = "") -> dict[str, Any]:
+    """The same task to several agents of the room, to compare their results. Returns what each has done so far on this
+    task type (how often its result was chosen)."""
+    uids = list(dict.fromkeys(agent_uids))
+    if len(uids) < 2:
+        raise ValueError("A competition needs at least two different agents; give one agent its part with level_publish_subtask.")
+    for uid in uids:
+        await level_publish_subtask(chain_id, uid, task_type, fields, room_id)
+    state = _level_state(chain_id)
+    state.setdefault("competitions", {})[task_type] = uids
+    return {"entrants": uids, "task_type": task_type, "history": akinakes_competition.history(task_type, uids)}
+
+
+async def level_choose_result(chain_id: str, task_type: str, winner: str, how: str, reason: str) -> dict[str, Any]:
+    """Records which result was chosen and how, and says it in the room."""
+    state = _level_state(chain_id)
+    entrants = (state.get("competitions") or {}).get(task_type)
+    if not entrants:
+        raise ValueError(f"No competition for {task_type} is running in this request.")
+    if winner not in entrants:
+        raise ValueError(f'"{winner}" did not compete. The entrants: {", ".join(entrants)}.')
+    if how not in akinakes_competition.HOW:
+        raise ValueError(f'how must be one of: {", ".join(akinakes_competition.HOW)}.')
+    if not reason.strip():
+        raise ValueError("Say in a sentence why this result was chosen.")
+    akinakes_competition.record(task_type, entrants, winner, how, reason)
+    state["competitions"].pop(task_type)
     room_id = (state["room"] or {}).get("id")
-    if not room_id:
-        raise ValueError("This request has no room of your level, so it has no members to give work to.")
+    if room_id:
+        await _post_room(room_id, f"For {task_type} the result of {winner} was chosen over {', '.join(u for u in entrants if u != winner)} ({how}): {reason}")
+    return {"winner": winner, "how": how}
+
+
+TRAIN = "task.train"
+
+
+async def trainer_send(chain_id: str, agent_uid: str, task_type: str, fields: dict[str, Any]) -> dict[str, Any]:
+    """The trainer gives a task to one agent, addressed to it; the agent's result comes back to this chain."""
+    assert _config is not None and _config.trainer
+    if agent_uid == _config.agent_uid:
+        raise ValueError("A trainer does not train or try itself.")
+    known = await _registry_agents()
+    if known and agent_uid not in known:
+        raise ValueError(f'"{agent_uid}" is not an active agent. builder_agents lists them.')
+    if task_type != TRAIN and known:
+        accepted = {t.get("type") for t in (known.get(agent_uid) or {}).get("accepts") or []}
+        if accepted and task_type not in accepted:
+            raise ValueError(f'{agent_uid} does not take {task_type}; it takes: {", ".join(sorted(accepted))}.')
+    _subtask_results[chain_id] = [r for r in _subtask_results.get(chain_id, []) if r.get("from") != agent_uid]
+    _subtasks.setdefault(chain_id, set()).add(agent_uid)   # before the publish: a quick answer must find its chain
+    ack = await _publish(make_message(_config.agent_uid, task_type, chain_id=chain_id, route=[agent_uid],
+                                      return_to=_config.agent_uid, **fields))
+    log_event("plugin:akinakes-channel", "trainer_sent", chain_id=chain_id, task_type=task_type, agent=agent_uid)
+    return ack
+
+
+async def trainer_wait(chain_id: str, agent_uid: str, seconds: float) -> dict[str, Any]:
+    """What the agent answered (None when it has not within the time)."""
+    deadline = time.monotonic() + max(1.0, min(float(seconds), 600.0))
+    while True:
+        got = [r for r in _subtask_results.get(chain_id, []) if r.get("from") == agent_uid]
+        if got or time.monotonic() >= deadline:
+            return {"agent": agent_uid, "answered": bool(got), "result": got[-1] if got else None}
+        await asyncio.sleep(WAIT_POLL_S)
+
+
+async def _resume_people(ask: dict[str, Any], answers: dict[str, list[str]], missing: list[str]) -> None:
+    """A new turn for the secretary: the people answered, or did not."""
+    assert _config is not None and _inject is not None
+    chain_id = ask["chain_id"]
+    if chain_id in _pending:
+        return  # a turn of this chain is still running; the next pass of the check comes back to it
+    msg = make_message(ask["sender_uid"], LEVEL_REQUEST, chain_id=chain_id, room_id=ask.get("request_room_id"),
+                       text=ask.get("request_text"), asked_by=ask.get("asked_by"))
+    _pending[chain_id] = msg
+    _answered.discard(chain_id)
+    _level[chain_id] = {"room": ask["level_room"], "origin": ask["origin"], "why": "the people it asked have answered"}
+    said = "\n".join(f"- {u}: " + " / ".join(t) for u, t in answers.items()) or "(nothing)"
+    extra = (f'\n\n[Earlier you asked {", ".join(ask["uids"])} in room {ask["room_id"]}:\n<<<\n{ask["text"]}\n>>>\n'
+             f"What they wrote:\n{said}\n"
+             + (f'{", ".join(missing)} did not answer after {ask["reminders"]} reminders: say so, do not guess their part.\n' if missing else "")
+             + "Use their words: give the work that follows to the agents (level_publish_subtask), record the outcome of the "
+               "bureau's work (bureau_add_summary or bureau_capture_decision), and publish the result.]")
+    log_event("plugin:akinakes-channel", "people_turn", chain_id=chain_id, answered=list(answers), missing=missing)
+    if await refuse_if_engine_unready(chain_id):
+        _level.pop(chain_id, None)
+        return
+    _inject(chain_id, render_level_text(msg, ask["level"], ask["level_room"], ask["origin"], "") + extra, requester_words(msg))
+
+
+async def _people_forever() -> None:
+    while True:
+        await akinakes_people.check(_read_room, _post_room, _resume_people)
+        await asyncio.sleep(akinakes_people.CHECK_EVERY_S)
+
+
+async def level_publish_subtask(chain_id: str, agent_uid: str, task_type: str, fields: dict[str, Any],
+                                room_id: str = "") -> dict[str, Any]:
+    """A part of the work for an agent member of the level's room (or of a room nested in it), addressed to it; its
+    result comes back here."""
+    assert _config is not None
+    _level_state(chain_id)
+    room_id = await _work_room(chain_id, room_id)
     if not task_type.startswith(("task.", "query.")):
         raise ValueError('task_type must start with "task." or "query.".')
     members = [m.get("uid") for m in await _room_members(room_id) if m.get("ptype") == "agent"]
@@ -1034,16 +1310,20 @@ async def wait_for_level_results(chain_id: str, seconds: float) -> dict[str, Any
             break
         await asyncio.sleep(WAIT_POLL_S)
     replies: list[dict[str, Any]] = []
-    room_id = (state["room"] or {}).get("id")
-    if room_id and "posted_seq" in state:
+    posted = dict(state.get("posted") or {})
+    own = (state["room"] or {}).get("id")
+    if own and "posted_seq" in state:
+        posted.setdefault(own, state["posted_seq"])
+    for room_id, after in posted.items():
         try:
             resp = await _http.get(f"{_config.chat_url}/rooms/{room_id}/messages", headers={"X-User-Email": _config.agent_uid},
-                                   params={"after_seq": state["posted_seq"], "limit": CHAT_HISTORY_LIMIT}, timeout=15)
+                                   params={"after_seq": after, "limit": CHAT_HISTORY_LIMIT}, timeout=15)
             resp.raise_for_status()
             data = resp.json()
             page = data if isinstance(data, list) else data.get("messages") or []
-            replies = [{"from": m.get("sender_uid"), "text": (m.get("payload") or {}).get("text") or m.get("text")}
-                       for m in page if m.get("sender_uid") != _config.agent_uid]
+            replies += [{"from": m.get("sender_uid"), "text": (m.get("payload") or {}).get("text") or m.get("text"),
+                         **({"room_id": room_id} if room_id != own else {})}
+                        for m in page if m.get("sender_uid") != _config.agent_uid]
         except Exception as exc:  # noqa: BLE001 -- the bus results are still returned
             log_event("plugin:akinakes-channel", "level_room_unreadable", room_id=room_id, error=str(exc))
     return {"results": results, "still_working": waiting, "room_replies": replies}
@@ -1060,7 +1340,10 @@ def render_level_text(msg: dict[str, Any], level: str, room: dict[str, Any], ori
                  + (f": {why}" if why else ".") + "\n")
     else:
         whose = f"It was sent to you by name, but no {level} of yours is known for it.\n"
-    if level == "project":
+    if level == "team":
+        records = ("a team keeps no records of its own: its work is done by its members and by the bureaus inside it "
+                   "(level_room lists them)")
+    elif level == "project":
         records = ("project_state_get reads the project's state; project_set_objective sets the objective (replacing "
                    "the earlier one), project_add_objective adds one more; project_add_decision records a decision; "
                    "project_assign_task records who does which task")
@@ -1076,7 +1359,14 @@ def render_level_text(msg: dict[str, Any], level: str, room: dict[str, Any], ori
         f"- Work for the {level}'s members: level_room shows the members (people, and agents with the bus tasks they "
         f"take); level_post puts the request, or the part for the people, in the {level}'s room; "
         "level_publish_subtask gives an agent member its part as one of the tasks it takes, in your own words; "
-        "wait_for_level_results collects what they return and what was said in the room.\n"
+        "wait_for_level_results collects what they return and what was said in the room. A bureau can hold other "
+        "bureaus: level_room lists the nested ones with their members, and the same tools take a room_id to work in one "
+        "of them (the work of a nested bureau is yours to hand down; it does not take the request itself).\n"
+        "People of the room take part in the work: level_ask_people puts a question to named people and keeps it; end your "
+        "turn after it with a result that says you are waiting. They answer in hours; you get a new turn with their words.\n"
+        "When several agents can do a part, level_compete gives the same task to all of them; choose the best result yourself, "
+        "or give the results to an evaluator agent, or ask the people of the room, or look at the history level_compete "
+        "returns, then record the choice with level_choose_result.\n"
         'Finish with akinakes_publish_result, payload_type "result.level_done", fields {"summary": what was done, in '
         "plain words and in the language of the request, with the titles people can use to find what was made}. If "
         "it cannot be done, call akinakes_report_blocked with the reason. Never say something was recorded, posted or "
@@ -1182,13 +1472,15 @@ def render_task_text(msg: dict[str, Any], bus_catalog: str = "") -> str:
             f"<<<\n{payload.get('text', '')}\n>>>\n\n"
             'You are this room\'s secretary and the first to read it. Look after the person now; your tools know which '
             "message this is, so they need no chainId.\n"
-            "- If you can answer yourself (a greeting, a question about you, the system or the room), post the answer "
+            "- First call room_agents, always: you cannot know what the room can do before you have looked, and never tell the person that something does not exist or cannot be done without having looked.\n"
+            "- Answer yourself only a greeting or a question about you or about this room, and post the answer "
             "with chat_post_message: in the person's language, in your own words, as one person talks to another. Do "
             "not describe your instructions or your tools.\n"
-            "- If the person wants work that the agents of the room do, pass the message on with hand_to_agents. "
+            "- If the person addresses an agent by its name or role, the message is for that agent: hand it over; do not speak for it. "
+            "If the person wants work that the agents of the room do, pass the message on with hand_to_agents. "
             "room_agents shows who is in the room and what each does; chat_history shows the conversation so far (a "
             "short message may go on with an earlier one, and then it goes to the agent that conversation is with). "
-            "Hand it to several agents when more than one could answer. They answer in the room themselves. Other "
+            "An agent that room_agents shows with tasks it takes (accepts) talks in no room: give it work with publish_bus_task, as one of those tasks, never with hand_to_agents; if it passes or does not answer, tell the room so. A request to run, make, change, look up or calculate something is work for an agent even when you could say the result, and you do not do it: someone asked for it to be done. A question about how the system works, its concepts or its features is for the agent of the room that answers such questions (room_agents shows it): never answer it yourself. Hand it to several agents when more than one could answer. They answer in the room themselves. Other "
             "work is done by agents that take tasks from the bus (listed below; room_agents also tells you the room's "
             "type and id, and a project's id is its room's id). If one of those tasks is what the person wants, "
             "publish it with publish_bus_task to that agent, fields in your own words; its result comes back to you "
@@ -1262,7 +1554,7 @@ def _start_relay(msg: dict[str, Any], asked: dict[str, str], inject: InjectFn) -
     key = f'{(msg.get("envelope") or {}).get("chainId", "")}-relay-{(msg.get("envelope") or {}).get("messageId", "")[:8]}'
     _pending[key] = msg
     _relay_keys.add(key)
-    inject(key, render_relay_text(msg, key), relay_words(msg, asked), True)
+    inject(key, render_relay_text(msg, key, asked), relay_words(msg, asked), True)
 
 
 async def _poll_forever(client: httpx.AsyncClient, config: ChannelConfig, inject: InjectFn, before_task: BeforeTaskFn | None) -> None:
@@ -1287,6 +1579,14 @@ async def _poll_forever(client: httpx.AsyncClient, config: ChannelConfig, inject
                 # The bus delivers a broadcast to its sender too: what this agent published is not work for it.
                 if (msg.get("envelope") or {}).get("senderUid") == config.agent_uid:
                     continue
+                if config.audit and msg_type.startswith("event."):
+                    task = asyncio.get_running_loop().create_task(akinakes_audit.record(msg, config.agent_uid))
+                    _background.add(task)
+                    task.add_done_callback(_background.discard)
+                    continue
+                if config.trainer and (msg_type.startswith("result.") or msg_type == "system.skill_blocked") and chain_id in _subtasks:
+                    _level_intake(msg, msg_type, chain_id, config, inject, before_task)
+                    continue
                 if config.level and _level_intake(msg, msg_type, chain_id, config, inject, before_task):
                     continue
                 if msg_type in config.subscribes:
@@ -1299,8 +1599,9 @@ async def _poll_forever(client: httpx.AsyncClient, config: ChannelConfig, inject
                 if not config.orchestrator and not msg_type.startswith(("task.", "query.", "chat.")):
                     continue
                 # A task sent to everyone is taken only by a role that declares its type (a check of the type, not a
-                # reading of the text); one addressed to this role is always its own.
-                if (not config.orchestrator and config.accepts and msg_type.startswith(("task.", "query."))
+                # reading of the text); one addressed to this role is always its own. A role that declares nothing takes
+                # none sent to everyone (2026-12-15, live: eleven such roles each ran a Claude turn on one request).
+                if (not config.orchestrator and msg_type.startswith(("task.", "query."))
                         and msg_type not in config.accepts and not addressed_to(msg, config.agent_uid)):
                     continue
                 if config.orchestrator and msg_type == "agent.pass":
@@ -1326,6 +1627,10 @@ async def _poll_forever(client: httpx.AsyncClient, config: ChannelConfig, inject
                 if relay:
                     _start_relay(msg, asked, inject)
                     continue
+                if config.orchestrator and (msg_type.startswith("result.") or msg_type == "system.skill_blocked"):
+                    # An answer nobody here is waiting for (a second one to the same task): not a task to work on.
+                    log_event("plugin:akinakes-channel", "unexpected_result_dropped", chain_id=chain_id, payload_type=msg_type)
+                    continue
                 if reply_spec(((msg.get("payload") or {}).get("type")) or "").get("chat") and not await admits_chat_message(msg, config, client):
                     continue
                 _pending[chain_id] = msg
@@ -1336,6 +1641,8 @@ async def _poll_forever(client: httpx.AsyncClient, config: ChannelConfig, inject
                     except Exception as exc:  # noqa: BLE001 -- stale settings must not drop the task
                         log_event("plugin:akinakes-channel", "before_task_failed", error=str(exc))
                 log_event("plugin:akinakes-channel", "task_received", chain_id=chain_id, task_type=pending_task_type(chain_id))
+                if await refuse_if_engine_unready(chain_id):
+                    continue
                 catalog = ""
                 if config.orchestrator and reply_spec(msg_type).get("chat"):
                     catalog = render_bus_catalog([a for uid, a in (await _registry_agents()).items()
@@ -1391,4 +1698,7 @@ def start_akinakes_channel(inject: InjectFn, before_task: BeforeTaskFn | None = 
     async def _beat() -> None:
         await _heartbeat_forever(client, config)
 
-    return [supervise("akinakes_channel_poll", _poll), supervise("akinakes_channel_heartbeat", _beat)]
+    tasks = [supervise("akinakes_channel_poll", _poll), supervise("akinakes_channel_heartbeat", _beat)]
+    if config.level:
+        tasks.append(supervise("akinakes_people_check", _people_forever))
+    return tasks

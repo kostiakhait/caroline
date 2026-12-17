@@ -1,4 +1,5 @@
-"""The "continuous dialogue" setting (2026-10-24, explicit instruction): while it is on, a message the
+"""The "continuous dialogue" setting (2026-10-24, explicit instruction; 2026-12-02: also what she tells on her own --
+reminders, reports, important letters, calendar notes -- is spoken): while it is on, a message the
 user sends -- typed as well as spoken -- is a voice turn: the answer is spoken (or shown by the animated
 window when Visual Mode is on) and the continuous narration runs, exactly as for a message sent with
 the microphone. Off by default. One switch for the whole app, kept in the workspace like the Visual

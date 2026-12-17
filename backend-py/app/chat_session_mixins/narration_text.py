@@ -222,7 +222,9 @@ class TextNarrationMixin:
         # nothing happening, for as long as the work actually takes, not just the
         # first few minutes of it.
         now = time.monotonic()
-        if self.last_visible_output_at is not None and now - self.last_visible_output_at < PROGRESS_NARRATION_INTERVAL_MS / 1000:
+        from app import owner_settings
+        interval_s = float(owner_settings.get(self.workspace_dir, "narration.progress_every_seconds"))
+        if self.last_visible_output_at is not None and now - self.last_visible_output_at < interval_s:
             return
         # Bug fix (2026-09-22): a fully-failed attempt (see below) gets
         # its own short cooldown instead of re-passing the main 60s gate

@@ -202,6 +202,9 @@ _PROJECT = {"project_id": _STR}
 PLUGIN = None if not _base() else Plugin(
     name="project_state",
     description="Project state (objectives, decisions, tasks) and bureau decisions and summaries",
+    # The secretary of a level has these in hand from the start: left to be looked up, the small model never looked and
+    # said "recorded" with nothing recorded (2026-12-15, live). Elsewhere they stay loaded on demand.
+    always_loaded=bool((os.environ.get("AKINAKES_LEVEL_SECRETARY") or "").strip()),
     tools=[
         _tool("project_state_get", "The project's state: objectives, decisions, tasks, status, and its document id.",
               _PROJECT, ["project_id"], project_state_get),

@@ -1,37 +1,14 @@
-"""ratatosk -- ports backend/src/ratatoskTools.ts. MCP tools for Ratatosk
-(SquirrelWisdom's messenger). Every tool takes `account: "self" | "owner"`
-(renamed from the original `as: "owner"|"caroline"`, 2026-10-13, per explicit
-instruction: same convention every other two-account messenger plugin uses
--- telegram_plugin.py's `account: str = DEFAULT_ACCOUNT`, etc. -- so the SAME
-tool set drives both identities: "owner" acts as the user's own SquirrelWisdom
-session (their messages, their contacts -- broad standing authorization, no
-per-message confirmation needed, per the user's own explicit sign-off),
-"self" acts as Caroline's own separate Ratatosk account
-(ratatosk_own_account.py), if one has been registered.
-
-The "owner" identity's SW-login gate goes through sw_gate.py's shared
-require_sw_or_prompt -- same auto-popping native login window every other
-SW-gated tool uses (opens once per logout, stays quiet on repeat refusals
-until the user explicitly logs in or logs out again).
-
-ratatosk_channel.py's background poll loop now watches BOTH accounts
-automatically (2026-10-13, per explicit instruction -- it used to watch only
-"self"; the owner's own Ratatosk correspondence had no automatic watcher at
-all, unlike every other messenger's "owner" account). It reuses
-resolve_ratatosk_session below rather than duplicating the gate+credentials+
-mint_v2_session logic.
-"""
+"""ratatosk -- SquirrelWisdom's calls service and the accounts it uses. Writing to people is Delta Chat
+(delta_plugin.py). `account`: "owner" is the user's SquirrelWisdom account, "self" Caroline's own."""
 
 from __future__ import annotations
 
 import json
 from typing import Any
 
-from app.context_cap import cap_batch, cap_count, skipped_note, truncate
 from app.plugins.loader import Plugin, PluginTool
-from app.plugins.messenger_search import find_by_name
 from app.plugins.notes_api import load_credentials
-from app.plugins.ratatosk_api import find_or_create_dm, get_recent_messages, list_conversations, send_message
+from app.plugins.ratatosk_api import conference_link, create_conference
 from app.plugins.ratatosk_own_account import (
     ensure_own_ratatosk_account,
     get_own_v2_session,
@@ -85,60 +62,15 @@ async def ensure_ratatosk_own_account(_args: dict[str, Any], _rp: Any) -> dict[s
     return {"text": f"Caroline's Ratatosk account: {result['email']}"}
 
 
-async def ratatosk_list_conversations(args: dict[str, Any], _rp: Any) -> dict[str, Any]:
+async def ratatosk_create_conference(args: dict[str, Any], _rp: Any) -> dict[str, Any]:
     session, sender_email = await resolve_ratatosk_session(args.get("account") or DEFAULT_ACCOUNT)
-    conversations = await list_conversations(session, sender_email)
-    conversations, cut = cap_count(conversations)
-    text = json.dumps(conversations, ensure_ascii=False)
-    if cut:
-        text += f"\n\n[... {cut} more conversation(s) not shown; narrow with ratatosk_find_conversation ...]"
-    return {"text": text}
+    room = await create_conference(session)
+    how = (f"a new meeting hosted by {sender_email}: anyone with the whole link may ask to join (the host lets guests "
+           "in); it is end-to-end encrypted and its key is the part of the link after #, so give the link complete")
+    return {"text": json.dumps({"room": room.partition("#")[0], "link": conference_link(room), "what": how}, ensure_ascii=False)}
 
 
-async def ratatosk_find_conversation(args: dict[str, Any], _rp: Any) -> dict[str, Any]:
-    query = str(args.get("query") or "").strip()
-    if not query:
-        return {"text": 'ratatosk_find_conversation needs "query".', "is_error": True}
-    session, sender_email = await resolve_ratatosk_session(args.get("account") or DEFAULT_ACCOUNT)
-    conversations = await list_conversations(session, sender_email)
-    matches = await find_by_name(query, conversations)
-    matches, _cut = cap_count(matches)
-    return {"text": json.dumps(matches, ensure_ascii=False)}
-
-
-async def ratatosk_get_messages(args: dict[str, Any], _rp: Any) -> dict[str, Any]:
-    # Bug fix (2026-10-16), confirmed live: this used to return every message of
-    # `days` days concatenated with NO cap at all -- not even a message-count limit,
-    # the single most exposed tool found in the full-plugin context-overflow audit
-    # (see email_batch_plugin.py's own 2026-10-16 fix for the original incident).
-    session, _sender_email = await resolve_ratatosk_session(args.get("account") or DEFAULT_ACCOUNT)
-    messages = await get_recent_messages(session, args["groupId"], args.get("days") or 2)
-    for m in messages:
-        if isinstance(m.get("text"), str):
-            m["text"], _note = truncate(m["text"])
-    included, skipped = cap_batch(messages, lambda m: str(m.get("text") or ""), lambda m: str(m.get("id") or m.get("ts")))
-    lines = [json.dumps(included, ensure_ascii=False)]
-    if skipped:
-        lines.append(skipped_note(skipped, 200_000, "Call again with a smaller `days` to see the rest in full."))
-    return {"text": "\n\n".join(lines)}
-
-
-async def ratatosk_send_message(args: dict[str, Any], _rp: Any) -> dict[str, Any]:
-    session, sender_email = await resolve_ratatosk_session(args.get("account") or DEFAULT_ACCOUNT)
-    await send_message(session, args["groupId"], sender_email, args["text"])
-    return {"text": "Sent."}
-
-
-async def ratatosk_start_chat_with(args: dict[str, Any], _rp: Any) -> dict[str, Any]:
-    session, sender_email = await resolve_ratatosk_session(args.get("account") or DEFAULT_ACCOUNT)
-    group_id = await find_or_create_dm(session, sender_email, args["email"])
-    return {"text": group_id}
-
-
-_ACCOUNT_DESC = (
-    '"owner" acts as the user\'s own account (their messages, their contacts). "self" (the default) acts as '
-    "your own separate Ratatosk account, if you have one (see ensure_ratatosk_own_account)."
-)
+_ACCOUNT_DESC = '"owner" acts as the user\'s SquirrelWisdom account, "self" (the default) as your own.'
 
 
 PLUGIN = Plugin(
@@ -146,56 +78,15 @@ PLUGIN = Plugin(
     tools=[
         PluginTool(
             "ratatosk_identity_status",
-            "Reports both Ratatosk identities: whether the user is logged into their own SquirrelWisdom "
-            "account and what its email is, and whether you (Caroline) have your own separate Ratatosk "
-            "account and what ITS email is. Call this before acting on Ratatosk if you're not sure which "
-            "identity applies, or to avoid confusing who sent/received a given message.",
+            "The two SquirrelWisdom accounts used for calls: the user\'s and your own, and whether each is there.",
             {}, ratatosk_identity_status,
         ),
+        PluginTool("ensure_ratatosk_own_account", "Register your own SquirrelWisdom account when you have none.",
+                   {}, ensure_ratatosk_own_account),
         PluginTool(
-            "ensure_ratatosk_own_account",
-            "Registers Caroline's own, separate Ratatosk account if one doesn't already exist (a real "
-            "mailbox on navlink.net plus a SquirrelWisdom account, both generated automatically -- no user "
-            'input needed). Idempotent: if you already have one, just reports it. Needed before using any '
-            'ratatosk_* tool with account:"self" (the default).',
-            {}, ensure_ratatosk_own_account,
-        ),
-        PluginTool(
-            "ratatosk_list_conversations",
-            "Lists Ratatosk conversations (each a group, including 2-person DMs) for the given identity. "
-            + _ACCOUNT_DESC,
-            {"account": str | None}, ratatosk_list_conversations,
-        ),
-        PluginTool(
-            "ratatosk_find_conversation",
-            "Finds the conversation(s) matching a name/description, by MEANING (transliteration, diminutives, "
-            "typos, word order) -- never exact text. Use this instead of ratatosk_list_conversations whenever "
-            "you're looking for one specific person/group rather than browsing. Returns the same row shape as "
-            "ratatosk_list_conversations, only the ones that actually match -- possibly empty if genuinely "
-            "nothing fits. " + _ACCOUNT_DESC,
-            {"query": str, "account": str | None}, ratatosk_find_conversation,
-        ),
-        PluginTool(
-            "ratatosk_get_messages",
-            "Gets recent messages in a Ratatosk conversation (by groupId, from ratatosk_list_conversations) "
-            "for the given identity, oldest first. " + _ACCOUNT_DESC,
-            {"account": str | None, "groupId": str, "days": int | None}, ratatosk_get_messages,
-        ),
-        PluginTool(
-            "ratatosk_send_message",
-            "Sends a message in a Ratatosk conversation as the given identity. For account:\"owner\" this "
-            "genuinely sends as the user, indistinguishable from them typing it themselves -- you have standing "
-            "authorization for this specific channel (confirmed with the user), so no separate per-message "
-            "confirmation is needed, but the message content still has to be something you actually know to "
-            "be true (never invent facts in a message sent to a real person). " + _ACCOUNT_DESC,
-            {"account": str | None, "groupId": str, "text": str}, ratatosk_send_message,
-        ),
-        PluginTool(
-            "ratatosk_start_chat_with",
-            "Finds or creates a direct-message conversation with the given email address, as the given "
-            "identity, and returns its groupId (use that with ratatosk_get_messages/ratatosk_send_message). "
-            + _ACCOUNT_DESC,
-            {"account": str | None, "email": str}, ratatosk_start_chat_with,
+            "ratatosk_create_conference",
+            "Create a video meeting and get its link. Send the link with delta_send_message. " + _ACCOUNT_DESC,
+            {"account": str | None}, ratatosk_create_conference,
         ),
     ],
 )

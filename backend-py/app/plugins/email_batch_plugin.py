@@ -157,7 +157,7 @@ async def email_read_range(args: dict[str, Any], _rp: Any) -> dict[str, Any]:
     if not headers:
         return {"text": f'No messages found in "{folder}" for that date range/filter.'}
 
-    items = [{**creds, "folder": folder, "uid": int(h["uid"])} for h in headers]
+    items = [{**creds, "folder": folder, "uid": int(h["uid"]) if str(h["uid"]).isdigit() else h["uid"]} for h in headers]
     # _run_batch's own BATCH_MAX_ITEMS (50) is tuned for the lighter write-batch tools below,
     # where a chunk's worst case is trivially small -- too big a chunk here (bug fix, 2026-10-16,
     # confirmed live: a single 50-message chunk, each body already capped at EMAIL_BODY_MAX_CHARS
@@ -189,7 +189,7 @@ async def email_read_range(args: dict[str, Any], _rp: Any) -> dict[str, Any]:
             messages.append(_parse_message_text(outcome["result"]["text"]))
         else:
             errors.append(f'{outcome["label"]}: {outcome["error"]}')
-    messages.sort(key=lambda m: int(m["uid"]), reverse=True)
+    messages.sort(key=lambda m: int(m["uid"]) if str(m["uid"]).isdigit() else 0, reverse=True)
 
     lines = [f'{len(messages)}/{len(headers)} message(s) fetched in full from "{folder}".']
     if len(headers) >= limit:

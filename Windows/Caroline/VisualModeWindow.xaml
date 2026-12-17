@@ -28,8 +28,8 @@
              instruction (2026-09-03): smaller, rounded, and ControlsBar itself
              is toggled Collapsed for clips under ControlsMinDurationSeconds (see
              VisualModeWindow.xaml.cs's "duration" message handling), not shown here. -->
-        <Border x:Name="ControlsBar" VerticalAlignment="Bottom" Margin="0,0,0,8" CornerRadius="10"
-                HorizontalAlignment="Center" Background="#73000000">
+        <Border x:Name="ControlsBar" VerticalAlignment="Bottom" Margin="0,0,0,8" CornerRadius="4"
+                HorizontalAlignment="Center" Background="#B3070B0F">
             <StackPanel Orientation="Horizontal">
                 <StackPanel.Resources>
                     <Style TargetType="Button">
@@ -37,13 +37,13 @@
                         <Setter Property="Height" Value="22" />
                         <Setter Property="Margin" Value="3" />
                         <Setter Property="FontSize" Value="11" />
-                        <Setter Property="Foreground" Value="White" />
+                        <Setter Property="Foreground" Value="#DC9518" />
                         <Setter Property="Background" Value="#40FFFFFF" />
                         <Setter Property="BorderThickness" Value="0" />
                         <Setter Property="Template">
                             <Setter.Value>
                                 <ControlTemplate TargetType="Button">
-                                    <Border Background="{TemplateBinding Background}" CornerRadius="6">
+                                    <Border Background="{TemplateBinding Background}" CornerRadius="4">
                                         <ContentPresenter HorizontalAlignment="Center" VerticalAlignment="Center" />
                                     </Border>
                                 </ControlTemplate>

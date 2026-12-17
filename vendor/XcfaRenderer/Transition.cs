@@ -108,6 +108,23 @@ public static class Transition
         return (ToFlowArray(flowAbFull, 2.0f), ToFlowArray(flowBaFull, 2.0f));
     }
 
+    /// <summary>
+    /// (A to B, B to A) flows of two frames at their own size, for a model that stores none (.fxa).
+    /// Port of _render_worker.py's _compute_flows_parallel for one pair.
+    /// </summary>
+    public static (float[,,] Ab, float[,,] Ba) PairFlows(Frame a, Frame b)
+    {
+        using var matA = ToMat(a);
+        using var matB = ToMat(b);
+        using var grayA = new Mat();
+        using var grayB = new Mat();
+        Cv2.CvtColor(matA, grayA, ColorConversionCodes.BGR2GRAY);
+        Cv2.CvtColor(matB, grayB, ColorConversionCodes.BGR2GRAY);
+        using var ab = ComputeFlow(grayA, grayB);
+        using var ba = ComputeFlow(grayB, grayA);
+        return (ToFlowArray(ab, 1.0f), ToFlowArray(ba, 1.0f));
+    }
+
     private static Mat ComputeFlow(Mat grayA, Mat grayB)
     {
         var flow = new Mat();

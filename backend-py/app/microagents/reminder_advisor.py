@@ -31,7 +31,9 @@ _PROMPT = (
     "one of the EXISTING reminders already covers the same topic, so that the existing one should be refined "
     "instead of adding a second one.\n\n"
     "Same topic means the same job: the same mailbox or account to watch, the same report, the same person, case "
-    "or deadline -- even if the wording, the extra details or the schedule differ. Different jobs are NOT the same "
+    "or deadline -- even if the wording, the language, the extra details or the schedule differ. Two one-off "
+    "reminders about one and the same event (one hearing, meeting, delivery, payment) are the same topic although they "
+    "fire on different days or hours. Different jobs are NOT the same "
     "topic just because they look alike: a different mailbox, a different person, a one-off \"remind me tomorrow\" "
     "next to a regular report.\n\n"
     "Answer with one decision:\n"
@@ -75,7 +77,7 @@ def verify_reminder_advisor(input: Any, output: Any) -> Optional[str]:
 def llm_agents() -> List["M.Agent"]:
     return [
         M.Agent(
-            REMINDER_ADVISOR, "1",
+            REMINDER_ADVISOR, "2",
             "Decides whether a new reminder should refine an existing one on the same topic instead of being added.",
             input_schema=_object({
                 "new": _object({"note": _STRING, "schedule": _STRING}),

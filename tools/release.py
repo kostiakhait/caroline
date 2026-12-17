@@ -18,6 +18,9 @@
       ahead of the published one. `make deploy` runs it with --write BEFORE the build, so the build carries the version it is released under.
       Refuses to guess when the published manifest cannot be read.
 
+  release.py mac ENTRY.json [ENTRY.json] --key KEYFILE --out DIR --commit C
+      Writes DIR/release-mac.json and its .sig (the Mac builds' own manifest) from what mac/make_dmg.sh wrote beside each disk image.
+
   release.py verify DIR
       Checks DIR/release.json against its signature and the artifacts found next to it by name (the public key as built in, or
       CAROLINE_RELEASE_PUBLIC_KEY). Run it on the folder that was uploaded, or on what was downloaded.
@@ -111,6 +114,31 @@ def cmd_build(args: argparse.Namespace) -> int:
     return 0
 
 
+def cmd_mac(args: argparse.Namespace) -> int:
+    """release-mac.json from what mac/make_dmg.sh wrote beside each image (the images stay on the Mac, which uploads them)."""
+    rm.parse_version(args.version)
+    seed = read_seed(Path(args.key).expanduser())
+    artifacts: dict[str, dict] = {}
+    for item in args.entry:
+        entry = json.loads(Path(item).read_text(encoding="utf-8"))
+        if entry.pop("version") != args.version:
+            raise SystemExit(f"{item}: built as another version than {args.version}")
+        platform = entry.pop("platform")
+        if not platform.startswith("macos-") or platform in artifacts:
+            raise SystemExit(f"{item}: platform {platform} is not a Mac one or is given twice")
+        artifacts[platform] = entry
+    manifest = {"version": args.version, "commit": args.commit, "date": args.date or date.today().isoformat(), "artifacts": artifacts}
+    rm.check_manifest(manifest)
+    body = (json.dumps(manifest, indent=2) + "\n").encode("utf-8")
+    out = Path(args.out)
+    out.mkdir(parents=True, exist_ok=True)
+    (out / rm.MAC_MANIFEST).write_bytes(body)
+    (out / (rm.MAC_MANIFEST + ".sig")).write_text(base64.b64encode(rm.ed25519_sign(seed, body)).decode("ascii") + "\n", encoding="ascii")
+    rm.verify_manifest(body, (out / (rm.MAC_MANIFEST + ".sig")).read_text(encoding="ascii").strip())
+    print(f"{out / rm.MAC_MANIFEST} and its .sig written for {args.version}: {', '.join(artifacts)}")
+    return 0
+
+
 def cmd_overlay(args: argparse.Namespace) -> int:
     oi_spec = importlib.util.spec_from_file_location("overlay_install", HERE.parent / "backend-py" / "app" / "overlay_install.py")
     oi = importlib.util.module_from_spec(oi_spec)
@@ -178,10 +206,17 @@ def main() -> int:
     p = sub.add_parser("next-version")
     p.add_argument("--base-url", default="https://downloader.multi-portal.org/apps/caroline")
     p.add_argument("--write", action="store_true")
+    p = sub.add_parser("mac")
+    p.add_argument("entry", nargs="+", help="the .json mac/make_dmg.sh wrote for each image")
+    p.add_argument("--version", default=(HERE.parent / "backend-py" / "VERSION").read_text(encoding="utf-8").strip())
+    p.add_argument("--key", required=True)
+    p.add_argument("--out", required=True)
+    p.add_argument("--commit", required=True)
+    p.add_argument("--date")
     p = sub.add_parser("verify")
     p.add_argument("dir")
     args = ap.parse_args()
-    return {"keygen": cmd_keygen, "build": cmd_build, "overlay": cmd_overlay, "next-version": cmd_next_version, "verify": cmd_verify}[args.cmd](args)
+    return {"keygen": cmd_keygen, "build": cmd_build, "overlay": cmd_overlay, "next-version": cmd_next_version, "verify": cmd_verify, "mac": cmd_mac}[args.cmd](args)
 
 
 if __name__ == "__main__":

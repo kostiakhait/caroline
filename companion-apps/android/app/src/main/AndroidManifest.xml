@@ -24,6 +24,8 @@
          three permissions are enough to send, read the existing content://sms
          provider, and receive new incoming SMS, without implementing the
          SmsProvider-compatible UI components the default-handler role needs. -->
+    <!-- SmsManager.divideMessage asks the SIM about itself for any non-Latin text (SecurityException without it). -->
+    <uses-permission android:name="android.permission.READ_PHONE_STATE" />
     <uses-permission android:name="android.permission.SEND_SMS" />
     <uses-permission android:name="android.permission.READ_SMS" />
     <uses-permission android:name="android.permission.RECEIVE_SMS" />

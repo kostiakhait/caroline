@@ -112,9 +112,10 @@ def _skill_folders(root: Path) -> list[Path]:
 
 def _roots(workspace_dir: str) -> list[tuple[Path, str]]:
     roots: list[tuple[Path, str]] = [(Path(workspace_dir) / "Skills", "workspace")]
-    for entry in (os.environ.get("CAROLINE_SKILL_DIRS") or "").split(os.pathsep):
-        if entry.strip():
-            roots.append((Path(entry.strip()), "CAROLINE_SKILL_DIRS"))
+    from app import tab_profile
+
+    for entry in tab_profile.skill_dirs():       # CAROLINE_SKILL_DIRS, and the folders of this tab's own profile
+        roots.append((Path(entry), "CAROLINE_SKILL_DIRS"))
     for source, folders in list(_sources.items()):
         try:
             roots.extend((Path(f), source) for f in folders())
@@ -160,6 +161,11 @@ def catalog_clause(workspace_dir: str) -> str:
     skills = catalog(workspace_dir)
     if not skills:
         return ""
+    # The Ferret library is large: only its router is listed, it names the others (use_skill finds them all).
+    from app import ferret_skills
+
+    library = ferret_skills.library_dir(workspace_dir)
+    skills = [s for s in skills if library not in s.folder.parents or s.name == ferret_skills.ROUTER]
     return (
         "Your skills -- written instructions for particular kinds of work, one line each (name: when to use it). "
         "When the task matches a skill's description, call use_skill(name) FIRST and follow what it says; it may "

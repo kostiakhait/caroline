@@ -154,6 +154,7 @@ def kill_activity(activity_id: str) -> int:
         _pseudo_turn_always_relay.discard(pseudo_id)
         _pseudo_turn_reminder.pop(pseudo_id, None)
         _dispose_pseudo_session(pseudo_id)
+        _mark_awaiting_retry(pseudo_id, False)   # cut off on purpose: not run again after a restart
         gone += 1
         log_event("engine", "activity_killed", pseudo_id=pseudo_id)
     return gone
