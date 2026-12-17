@@ -9,6 +9,7 @@ import android.net.Uri
 import android.os.Build
 import android.provider.Telephony
 import android.telephony.SmsManager
+import com.partnerssolutions.caroline.companion.data.companion.SimCards
 import com.partnerssolutions.caroline.companion.util.Logger
 import kotlin.coroutines.cancellation.CancellationException
 import kotlinx.coroutines.suspendCancellableCoroutine
@@ -52,14 +53,14 @@ class SmsRepository(private val context: Context) {
         val out = mutableListOf<Map<String, Any?>>()
         val projection = arrayOf(
             Telephony.Sms.THREAD_ID, Telephony.Sms.ADDRESS, Telephony.Sms.BODY,
-            Telephony.Sms.DATE, Telephony.Sms.TYPE, Telephony.Sms.READ,
+            Telephony.Sms.DATE, Telephony.Sms.TYPE, Telephony.Sms.READ, Telephony.Sms.SUBSCRIPTION_ID,
         )
         val selection = if (since != null) "${Telephony.Sms.DATE} > ?" else null
         val args = if (since != null) arrayOf(since.toString()) else null
         val limit = BOOTSTRAP_LIMIT
         val cursorFound = context.contentResolver.query(
             Telephony.Sms.CONTENT_URI, projection, selection, args, "${Telephony.Sms.DATE} DESC",
-        )?.use { c -> readRows(c, limit).forEach { out.add(it) }; true } ?: false
+        )?.use { c -> readRows(c, limit, SimCards.numbersBySubId(context)).forEach { out.add(it) }; true } ?: false
         if (!cursorFound) Logger.w("SmsRepository.dumpMessages: content resolver query returned null cursor")
         Logger.i("SmsRepository.dumpMessages(since=$since): ${out.size} row(s) in ${System.currentTimeMillis() - start}ms")
         return out
@@ -82,7 +83,7 @@ class SmsRepository(private val context: Context) {
         val out = mutableListOf<Map<String, Any?>>()
         val projection = arrayOf(
             Telephony.Sms.THREAD_ID, Telephony.Sms.ADDRESS, Telephony.Sms.BODY,
-            Telephony.Sms.DATE, Telephony.Sms.TYPE, Telephony.Sms.READ,
+            Telephony.Sms.DATE, Telephony.Sms.TYPE, Telephony.Sms.READ, Telephony.Sms.SUBSCRIPTION_ID,
         )
         val clauses = mutableListOf<String>()
         val args = mutableListOf<String>()
@@ -99,12 +100,12 @@ class SmsRepository(private val context: Context) {
             Telephony.Sms.CONTENT_URI, projection,
             selection, if (args.isEmpty()) null else args.toTypedArray(),
             "${Telephony.Sms.DATE} DESC",
-        )?.use { c -> readRows(c, limit).forEach { out.add(it) } }
+        )?.use { c -> readRows(c, limit, SimCards.numbersBySubId(context)).forEach { out.add(it) } }
         Logger.i("SmsRepository.search(query=$query, address=$address, limit=$limit): ${out.size} row(s) in ${System.currentTimeMillis() - start}ms")
         return out
     }
 
-    private fun readRows(c: Cursor, limit: Int): List<Map<String, Any?>> {
+    private fun readRows(c: Cursor, limit: Int, sims: Map<Int, String?>): List<Map<String, Any?>> {
         val out = mutableListOf<Map<String, Any?>>()
         val threadIdx = c.getColumnIndexOrThrow(Telephony.Sms.THREAD_ID)
         val addressIdx = c.getColumnIndexOrThrow(Telephony.Sms.ADDRESS)
@@ -112,6 +113,7 @@ class SmsRepository(private val context: Context) {
         val dateIdx = c.getColumnIndexOrThrow(Telephony.Sms.DATE)
         val typeIdx = c.getColumnIndexOrThrow(Telephony.Sms.TYPE)
         val readIdx = c.getColumnIndexOrThrow(Telephony.Sms.READ)
+        val subIdx = c.getColumnIndex(Telephony.Sms.SUBSCRIPTION_ID)
         while (c.moveToNext() && out.size < limit) {
             // TYPE 1 = inbox (received), 2 = sent -- the two that matter
             // for a real conversation; drafts/failed/queued (3-6) are
@@ -125,10 +127,19 @@ class SmsRepository(private val context: Context) {
                     "date" to c.getLong(dateIdx),
                     "type" to type,
                     "read" to (c.getInt(readIdx) != 0),
-                ),
+                ) + simOf(c, subIdx, sims),
             )
         }
         return out
+    }
+
+    /** Which SIM a message came to or went from: its subscription id and that SIM's number. Nothing when the row
+     * has no SIM (a message from before the SIM was put in, or a ROM without the column). */
+    private fun simOf(c: Cursor, subIdx: Int, sims: Map<Int, String?>): Map<String, Any?> {
+        if (subIdx < 0 || c.isNull(subIdx)) return emptyMap()
+        val subId = c.getInt(subIdx)
+        if (subId < 0) return emptyMap()
+        return mapOf("subId" to subId, "simNumber" to sims[subId])
     }
 
     // PduHeaders.FROM / PduHeaders.TO from com.google.android.mms.pdu --
@@ -159,13 +170,13 @@ class SmsRepository(private val context: Context) {
     fun dumpMmsMessages(sinceMs: Long?): List<Map<String, Any?>> {
         val start = System.currentTimeMillis()
         val out = mutableListOf<Map<String, Any?>>()
-        val projection = arrayOf(Telephony.Mms._ID, Telephony.Mms.THREAD_ID, Telephony.Mms.DATE, Telephony.Mms.MESSAGE_BOX, Telephony.Mms.READ)
+        val projection = arrayOf(Telephony.Mms._ID, Telephony.Mms.THREAD_ID, Telephony.Mms.DATE, Telephony.Mms.MESSAGE_BOX, Telephony.Mms.READ, Telephony.Mms.SUBSCRIPTION_ID)
         val sinceSec = sinceMs?.let { it / 1000 }
         val selection = if (sinceSec != null) "${Telephony.Mms.DATE} > ?" else null
         val args = if (sinceSec != null) arrayOf(sinceSec.toString()) else null
         context.contentResolver.query(
             Telephony.Mms.CONTENT_URI, projection, selection, args, "${Telephony.Mms.DATE} DESC",
-        )?.use { c -> readMmsRows(c, BOOTSTRAP_LIMIT).forEach { out.add(it) } }
+        )?.use { c -> readMmsRows(c, BOOTSTRAP_LIMIT, SimCards.numbersBySubId(context)).forEach { out.add(it) } }
         Logger.i("SmsRepository.dumpMmsMessages(sinceMs=$sinceMs): ${out.size} row(s) in ${System.currentTimeMillis() - start}ms")
         return out
     }
@@ -185,7 +196,7 @@ class SmsRepository(private val context: Context) {
     fun searchMms(query: String?, address: String?, limit: Int): List<Map<String, Any?>> {
         val start = System.currentTimeMillis()
         val out = mutableListOf<Map<String, Any?>>()
-        val projection = arrayOf(Telephony.Mms._ID, Telephony.Mms.THREAD_ID, Telephony.Mms.DATE, Telephony.Mms.MESSAGE_BOX, Telephony.Mms.READ)
+        val projection = arrayOf(Telephony.Mms._ID, Telephony.Mms.THREAD_ID, Telephony.Mms.DATE, Telephony.Mms.MESSAGE_BOX, Telephony.Mms.READ, Telephony.Mms.SUBSCRIPTION_ID)
         context.contentResolver.query(
             Telephony.Mms.CONTENT_URI, projection, null, null, "${Telephony.Mms.DATE} DESC",
         )?.use { c ->
@@ -194,6 +205,8 @@ class SmsRepository(private val context: Context) {
             val dateIdx = c.getColumnIndexOrThrow(Telephony.Mms.DATE)
             val boxIdx = c.getColumnIndexOrThrow(Telephony.Mms.MESSAGE_BOX)
             val readIdx = c.getColumnIndexOrThrow(Telephony.Mms.READ)
+            val subIdx = c.getColumnIndex(Telephony.Mms.SUBSCRIPTION_ID)
+            val sims = SimCards.numbersBySubId(context)
             while (c.moveToNext() && out.size < limit) {
                 val id = c.getLong(idIdx)
                 val type = if (c.getInt(boxIdx) == Telephony.Mms.MESSAGE_BOX_INBOX) "inbox" else "sent"
@@ -209,7 +222,7 @@ class SmsRepository(private val context: Context) {
                         "date" to c.getLong(dateIdx) * 1000L,
                         "type" to type,
                         "read" to (c.getInt(readIdx) != 0),
-                    ),
+                    ) + simOf(c, subIdx, sims),
                 )
             }
         }
@@ -217,13 +230,14 @@ class SmsRepository(private val context: Context) {
         return out
     }
 
-    private fun readMmsRows(c: Cursor, limit: Int): List<Map<String, Any?>> {
+    private fun readMmsRows(c: Cursor, limit: Int, sims: Map<Int, String?>): List<Map<String, Any?>> {
         val out = mutableListOf<Map<String, Any?>>()
         val idIdx = c.getColumnIndexOrThrow(Telephony.Mms._ID)
         val threadIdx = c.getColumnIndexOrThrow(Telephony.Mms.THREAD_ID)
         val dateIdx = c.getColumnIndexOrThrow(Telephony.Mms.DATE)
         val boxIdx = c.getColumnIndexOrThrow(Telephony.Mms.MESSAGE_BOX)
         val readIdx = c.getColumnIndexOrThrow(Telephony.Mms.READ)
+        val subIdx = c.getColumnIndex(Telephony.Mms.SUBSCRIPTION_ID)
         while (c.moveToNext() && out.size < limit) {
             val id = c.getLong(idIdx)
             val type = if (c.getInt(boxIdx) == Telephony.Mms.MESSAGE_BOX_INBOX) "inbox" else "sent"
@@ -235,7 +249,7 @@ class SmsRepository(private val context: Context) {
                     "date" to c.getLong(dateIdx) * 1000L,
                     "type" to type,
                     "read" to (c.getInt(readIdx) != 0),
-                ),
+                ) + simOf(c, subIdx, sims),
             )
         }
         return out
@@ -301,8 +315,8 @@ class SmsRepository(private val context: Context) {
      * is a one-shot wait, not a poll loop, since SmsManager's own
      * PendingIntent callback is the authoritative signal.
      */
-    suspend fun send(to: String, text: String): Result<Unit> = try {
-        sendOrThrow(to, text)
+    suspend fun send(to: String, text: String, subId: Int? = null): Result<Unit> = try {
+        sendOrThrow(to, text, subId)
     } catch (exc: CancellationException) {
         throw exc
     } catch (exc: Exception) {
@@ -310,12 +324,23 @@ class SmsRepository(private val context: Context) {
         Result.failure(exc)
     }
 
-    private suspend fun sendOrThrow(to: String, text: String): Result<Unit> {
+    private suspend fun sendOrThrow(to: String, text: String, subId: Int?): Result<Unit> {
         val sendStartedAt = System.currentTimeMillis()
-        val smsManager = if (Build.VERSION.SDK_INT >= 31) context.getSystemService(SmsManager::class.java)
+        // subId (2026-12-17, two SIMs in one phone): the SIM Caroline was asked to send from. Without it, the SIM
+        // Android sends texts from by default. A SIM that is not in the phone any more is an error, never a quiet
+        // send from another number.
+        if (subId != null && SimCards.list(context).none { it.subId == subId }) {
+            return Result.failure(Exception("SIM with subscription id $subId is not active in this phone"))
+        }
+        val baseManager = if (Build.VERSION.SDK_INT >= 31) context.getSystemService(SmsManager::class.java)
         else @Suppress("DEPRECATION") SmsManager.getDefault()
+        val smsManager = when {
+            subId == null -> baseManager
+            Build.VERSION.SDK_INT >= 31 -> baseManager.createForSubscriptionId(subId)
+            else -> @Suppress("DEPRECATION") SmsManager.getSmsManagerForSubscriptionId(subId)
+        }
         val parts = smsManager.divideMessage(text)
-        Logger.i("SmsRepository.send: to=$to textLen=${text.length} parts=${parts.size}")
+        Logger.i("SmsRepository.send: to=$to subId=$subId textLen=${text.length} parts=${parts.size}")
         val action = "com.partnerssolutions.caroline.companion.SMS_SENT_${System.nanoTime()}"
         // One shared receiver, one callback per part (multi-part messages
         // are common past ~160 chars) -- resolves failure on the FIRST bad
@@ -379,13 +404,13 @@ class SmsRepository(private val context: Context) {
         // itself the bug. Before giving up, check the actual source of
         // truth -- content://sms -- for a sent row matching this address/
         // body that postdates when this call started.
-        val actuallySent = wasActuallySent(to, text, sendStartedAt)
+        val actuallySent = wasActuallySent(to, text, sendStartedAt, subId)
         Logger.i("SmsRepository.send: content://sms self-check result=$actuallySent")
         return if (actuallySent) Result.success(Unit)
         else Result.failure(Exception("Timed out waiting for the SMS radio to confirm the send."))
     }
 
-    private fun wasActuallySent(to: String, text: String, sentAfter: Long): Boolean {
+    private fun wasActuallySent(to: String, text: String, sentAfter: Long, subId: Int?): Boolean {
         val digits = to.filter { it.isDigit() }
         val suffix = if (digits.length > 10) digits.takeLast(10) else digits
         if (suffix.isEmpty()) {
@@ -393,11 +418,15 @@ class SmsRepository(private val context: Context) {
             return false
         }
         val projection = arrayOf(Telephony.Sms.ADDRESS, Telephony.Sms.BODY, Telephony.Sms.DATE, Telephony.Sms.TYPE)
-        val selection = "${Telephony.Sms.TYPE} = ? AND ${Telephony.Sms.ADDRESS} LIKE ? AND ${Telephony.Sms.BODY} = ? AND ${Telephony.Sms.DATE} > ?"
-        val args = arrayOf(Telephony.Sms.MESSAGE_TYPE_SENT.toString(), "%$suffix", text, sentAfter.toString())
+        var selection = "${Telephony.Sms.TYPE} = ? AND ${Telephony.Sms.ADDRESS} LIKE ? AND ${Telephony.Sms.BODY} = ? AND ${Telephony.Sms.DATE} > ?"
+        var args = arrayOf(Telephony.Sms.MESSAGE_TYPE_SENT.toString(), "%$suffix", text, sentAfter.toString())
+        if (subId != null) {
+            selection += " AND ${Telephony.Sms.SUBSCRIPTION_ID} = ?"
+            args += subId.toString()
+        }
         val found = context.contentResolver.query(Telephony.Sms.CONTENT_URI, projection, selection, args, null)
             ?.use { it.moveToFirst() } ?: false
-        Logger.i("SmsRepository.wasActuallySent(suffix=$suffix, sentAfter=$sentAfter): found=$found")
+        Logger.i("SmsRepository.wasActuallySent(suffix=$suffix, sentAfter=$sentAfter, subId=$subId): found=$found")
         return found
     }
 }

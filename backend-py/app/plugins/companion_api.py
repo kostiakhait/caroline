@@ -330,6 +330,7 @@ async def list_devices() -> list[dict[str, Any]]:
             "model": info.get("model"),
             "lastSeenAt": last_seen,
             "online": online,
+            "sims": _sims_of(info),
         })
     devices.sort(key=lambda d: d.get("phoneNumber") or "")
     return devices
@@ -356,11 +357,44 @@ async def remove_device(device_id: str) -> None:
     await _call("var:deleteNamespaceMine", path=f"devices/{device_id}")
 
 
+def _sims_of(info: dict[str, Any]) -> list[dict[str, Any]]:
+    """The SIM cards a phone reports in its heartbeat (2026-12-17: two SIMs in one phone), each
+    {subId, slot, number, carrier, name, defaultSms}; [] for a phone that reports none (an older app)."""
+    sims = info.get("sims")
+    if not isinstance(sims, list):
+        return []
+    return [s for s in sims if isinstance(s, dict) and isinstance(s.get("subId"), int)]
+
+
+def _same_number(a: Any, b: Any) -> bool:
+    """Two numbers are the same by their last 10 digits (+country code, spaces and dashes aside)."""
+    da, db = _digits_only(str(a or ""))[-10:], _digits_only(str(b or ""))[-10:]
+    return bool(da) and da == db
+
+
+def device_numbers(device: dict[str, Any]) -> list[str]:
+    """Every number a paired phone can send from: its own and each SIM's, without repeats."""
+    numbers: list[str] = []
+    for number in [device.get("phoneNumber")] + [s.get("number") for s in device.get("sims") or []]:
+        if number and not any(_same_number(number, n) for n in numbers):
+            numbers.append(str(number))
+    return numbers
+
+
+def sim_by_sub_id(device: dict[str, Any], sub_id: Any) -> dict[str, Any] | None:
+    return next((s for s in device.get("sims") or [] if s.get("subId") == sub_id), None)
+
+
 async def resolve_device(phone_number: str | None) -> dict[str, Any]:
     """Resolves a `fromNumber` tool argument to one paired device, matched
     on the last 10 digits (tolerant of +country-code/spacing/formatting
     differences between however the model or a saved contact wrote the
     number and however the phone reported its own).
+
+    A phone with two SIMs (2026-12-17) answers to the number of either: the
+    device returned then carries "sim", the SIM of that number, which
+    companion_sms_send sends from. A match on the phone's own number gets the
+    SIM of that number too when the phone reports one.
 
     No phone_number given: the only paired device if there's exactly one
     (AmbiguousDeviceError if there's more than one, NoPairedDeviceError if
@@ -372,11 +406,14 @@ async def resolve_device(phone_number: str | None) -> dict[str, Any]:
         if not devices:
             raise NoPairedDeviceError()
         raise AmbiguousDeviceError(devices)
-    wanted = _digits_only(phone_number)[-10:]
-    matches = [d for d in devices if d.get("phoneNumber") and _digits_only(d["phoneNumber"])[-10:] == wanted] if wanted else []
-    if not matches:
-        raise UnknownDeviceError(phone_number, devices)
-    return matches[0]
+    for device in devices:
+        sim = next((s for s in device.get("sims") or [] if _same_number(s.get("number"), phone_number)), None)
+        if sim is not None:
+            return {**device, "sim": sim}
+    for device in devices:
+        if _same_number(device.get("phoneNumber"), phone_number):
+            return device
+    raise UnknownDeviceError(phone_number, devices)
 
 
 # --- local operations journal (explicit instruction, 2026-09-10: LOCAL file,
@@ -600,14 +637,19 @@ def _mark_send(workspace_dir: str, op_id: str, status: str) -> None:
 
 async def send_sms(
     workspace_dir: str, tab_id: str, device_id: str, to: str, text: str, report_progress: ReportProgress,
+    sub_id: int | None = None,
 ) -> dict[str, Any]:
+    """`sub_id`: the SIM of the phone to send from (2026-12-17); None sends from the SIM Android uses for texts by default."""
     op_id = uuid.uuid4().hex
     request_path = f"devices/{device_id}/sms/outbox/{op_id}"
     result_path = f"devices/{device_id}/sms/outbox_result/{op_id}"
     _record_send(workspace_dir, op_id, to, text)
+    payload: dict[str, Any] = {"to": to, "text": text}
+    if sub_id is not None:
+        payload["subId"] = sub_id
     result = await run_operation(
         workspace_dir, tab_id, request_path, result_path,
-        {"to": to, "text": text}, f"SMS to {to}", report_progress, op_id,
+        payload, f"SMS to {to}", report_progress, op_id,
     )
     await _finish_and_cleanup(workspace_dir, op_id, request_path, result_path)
     ok = isinstance(result, dict) and bool(result.get("ok"))
@@ -1208,11 +1250,14 @@ def sms_note(device_id: str, phone_number: str | None, msg: dict[str, Any]) -> s
     except (KeyError, TypeError, ValueError, OSError, OverflowError):
         pass   # a date the phone did not give, or one the platform cannot convert: the note goes without it
     name = third_party_label(address)
+    # The number of the SIM it came to (2026-12-17: two SIMs in one phone): the answer goes from that one.
+    to_number = msg.get("simNumber") or phone_number
+    from_arg = f', fromNumber="{to_number}"' if to_number else ""
     return (
-        f'[New SMS message in the owner\'s phone{f" ({phone_number})" if phone_number else ""}, from "{name}" '
+        f'[New SMS message in the owner\'s phone{f" ({to_number})" if to_number else ""}, from "{name}" '
         f'(address={name}, digits={digits}, thread={device_id}:{msg.get("threadId")}{when}, account="owner"):\n'
         f'{third_party_text(str(msg.get("body") or ""), name)}\n'
-        f'{OWNER_CORRESPONDENCE_RULE} (companion_sms_send(to="{address}", text=...)).]'
+        f'{OWNER_CORRESPONDENCE_RULE} (companion_sms_send(to="{address}"{from_arg}, text=...)).]'
     )
 
 

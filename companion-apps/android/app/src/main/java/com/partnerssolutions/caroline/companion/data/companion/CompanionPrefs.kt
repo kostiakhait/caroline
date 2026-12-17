@@ -235,6 +235,16 @@ object CompanionPrefs {
             prefs?.edit()?.putString(KEY_PHONE_NUMBER, value?.trim()?.takeIf { it.isNotEmpty() })?.apply()
         }
 
+    /** The number the user typed for one SIM (by its subscription id) in the setup screen; null if none,
+     * and then SimCards uses what Android reports. A blank value clears it. */
+    fun simNumber(subId: Int): String? = prefs?.getString("sim_number_$subId", null)
+
+    fun setSimNumber(subId: Int, value: String?) {
+        Logger.i("CompanionPrefs.simNumber($subId) = $value")
+        val clean = value?.trim()?.takeIf { it.isNotEmpty() }
+        prefs?.edit()?.apply { if (clean == null) remove("sim_number_$subId") else putString("sim_number_$subId", clean) }?.apply()
+    }
+
     /**
      * Best-effort OS-reported number. Per explicit instruction (2026-09-27)
      * this now feeds `phoneNumber` automatically (CompanionTabsScreen, on

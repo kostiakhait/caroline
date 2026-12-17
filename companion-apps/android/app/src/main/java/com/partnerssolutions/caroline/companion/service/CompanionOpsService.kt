@@ -12,6 +12,7 @@ import android.os.IBinder
 import androidx.core.app.NotificationCompat
 import com.partnerssolutions.caroline.companion.data.companion.CompanionPrefs
 import com.partnerssolutions.caroline.companion.data.companion.PollLoop
+import com.partnerssolutions.caroline.companion.data.companion.SimCards
 import com.partnerssolutions.caroline.companion.data.companion.pendingRequests
 import com.partnerssolutions.caroline.companion.data.contacts.ContactsRepository
 import com.partnerssolutions.caroline.companion.data.remote.CamerlengoRepository
@@ -203,7 +204,11 @@ class CompanionOpsService : Service() {
         Logger.i("companion: sending heartbeat (phoneNumber=${CompanionPrefs.phoneNumber}, model=${Build.MODEL})")
         repository.setMine(
             "devices/${CompanionPrefs.deviceId}/info",
-            mapOf("phoneNumber" to CompanionPrefs.phoneNumber, "model" to Build.MODEL, "lastSeenAt" to now),
+            mapOf(
+                "phoneNumber" to CompanionPrefs.phoneNumber, "model" to Build.MODEL, "lastSeenAt" to now,
+                // Every SIM of this phone (2026-12-17): Caroline sends from any of them by its subId.
+                "sims" to SimCards.list(applicationContext).map { it.toWire() },
+            ),
         )
         lastHeartbeatAt = now
     }
@@ -229,10 +234,12 @@ class CompanionOpsService : Service() {
             }
             val to = (payload["to"] as? String).orEmpty()
             val text = (payload["text"] as? String).orEmpty()
+            // The SIM to send from (two SIMs in one phone, 2026-12-17); absent: Android's default SIM for texts.
+            val subId = (payload["subId"] as? Number)?.toInt()
             // Not cancellable: a restart between the send and its recorded result would send it twice.
             withContext(NonCancellable) {
-                Logger.i("companion: sending SMS to $to (opId=$opId, textLen=${text.length})")
-                val outcome = smsRepository.send(to, text)
+                Logger.i("companion: sending SMS to $to (opId=$opId, subId=$subId, textLen=${text.length})")
+                val outcome = smsRepository.send(to, text, subId)
                 val result: Map<String, Any?> = outcome.fold(
                     onSuccess = { mapOf("ok" to true) },
                     onFailure = { mapOf("ok" to false, "error" to (it.message ?: it.toString())) },

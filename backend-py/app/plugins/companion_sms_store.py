@@ -155,9 +155,13 @@ def split_thread_key(thread_key: str) -> tuple[str, str] | None:
     return device_id, raw_id
 
 
-def _threads_for_device(bucket: dict[str, Any], device_id: str, unread_only: bool) -> list[dict[str, Any]]:
+def _threads_for_device(bucket: dict[str, Any], device_id: str, unread_only: bool, sub_id: int | None = None) -> list[dict[str, Any]]:
+    """`sub_id` (2026-12-17, two SIMs in one phone): only the messages of that SIM. Each thread's phoneNumber is the
+    number of the SIM its latest message came to or went from (the phone's own number for a message with no SIM)."""
     by_thread: dict[Any, dict[str, Any]] = {}
     for msg in bucket["messages"]:
+        if sub_id is not None and msg.get("subId") != sub_id:
+            continue
         raw_thread_id = msg.get("threadId")
         entry = by_thread.setdefault(
             raw_thread_id,
@@ -177,20 +181,41 @@ def _threads_for_device(bucket: dict[str, Any], device_id: str, unread_only: boo
             entry["date"] = date
             entry["snippet"] = (msg.get("body") or "")[:200]
             entry["address"] = msg.get("address") or entry["address"]
+            entry["phoneNumber"] = msg.get("simNumber") or bucket.get("phoneNumber")
     threads = sorted(by_thread.values(), key=lambda t: t["date"], reverse=True)
     if unread_only:
         threads = [t for t in threads if t["unreadCount"] > 0]
     return threads
 
 
-def list_threads(store: dict[str, Any], device_id: str, unread_only: bool = False) -> list[dict[str, Any]]:
-    """Threads for ONE device only -- each entry's threadId is already the
+def list_threads(store: dict[str, Any], device_id: str, unread_only: bool = False, sub_id: int | None = None) -> list[dict[str, Any]]:
+    """Threads for ONE device only (and, with `sub_id`, one SIM of it) -- each entry's threadId is already the
     composite key (device-scoped), ready to hand straight to
     list_messages/companion_read_sms_thread."""
     bucket = store["devices"].get(device_id)
     if not bucket:
         return []
-    return _threads_for_device(bucket, device_id, unread_only)
+    return _threads_for_device(bucket, device_id, unread_only, sub_id)
+
+
+def last_sim_for_address(store: dict[str, Any], address: str) -> tuple[str, int] | None:
+    """(deviceId, subId) of the latest message with this address that names its SIM, across every paired phone: the
+    SIM the conversation goes on, which an answer goes out from (2026-12-17). Matched by the last 10 digits."""
+    wanted = "".join(ch for ch in str(address) if ch.isdigit())[-10:]
+    if not wanted:
+        return None
+    best: tuple[int, str, int] | None = None
+    for device_id, bucket in store["devices"].items():
+        for msg in bucket["messages"]:
+            sub_id = msg.get("subId")
+            if not isinstance(sub_id, int):
+                continue
+            if "".join(ch for ch in str(msg.get("address") or "") if ch.isdigit())[-10:] != wanted:
+                continue
+            date = msg.get("date") or 0
+            if best is None or date > best[0]:
+                best = (date, device_id, sub_id)
+    return (best[1], best[2]) if best else None
 
 
 def list_all_threads(store: dict[str, Any], unread_only: bool = False) -> list[dict[str, Any]]:
@@ -216,7 +241,8 @@ def list_messages(store: dict[str, Any], thread_key: str) -> list[dict[str, Any]
     if not bucket:
         return None
     return [
-        {"from": m.get("address"), "body": m.get("body"), "date": m.get("date"), "type": m.get("type")}
+        {"from": m.get("address"), "body": m.get("body"), "date": m.get("date"), "type": m.get("type"),
+         "phoneNumber": m.get("simNumber") or bucket.get("phoneNumber")}
         for m in bucket["messages"]
         if str(m.get("threadId")) == str(raw_thread_id)
     ]
@@ -243,7 +269,7 @@ def search_messages(store: dict[str, Any], query: str | None = None, address: st
                 continue
             results.append({
                 "threadId": _thread_key(device_id, msg.get("threadId")),
-                "phoneNumber": bucket.get("phoneNumber"),
+                "phoneNumber": msg.get("simNumber") or bucket.get("phoneNumber"),
                 "from": msg.get("address"),
                 "body": msg.get("body"),
                 "date": msg.get("date"),

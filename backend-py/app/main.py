@@ -1239,7 +1239,8 @@ async def get_companion_sms_threads(fromNumber: str | None = None, unreadOnly: b
             device = await companion_resolve_device(fromNumber)
         except (AmbiguousDeviceError, UnknownDeviceError, NoPairedDeviceError) as exc:
             return _companion_device_error(exc)
-        threads = companion_list_threads(store, device["deviceId"], unread_only=unreadOnly)
+        sim = device.get("sim")   # one SIM of a phone with two (2026-12-17)
+        threads = companion_list_threads(store, device["deviceId"], unread_only=unreadOnly, sub_id=sim.get("subId") if sim else None)
         synced = companion_last_synced_at(store, device["deviceId"])
     else:
         threads = companion_list_all_threads(store, unread_only=unreadOnly)

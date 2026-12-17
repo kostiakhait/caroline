@@ -93,17 +93,19 @@ from app.plugins.companion_api import (
     PhoneUnreachableError,
     UnknownDeviceError,
     device_or_all_request,
+    device_numbers,
     find_recent_duplicate_send,
     list_devices,
     remove_device,
     request_response,
     resolve_device,
     send_sms,
+    sim_by_sub_id,
 )
 from app.plugins.companion_contacts_store import last_synced_at as contacts_last_synced_at
 from app.plugins.companion_contacts_store import load_store as load_contacts_store
 from app.plugins.companion_contacts_store import search_contacts as search_contacts_local
-from app.plugins.companion_sms_store import last_synced_at, list_all_threads, list_messages, list_threads, load_store, search_messages
+from app.plugins.companion_sms_store import last_sim_for_address, last_synced_at, list_all_threads, list_messages, list_threads, load_store, search_messages
 from app.plugins.loader import Plugin, PluginTool
 from app.plugins.voice_api import fuzzy_match
 from app.policies import follow_explicit_parameters_instruction
@@ -119,7 +121,7 @@ def _device_error_text(exc: Exception) -> str:
     a fromNumber it can infer from context."""
     if isinstance(exc, NoPairedDeviceError):
         return "No phone is currently paired to this account. The user needs to enable the companion feature on a phone first."
-    numbers = [d.get("phoneNumber") or "(number not set)" for d in getattr(exc, "devices", [])]
+    numbers = [" / ".join(device_numbers(d)) or "(number not set)" for d in getattr(exc, "devices", [])]
     if isinstance(exc, AmbiguousDeviceError):
         return (
             f"More than one phone is paired ({', '.join(numbers)}) -- pass fromNumber to say which one, or call "
@@ -153,6 +155,10 @@ async def companion_list_phones(args: dict[str, Any], report_progress: Any) -> d
 
 def _phone_status(device: dict[str, Any]) -> dict[str, Any]:
     status = {"phoneNumber": device.get("phoneNumber"), "model": device.get("model"), "online": device.get("online")}
+    if len(device.get("sims") or []) > 1:
+        # Two SIMs in one phone (2026-12-17): each number is a fromNumber of its own.
+        status["sims"] = [{"number": s.get("number") or "(number not set on the phone)", "slot": (s.get("slot") or 0) + 1,
+                           "carrier": s.get("carrier"), "defaultForTexts": bool(s.get("defaultSms"))} for s in device["sims"]]
     seen = device.get("lastSeenAt")
     if isinstance(seen, (int, float)):
         status["lastSeenAt"] = datetime.fromtimestamp(seen / 1000).astimezone().strftime("%Y-%m-%d %H:%M")
@@ -193,22 +199,41 @@ async def companion_sms_send(args: dict[str, Any], report_progress: Any) -> dict
         return {"text": "Both 'to' (a phone number) and 'text' are required.", "is_error": True}
     from_number = args.get("fromNumber")
     try:
-        device = await resolve_device(str(from_number).strip() if from_number else None)
+        device = await _sending_device(str(from_number).strip() if from_number else None, to)
     except (AmbiguousDeviceError, UnknownDeviceError, NoPairedDeviceError) as exc:
         return {"text": _device_error_text(exc), "is_error": True}
+    sim = device.get("sim")
     duplicate = find_recent_duplicate_send(WORKSPACE_DIR, to, text)
     if duplicate is not None:
         log_event("plugin:companion", "sms_send_duplicate_blocked", to=to, earlier_op_id=duplicate.get("opId"), earlier_status=duplicate.get("status"))
         sent_at = datetime.fromtimestamp(duplicate["ts"]).strftime("%H:%M:%S")
         return {"text": f"An identical SMS to {to} was already sent at {sent_at} -- not sending it again. Tell the user it's already gone out."}
     try:
-        result = await send_sms(WORKSPACE_DIR, _current_tab_id(), device["deviceId"], to, text, report_progress)
+        result = await send_sms(WORKSPACE_DIR, _current_tab_id(), device["deviceId"], to, text, report_progress,
+                                sim.get("subId") if sim else None)
     except PhoneUnreachableError as exc:
         return {"text": str(exc), "is_error": True}
     if result.get("ok"):
-        sent_from = f" from {device['phoneNumber']}" if device.get("phoneNumber") else ""
+        number = (sim or {}).get("number") or device.get("phoneNumber")
+        sent_from = f" from {number}" if number else ""
         return {"text": f"SMS sent to {to}{sent_from}."}
     return {"text": f"The phone couldn't send the SMS: {result.get('error', 'unknown error')}", "is_error": True}
+
+
+async def _sending_device(from_number: str | None, to: str) -> dict[str, Any]:
+    """The phone, and its SIM ("sim"), a text goes out from (2026-12-17, two SIMs in one phone). fromNumber named: the
+    phone and SIM of that number. Not named: the SIM the conversation with `to` goes on (its latest message in the
+    local copy), else the only paired phone with Android's default SIM for texts."""
+    if from_number:
+        return await resolve_device(from_number)
+    found = last_sim_for_address(load_store(WORKSPACE_DIR), to)
+    if found is not None:
+        device_id, sub_id = found
+        for device in await list_devices():
+            sim = sim_by_sub_id(device, sub_id) if device["deviceId"] == device_id else None
+            if sim is not None:
+                return {**device, "sim": sim}
+    return await resolve_device(None)
 
 
 async def companion_list_sms_threads(args: dict[str, Any], report_progress: Any) -> dict[str, Any]:
@@ -231,7 +256,8 @@ async def companion_list_sms_threads(args: dict[str, Any], report_progress: Any)
             device = await resolve_device(str(from_number).strip())
         except (AmbiguousDeviceError, UnknownDeviceError, NoPairedDeviceError) as exc:
             return {"text": _device_error_text(exc), "is_error": True}
-        threads = list_threads(store, device["deviceId"], unread_only=unread_only)
+        sim = device.get("sim")
+        threads = list_threads(store, device["deviceId"], unread_only=unread_only, sub_id=sim.get("subId") if sim else None)
         synced = last_synced_at(store, device["deviceId"])
     else:
         # No phone named -- across every paired phone, each thread already
@@ -489,6 +515,11 @@ def _usage_instructions() -> str:
         "since \"across all my phones\" is a normal thing to ask. companion_sms_send is the one exception: it "
         "REQUIRES an unambiguous single phone (auto-picked only when exactly one is paired) since a real message "
         "can only go out from one SIM at a time.\n\n"
+        "One phone can hold two SIMs, each with its own number (companion_list_phones shows them under sims). Every "
+        "such number is a fromNumber of its own: companion_sms_send(fromNumber=<that SIM's number>) sends from that "
+        "SIM. Without fromNumber a text goes from the SIM the conversation with that person is on, else from the "
+        "SIM the phone uses for texts by default. Never say a number of the user's is not paired before looking at "
+        "the sims of every phone.\n\n"
         "Each two-phase call (send, contacts) is transactional: the phone first has to ACCEPT the request (no "
         "timeout on this -- it may take a while if the phone is asleep or briefly offline; you'll just keep "
         "polling) and only then does a bounded window start for it to actually FINISH (about 10 minutes after "
@@ -550,7 +581,7 @@ PLUGIN = Plugin(
                 "properties": {
                     "to": {"type": "string", "description": "The recipient's phone number."},
                     "text": {"type": "string", "description": "The message text."},
-                    "fromNumber": {"type": "string", "description": "Which paired phone to send from, if more than one is paired. Optional when only one phone is paired."},
+                    "fromNumber": {"type": "string", "description": "The number to send from: a paired phone's number, or the number of one SIM of a phone with two SIMs. Optional: without it the text goes from the SIM the conversation with this person is on, else from the only paired phone's default SIM."},
                 },
                 "required": ["to", "text"],
             },
