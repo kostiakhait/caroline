@@ -56,6 +56,25 @@ def _set_hidden(address: str, hidden: bool) -> None:
     _hidden_path().write_text(json.dumps(sorted(names)), encoding="utf-8")
 
 
+def _order_path() -> Path:
+    return Path(WORKSPACE_DIR) / "mail-page-order.json"
+
+
+def _order() -> dict[str, Any]:
+    """The order the person dragged the mailboxes and their folders into: {"accounts": [...], "folders": {account: [...]}}."""
+    try:
+        data = json.loads(_order_path().read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        data = {}
+    return {"accounts": [a for a in data.get("accounts", []) if isinstance(a, str)],
+            "folders": {k: [n for n in v if isinstance(n, str)] for k, v in (data.get("folders") or {}).items() if isinstance(v, list)}}
+
+
+def _ordered(addresses: list[str]) -> list[str]:
+    kept = _order()["accounts"]
+    return sorted(addresses, key=lambda a: (kept.index(a) if a in kept else len(kept), a))
+
+
 def _watch(address: str, watched: bool) -> None:
     """A mailbox added in the page is the owner's and Caroline watches it; one removed here is no longer watched. A
     mailbox that is Caroline's own was given to her explicitly and stays as it is."""
@@ -188,8 +207,28 @@ async def accounts() -> Any:
     known = mail_compose.identities()
     _state["names"] = {a: v.get("name", "") for a, v in known.items()}
     return {"accounts": [{"id": a, "address": a, "color": COLORS[i % len(COLORS)], "name": known.get(a, {}).get("name", ""),
-                          "signature": known.get(a, {}).get("signature", ""), "aliases": known.get(a, {}).get("aliases", [])} for i, a in enumerate(_state["accounts"])],
+                          "signature": known.get(a, {}).get("signature", ""), "aliases": known.get(a, {}).get("aliases", [])} for i, a in enumerate(_ordered(_state["accounts"]))],
             "problems": _state["problems"]}
+
+
+@router.get("/order")
+async def order_get() -> Any:
+    return _order()
+
+
+@router.post("/order")
+async def order_set(request: Request) -> Any:
+    """{"accounts": [...]} and/or {"folders": {account: [...]}}: what the person dragged. Kept on this computer."""
+    try:
+        body, kept = await request.json(), _order()
+        if isinstance(body.get("accounts"), list):
+            kept["accounts"] = [str(a).lower() for a in body["accounts"]]
+        for account, names in (body.get("folders") or {}).items():
+            kept["folders"][str(account).lower()] = [str(n) for n in names]
+        _order_path().write_text(json.dumps(kept), encoding="utf-8")
+    except Exception as exc:  # noqa: BLE001
+        return _fail(exc)
+    return {"ok": True}
 
 
 @router.get("/folders")
@@ -283,8 +322,9 @@ async def mark(request: Request) -> Any:
         if not email_plugin._is_pop3(creds):
             await _server("email:markFlag", creds, folder=folder, uid=int(uid),
                           flag={"seen": "\\Seen"}[body["flag"]], set=bool(body["on"]))
-            _state["at"] = 0.0
-            _refresh_in_background()
+            from app.mail_compose import _refresh_behind
+
+            _refresh_behind(account)       # this mailbox's counts only, behind the answer
     except Exception as exc:  # noqa: BLE001
         return _fail(exc)
     return {"ok": True}

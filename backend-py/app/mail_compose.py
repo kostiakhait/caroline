@@ -450,36 +450,82 @@ async def file(request: Request) -> Any:
     return {"name": got.get("filename") or "attachment", "type": got.get("contentType"), "content": got.get("content")}
 
 
+async def _move_in_mailbox(letter: str, to: str) -> str:
+    """The letter deleted (to == trash) or moved to junk, the archive or a folder of its own mailbox; returns the mailbox."""
+    account, folder, uid = json.loads(letter)
+    creds = await _creds(account)
+    number = int(uid) if uid.isdigit() else uid
+    if to == "trash":
+        await _server("email:deleteMessage", creds, folder=folder, uid=number)
+    else:
+        data = await _server("email:listFolders", creds)
+        names = data.get("folders") or []
+        if to == "junk":
+            target = data.get("spam")
+        elif to == "archive":
+            target = next((n for n in names if n.lower().split(".")[-1].split("/")[-1] in ("archive", "archives")), None)
+            if not target:
+                await _server("email:createFolder", creds, path="Archive")
+                target = "Archive"
+        else:
+            target = to if to in names else None
+        if not target:
+            raise ValueError("this mailbox has no such folder")
+        await _server("email:moveMessage", creds, folder=folder, uid=number, destFolder=target)
+    return account
+
+
 @router.post("/move")
 async def move(request: Request) -> Any:
     """{"letter", "to": trash|archive|junk|<folder>} -- delete, archive, spam, move."""
     try:
         body = await request.json()
-        account, folder, uid = json.loads(body["letter"])
-        creds = await _creds(account)
-        number = int(uid) if uid.isdigit() else uid
-        to = body.get("to") or "trash"
-        if to == "trash":
-            await _server("email:deleteMessage", creds, folder=folder, uid=number)
-        else:
-            data = await _server("email:listFolders", creds)
-            names = data.get("folders") or []
-            if to == "junk":
-                target = data.get("spam")
-            elif to == "archive":
-                target = next((n for n in names if n.lower().split(".")[-1].split("/")[-1] in ("archive", "archives")), None)
-                if not target:
-                    await _server("email:createFolder", creds, path="Archive")
-                    target = "Archive"
-            else:
-                target = to if to in names else None
-            if not target:
-                raise ValueError("this mailbox has no such folder")
-            await _server("email:moveMessage", creds, folder=folder, uid=number, destFolder=target)
-        _state["at"] = 0.0
+        _refresh_behind(await _move_in_mailbox(body["letter"], body.get("to") or "trash"))
     except Exception as exc:  # noqa: BLE001
         return _fail(exc)
     return {"ok": True}
+
+
+@router.post("/transfer")
+async def transfer(request: Request) -> Any:
+    """{"letter", "account", "folder"}: the letter into that folder of that mailbox -- in the same mailbox it is moved, into
+    another one it is copied there (raw) and taken out of the first. The counts are read again behind the answer."""
+    try:
+        body = await request.json()
+        source, folder, uid = json.loads(body["letter"])
+        account, target = str(body["account"]).lower(), str(body["folder"])
+        if account == source:
+            if target == folder:
+                return {"ok": True}
+            await _move_in_mailbox(body["letter"], target)
+        else:
+            known = (_state["counts"].get(account) or {}).get("folders") or []
+            if target not in known:
+                raise ValueError("this mailbox has no such folder")
+            from app.mail_extra import _raw
+
+            raw = await _raw(body["letter"])
+            await _server("email:upload", await _creds(account), folder=target, content=base64.b64encode(raw).decode("ascii"))
+            number = int(uid) if str(uid).isdigit() else uid
+            await _server("email:deleteMessage", await _creds(source), folder=folder, uid=number)
+        _refresh_behind(source, account)
+    except Exception as exc:  # noqa: BLE001
+        return _fail(exc)
+    return {"ok": True}
+
+
+def _refresh_behind(*addresses: str) -> None:
+    """Counts of the mailboxes the letter touched, read again without holding the answer back."""
+    from app.mail_api import _refresh_one
+
+    async def run() -> None:
+        for address in set(addresses):
+            try:
+                await _refresh_one(address)
+            except Exception as exc:  # noqa: BLE001
+                log_event("engine", "mail_page_refresh_failed", address=address, error=str(exc)[:200])
+
+    asyncio.ensure_future(run())
 
 
 @router.post("/identity")

@@ -24,6 +24,8 @@ def page(monkeypatch):
             date = "Tue, 15 Dec 2026 10:00:00 +0000" if pop else "Wed, 16 Dec 2026 10:00:00 +0000"
             return {"messages": [{"uid": "u1" if pop else "7", "from": "Boss <boss@x.org>", "subject": "s", "date": date,
                                   "flags": [], "preview": "hi"}], "nextBeforeUid": None if pop else 7}
+        if command == "email:getRaw":
+            return {"content": "QUJD"}
         if command == "email:getMessage":
             return {"from": "Boss <boss@x.org>", "to": "a@x.org", "subject": "s", "text": "body", "attachments": []}
         return {}
@@ -160,3 +162,19 @@ def test_notes_not_up_yet_is_not_an_empty_mailbox_list(monkeypatch, tmp_path):
     monkeypatch.setattr(mail_api, "WORKSPACE_DIR", str(tmp_path))
     with pytest.raises(RuntimeError):
         asyncio.run(mail_api._addresses())
+
+
+def test_order_and_transfer(page, monkeypatch, tmp_path):
+    client, made = page
+    monkeypatch.setattr(mail_api, "WORKSPACE_DIR", str(tmp_path))
+    assert client.post("/api/mail/order", json={"accounts": ["b@x.org", "a@x.org"], "folders": {"a@x.org": ["Z", "INBOX"]}}).json() == {"ok": True}
+    assert client.get("/api/mail/order").json() == {"accounts": ["b@x.org", "a@x.org"], "folders": {"a@x.org": ["Z", "INBOX"]}}
+    assert [a["id"] for a in client.get("/api/mail/accounts").json()["accounts"]] == ["b@x.org", "a@x.org"]
+    client.get("/api/mail/folders")
+    mail_api._state["counts"]["b@x.org"]["folders"].append("Kept")
+    letter = '["a@x.org", "INBOX", "7"]'
+    answer = client.post("/api/mail/transfer", json={"letter": letter, "account": "b@x.org", "folder": "Kept"})
+    assert answer.json() == {"ok": True}
+    sent = [c for c, _ in made if c in ("email:getRaw", "email:upload", "email:deleteMessage")]
+    assert sent == ["email:getRaw", "email:upload", "email:deleteMessage"]
+    assert client.post("/api/mail/transfer", json={"letter": letter, "account": "b@x.org", "folder": "Nope"}).status_code == 502
