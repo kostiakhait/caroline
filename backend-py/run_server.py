@@ -19,11 +19,7 @@ if sys.platform == "darwin":
 
     end_with_parent()  # the supervisor going away takes the backend with it
 
-from app.constructor_isolation import isolate  # noqa: E402
 from app.workspace_dir import WORKSPACE_DIR  # noqa: E402
-
-isolate(WORKSPACE_DIR)      # the Ferret programmer only, once: before anything reads her workspace
-
 from app.main import PORT, REMOTE_PORT, app  # noqa: E402
 from app.logging_setup import log_event  # noqa: E402
 from app.skills_seed import seed_skills  # noqa: E402
