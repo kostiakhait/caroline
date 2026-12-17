@@ -9,12 +9,9 @@ import json
 import math
 import os
 import re
-import tempfile
 import time
-import uuid
 from email import message_from_bytes
 from email.utils import parseaddr
-from mailbox import mbox
 from pathlib import Path
 from typing import Any
 
@@ -62,113 +59,6 @@ async def raw(request: Request) -> Any:
     except Exception as exc:  # noqa: BLE001
         return _fail(exc)
     return {"content": base64.b64encode(data).decode("ascii")}
-
-
-# ---- import and export -----------------------------------------------------------------------------------------------
-
-def split_letters(data: bytes) -> list[bytes]:
-    """The letters of an .mbox file, or the one letter of an .eml."""
-    if not data.startswith(b"From "):
-        return [data]
-    handle, path = tempfile.mkstemp(suffix=".mbox")
-    try:
-        os.write(handle, data)
-        os.close(handle)
-        box = mbox(path, create=False)
-        out = [box.get_bytes(key) for key in box.keys()]
-        box.close()
-        return out
-    finally:
-        os.unlink(path)
-
-
-def _start(total: int, work: Any) -> str:
-    job = uuid.uuid4().hex
-    state = _jobs[job] = {"done": 0, "total": total, "finished": False, "error": None, "path": None}
-
-    async def run() -> None:
-        try:
-            await work(state)
-        except Exception as exc:  # noqa: BLE001
-            state["error"] = str(exc)[:200]
-            log_event("engine", "mail_job_failed", error=str(exc)[:200])
-        state["finished"] = True
-
-    state["task"] = asyncio.ensure_future(run())
-    return job
-
-
-@router.post("/job")
-async def job(request: Request) -> Any:
-    state = _jobs.get((await request.json()).get("job"))
-    if not state:
-        return JSONResponse({"error": "no such job"}, status_code=404)
-    return {k: v for k, v in state.items() if k != "task"}
-
-
-@router.post("/import")
-async def import_letters(request: Request) -> Any:
-    """{"account", "folder", "content"}: an .eml or .mbox file (base64) into a folder of the mailbox."""
-    try:
-        body = await request.json()
-        creds = await _creds(body["account"])
-        if email_plugin._is_pop3(creds):
-            raise ValueError("a POP3 mailbox cannot take letters in")
-        letters = split_letters(base64.b64decode(body["content"]))
-    except Exception as exc:  # noqa: BLE001
-        return _fail(exc)
-
-    async def work(state: dict[str, Any]) -> None:
-        for one in letters:
-            await _server("email:upload", creds, folder=body.get("folder") or "INBOX",
-                          content=base64.b64encode(one).decode("ascii"))
-            state["done"] += 1
-        _state["at"] = 0.0
-
-    return {"job": _start(len(letters), work)}
-
-
-def _downloads() -> Path:
-    path = Path.home() / "Downloads"
-    path.mkdir(exist_ok=True)
-    return path
-
-
-@router.post("/export")
-async def export(request: Request) -> Any:
-    """{"account", "folder"}: the whole folder into an .mbox file in Downloads."""
-    try:
-        body = await request.json()
-        account, folder = body["account"], body.get("folder") or "INBOX"
-        creds = await _creds(account)
-        uids: list[Any] = []
-        before = None
-        while True:
-            page = await _server("email:listMessages", creds, folder=folder, limit=200, preview=False,
-                                 **({"beforeUid": before} if before else {}))
-            uids += [m["uid"] for m in page.get("messages") or []]
-            before = page.get("nextBeforeUid")
-            if not before:
-                break
-    except Exception as exc:  # noqa: BLE001
-        return _fail(exc)
-    name = re.sub(r"[^\w.@-]+", "_", f"{account}-{folder}")
-    path = _downloads() / f"{name}.mbox"
-
-    async def work(state: dict[str, Any]) -> None:
-        box = mbox(str(path))
-        box.clear()
-        try:
-            for uid in reversed(uids):
-                got = await _server("email:getRaw", creds, folder=folder, uid=int(uid) if str(uid).isdigit() else uid)
-                box.add(message_from_bytes(base64.b64decode(got["content"])))
-                state["done"] += 1
-        finally:
-            box.flush()
-            box.close()
-        state["path"] = str(path)
-
-    return {"job": _start(len(uids), work)}
 
 
 # ---- calendar invitations --------------------------------------------------------------------------------------------
@@ -231,18 +121,6 @@ async def invite_answer(request: Request) -> Any:
 
 # ---- rules and spam --------------------------------------------------------------------------------------------------
 
-def rules() -> list[dict[str, Any]]:
-    return _read("mail-page-rules.json", [])
-
-
-def matches(rule: dict[str, Any], letter: dict[str, Any]) -> bool:
-    sender, subject = str(rule.get("from") or "").casefold(), str(rule.get("subject") or "").casefold()
-    if not sender and not subject:
-        return False
-    return (not sender or sender in str(letter.get("from") or "").casefold()) \
-        and (not subject or subject in str(letter.get("subject") or "").casefold())
-
-
 def _words(letter: dict[str, Any]) -> set[str]:
     text = f"{letter.get('subject') or ''} {letter.get('preview') or ''} {parseaddr(str(letter.get('from') or ''))[1]}"
     return set(re.findall(r"[\w@.-]{3,30}", text.casefold()))
@@ -285,39 +163,20 @@ def is_spam(letter: dict[str, Any]) -> bool:
 
 
 async def sort_new(address: str, folder: str, letters: list[dict[str, Any]], data: dict[str, Any]) -> list[dict[str, Any]]:
-    """Rules and spam on letters that have just come; returns the ones still to be told about."""
-    kept = []
+    """Spam among the letters that have just come is moved to the mailbox's spam folder; returns the others."""
     creds = await _creds(address)
-    pop = email_plugin._is_pop3(creds)
+    if email_plugin._is_pop3(creds) or not data.get("spam") or data["spam"] not in (data.get("folders") or []):
+        return letters
+    kept = []
     for letter in letters:
-        rule = next((r for r in rules() if matches(r, letter)), None)
-        action = rule["action"] if rule else ("move" if data.get("spam") and is_spam(letter) else None)
-        target = (rule or {}).get("folder") or data.get("spam")
-        try:
-            if action == "move" and not pop and target in (data.get("folders") or []):
-                await _server("email:moveMessage", creds, folder=folder, uid=int(letter["uid"]), destFolder=target)
+        if is_spam(letter):
+            try:
+                await _server("email:moveMessage", creds, folder=folder, uid=int(letter["uid"]), destFolder=data["spam"])
                 continue
-            if action == "flag" and not pop:
-                await _server("email:markFlag", creds, folder=folder, uid=int(letter["uid"]), flag="\\Flagged", set=True)
-        except Exception as exc:  # noqa: BLE001 -- the letter stays where it is and is told about
-            log_event("engine", "mail_rule_failed", address=address, error=str(exc)[:200])
-        if action != "mute":
-            kept.append(letter)
+            except Exception as exc:  # noqa: BLE001 -- the letter stays where it is and is told about
+                log_event("engine", "mail_spam_move_failed", address=address, error=str(exc)[:200])
+        kept.append(letter)
     return kept
-
-
-@router.get("/rules")
-async def get_rules() -> Any:
-    return {"rules": rules()}
-
-
-@router.post("/rules")
-async def set_rules(request: Request) -> Any:
-    given = (await request.json()).get("rules") or []
-    kept = [{k: str(r.get(k) or "") for k in ("from", "subject", "action", "folder")} for r in given
-            if r.get("action") in ("move", "flag", "mute") and (r.get("from") or r.get("subject"))]
-    _write("mail-page-rules.json", kept)
-    return {"rules": kept}
 
 
 @router.post("/spam")

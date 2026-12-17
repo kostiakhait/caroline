@@ -36,6 +36,33 @@ def _hhmm(value: Any) -> str:
     return f"{hours:02d}:{minutes:02d}"
 
 
+def _choice(*options: str) -> Callable[[Any], str]:
+    def parse(value: Any) -> str:
+        text = str(value).strip().lower()
+        if text not in options:
+            raise ValueError("one of: " + ", ".join(options))
+        return text
+    return parse
+
+
+def _yes_no(value: Any) -> bool:
+    text = str(value).strip().lower()
+    if text in ("true", "yes", "on", "1", "да"):
+        return True
+    if text in ("false", "no", "off", "0", "нет"):
+        return False
+    raise ValueError("yes or no")
+
+
+def _opt_hhmm(value: Any) -> str:
+    return "" if not str(value).strip() else _hhmm(value)
+
+
+def _addresses(value: Any) -> list[str]:
+    items = value if isinstance(value, list) else str(value).replace(";", ",").split(",")
+    return sorted({str(v).strip().lower() for v in items if "@" in str(v)})
+
+
 def _number(low: float, high: float) -> Callable[[Any], float]:
     def parse(value: Any) -> float:
         number = float(str(value).strip().replace(",", "."))
@@ -111,6 +138,17 @@ SETTINGS: dict[str, Setting] = {s.key: s for s in (
     Setting("mail.reply_watch", [[5, 12], [15, 24]], "phases",
             "after she sends a letter, how she checks for the answer: every N minutes, so many times, phase after phase "
             "(default: every 5 minutes for an hour, then every 15 minutes for six hours)", _schedule),
+    # RoCat's mail page (the page has no settings screen: the owner changes these in the dialogue)
+    Setting("mail.notify", "all", "all|off", "whether the RoCat tray tells about each new letter (all) or not (off)", _choice("all", "off")),
+    Setting("mail.quiet_from", "", "HH:MM", "start of the quiet hours of mail notifications (empty: none)", _opt_hhmm),
+    Setting("mail.quiet_to", "", "HH:MM", "end of the quiet hours of mail notifications (empty: none)", _opt_hhmm),
+    Setting("mail.muted_mailboxes", [], "addresses", "mailboxes whose new letters are not told by the RoCat tray", _addresses),
+    Setting("mail.mark_read_on_open", True, "yes/no", "a letter opened in the RoCat mail page is marked read", _yes_no),
+    Setting("mail.compact_list", False, "yes/no", "the RoCat mail page's list shows one line per letter, without the first words", _yes_no),
+    Setting("mail.reading_below", False, "yes/no", "the RoCat mail page shows the open letter under the list, not beside it", _yes_no),
+    Setting("mail.signature_in_replies", True, "yes/no", "the signature is put into replies too, not only into new letters", _yes_no),
+    Setting("mail.undo_send_seconds", 8, "seconds", "how long a sent letter can still be taken back in the RoCat mail page", _number(0, 60)),
+    Setting("mail.picture_senders", [], "addresses", "senders whose letters show pictures from the network without asking", _addresses),
     Setting("sms.check_every_minutes", 3, "minutes", "how often the texts on the owner's phone are read", _number(1, 240)),
     Setting("facebook.check_every_seconds", 90, "seconds", "how often Facebook is checked for news", _number(30, 24 * 3600)),
     Setting("linkedin.check_every_seconds", 120, "seconds", "how often LinkedIn is checked for news", _number(30, 24 * 3600)),

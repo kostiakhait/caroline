@@ -46,26 +46,12 @@ def page(monkeypatch, tmp_path):
     monkeypatch.setattr(email_credentials, "fill", fill)
     monkeypatch.setattr(email_credentials, "remember_after_success", lambda args: None)
     monkeypatch.setattr(mail_extra, "WORKSPACE_DIR", str(tmp_path))
-    monkeypatch.setattr(mail_extra, "_downloads", lambda: tmp_path)
     mail_api._state.update(at=time.monotonic(), version=0, accounts=["a@x.org"], problems={}, names={},
                            counts={"a@x.org": {"inbox": "INBOX", "spam": "Junk", "folders": ["INBOX", "Junk", "Work"]}})
     app = FastAPI()
     app.include_router(mail_api.router)
     with TestClient(app) as client:
         yield client, made, tmp_path
-
-
-def test_rules(page):
-    client, made, _ = page
-    client.post("/api/mail/rules", json={"rules": [
-        {"from": "news@", "action": "move", "folder": "Work"}, {"subject": "invoice", "action": "flag"},
-        {"from": "quiet@", "action": "mute"}, {"action": "move"}, {"from": "x", "action": "bad"}]})
-    assert len(client.get("/api/mail/rules").json()["rules"]) == 3
-    letters = [{"uid": "1", "from": "News <news@y.org>", "subject": "a"}, {"uid": "2", "from": "b@y.org", "subject": "Your Invoice"},
-               {"uid": "3", "from": "quiet@y.org", "subject": "c"}, {"uid": "4", "from": "d@y.org", "subject": "plain"}]
-    kept = asyncio.run(mail_extra.sort_new("a@x.org", "INBOX", letters, mail_api._state["counts"]["a@x.org"]))
-    assert [m["uid"] for m in kept] == ["2", "4"]
-    assert [(c, p.get("destFolder") or p.get("flag")) for c, p in made] == [("email:moveMessage", "Work"), ("email:markFlag", "\\Flagged")]
 
 
 def test_spam_learns(page):
@@ -91,26 +77,6 @@ def test_remind_later_is_a_calendar_reminder(page):
     events = user_calendar.all_events(str(folder))
     assert len(events) == 1 and events[0]["alarms"] == [0] and "uid 5" in events[0]["description"]
     assert events[0]["title"] == "Letter: Anna - Lunch"
-
-
-def test_import_export(page):
-    client, made, folder = page
-    mbox = b"From a@x Mon Dec 14 10:00:00 2026\nSubject: one\n\nfirst\n\nFrom b@x Mon Dec 14 11:00:00 2026\nSubject: two\n\nsecond\n"
-    assert len(mail_extra.split_letters(mbox)) == 2 and len(mail_extra.split_letters(b"Subject: x\r\n\r\nbody")) == 1
-
-    def wait(job):
-        for _ in range(100):
-            state = client.post("/api/mail/job", json={"job": job}).json()
-            if state["finished"]:
-                return state
-            time.sleep(0.05)
-
-    done = wait(client.post("/api/mail/import", json={"account": "a@x.org", "folder": "INBOX",
-                                                      "content": base64.b64encode(mbox).decode()}).json()["job"])
-    assert done["done"] == 2 and [c for c, _ in made].count("email:upload") == 2
-    done = wait(client.post("/api/mail/export", json={"account": "a@x.org", "folder": "INBOX"}).json()["job"])
-    assert done["done"] == 2 and (folder / "a@x.org-INBOX.mbox").read_text().count("Subject: s") == 2
-    assert client.post("/api/mail/raw", json={"letter": LETTER}).json()["content"]
 
 
 def test_invitation(page, monkeypatch):

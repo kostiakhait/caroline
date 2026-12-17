@@ -10,18 +10,25 @@ import time
 from pathlib import Path
 from typing import Any
 
-from fastapi import Request
 
 from app.logging_setup import log_event
 from app.mail_api import _creds, _letter_id, _refresh_in_background, _server, _state, _who, router, FRESH_S
 from app.plugins import email_plugin
 from app.workspace_dir import WORKSPACE_DIR
 
-DEFAULTS: dict[str, Any] = {"notify": "all", "quietFrom": "", "quietTo": "", "muted": [], "pictureSenders": [],
-                            "undoSeconds": 8, "markRead": True, "signatureInReplies": True, "compact": False,
-                            "below": False}
 LOOK = 10
 _pending: list[dict[str, Any]] = []
+
+
+def settings() -> dict[str, Any]:
+    """The owner's mail settings, from Caroline's own settings (he changes them in the dialogue)."""
+    from app import owner_settings
+
+    get = lambda key: owner_settings.get(WORKSPACE_DIR, f"mail.{key}")
+    return {"notify": get("notify"), "quietFrom": get("quiet_from"), "quietTo": get("quiet_to"), "muted": get("muted_mailboxes"),
+            "markRead": get("mark_read_on_open"), "compact": get("compact_list"), "below": get("reading_below"),
+            "signatureInReplies": get("signature_in_replies"), "undoSeconds": get("undo_send_seconds"),
+            "pictureSenders": get("picture_senders")}
 
 
 def _read(name: str) -> dict[str, Any]:
@@ -34,10 +41,6 @@ def _read(name: str) -> dict[str, Any]:
 
 def _write(name: str, data: dict[str, Any]) -> None:
     (Path(WORKSPACE_DIR) / name).write_text(json.dumps(data, ensure_ascii=False), encoding="utf-8")
-
-
-def settings() -> dict[str, Any]:
-    return {**DEFAULTS, **_read("mail-page-settings.json")}
 
 
 def quiet(now: str, start: str, end: str) -> bool:
@@ -95,12 +98,3 @@ async def news() -> Any:
 @router.get("/settings")
 async def get_settings() -> Any:
     return settings()
-
-
-@router.post("/settings")
-async def set_settings(request: Request) -> Any:
-    body = await request.json()
-    values = settings()
-    values.update({k: body[k] for k in DEFAULTS if k in body and isinstance(body[k], type(DEFAULTS[k]))})
-    _write("mail-page-settings.json", values)
-    return values

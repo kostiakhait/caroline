@@ -16,7 +16,7 @@ from typing import Any
 from fastapi import APIRouter, Request
 from fastapi.responses import JSONResponse
 
-from app import email_thread, mail_reports
+from app import mail_reports
 from app.logging_setup import log_event
 from app.plugins import email_credentials, email_plugin
 from app.workspace_dir import WORKSPACE_DIR
@@ -209,8 +209,6 @@ async def letters(request: Request) -> Any:
 
         async def one(account: str, folder: str) -> None:
             extra: dict[str, Any] = {"folder": folder, "limit": min(int(query.get("limit") or 100), 200), "preview": True}
-            if query.get("flagged"):
-                extra["flagged"] = True
             if str(query.get("words") or "").strip():
                 extra["query"] = str(query["words"]).strip()
             if cursor.get(account):
@@ -231,9 +229,7 @@ async def letters(request: Request) -> Any:
                     "id": _letter_id(account, folder, m.get("uid")), "from": _who(m.get("from")),
                     "subject": m.get("subject") or "", "date": _epoch(m.get("date")), "snippet": m.get("preview") or "",
                     "seen": "\\Seen" in flags or email_plugin._is_pop3(creds),          # POP3 keeps no read marks
-                    "flagged": "\\Flagged" in flags,
                     "important": bool(entry.get("important") and not entry.get("feedback")),
-                    "thread": account + "|" + email_thread.subject_key(m.get("subject")),
                     "address": parseaddr(m.get("from") or "")[1].lower(),
                 })
 
@@ -270,7 +266,7 @@ async def mark(request: Request) -> Any:
         creds = await _creds(account)
         if not email_plugin._is_pop3(creds):
             await _server("email:markFlag", creds, folder=folder, uid=int(uid),
-                          flag={"seen": "\\Seen", "flagged": "\\Flagged"}[body["flag"]], set=bool(body["on"]))
+                          flag={"seen": "\\Seen"}[body["flag"]], set=bool(body["on"]))
             _state["at"] = 0.0
             _refresh_in_background()
     except Exception as exc:  # noqa: BLE001
@@ -359,7 +355,6 @@ async def remove(request: Request) -> Any:
 
 from app import mail_compose  # noqa: E402 -- its routes join this router
 
-from app import mail_caroline  # noqa: E402
 
 from app import mail_news  # noqa: E402
 from app import mail_extra  # noqa: E402
