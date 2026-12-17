@@ -16,25 +16,34 @@ import os
 import time
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Any, Awaitable, Callable
+from typing import Any
 
 from fastapi import FastAPI, Request, WebSocket, WebSocketDisconnect
-from fastapi.responses import FileResponse, JSONResponse, Response
+from fastapi.responses import JSONResponse, Response
 from pydantic import BaseModel
 
-from app import memory_turns
-from app import pseudo_tab
 from app.session_context import register_sessions_getter
 from app.chat_session import ChatSession, STARTUP_GREETING_NUDGE_TEMPLATE, clear_tab_disk_state, current_language_name, refresh_language_in_background
 # edition:cut claude cli
 from app.cli_control import auth_logout as cli_auth_logout, mcp_add as cli_mcp_add, mcp_list as cli_mcp_list, mcp_remove as cli_mcp_remove, open_web_url as cli_open_web_url, spawn_auth_login as cli_spawn_auth_login
 # edition:end
-from app import product_role, tab_profile, visual_service
-from app.filler_packs import ensure_filler_packs
-from app.durability import forget_unfinished_work, clear_pending_api_retry, clear_pending_one_shot_followup, clear_pending_operation, dehydrated_dir, has_chat_mode, load_chat_mode,load_tab_session_id, peek_pending_api_retry, peek_pending_one_shot_followup, peek_pending_operations, peek_pending_turn, save_chat_mode, unwrap_resume_note
+from app import product_role, tab_profile
+from app.durability import (
+    forget_unfinished_work,
+    clear_pending_api_retry,
+    clear_pending_one_shot_followup,
+    clear_pending_operation,
+    dehydrated_dir,
+    load_chat_mode,
+    load_tab_session_id,
+    peek_pending_api_retry,
+    peek_pending_one_shot_followup,
+    peek_pending_operations,
+    peek_pending_turn,
+    save_chat_mode,
+    unwrap_resume_note,
+)
 from app.archive_prune import prune_workspace_archives
-from app.stt_adaptation import apply_adaptation, observe_user_message
-from app.stt_sanity import STT_SANITY_MODEL, STT_SANITY_REASONING, check_transcript
 # edition:cut openai
 from app import openai_account
 from app.openai_mode import get_own_openai_api_key, openai_available, set_own_openai_api_key
@@ -42,56 +51,32 @@ from app.openai_mode import get_own_openai_api_key, openai_available, set_own_op
 from app.history import read_archived_entries, read_recent_history_for_session
 from urllib.parse import quote
 
-from app import closed_tabs, closing_flush, file_download, memory_nudge, settings_mirror, transcript_journal, vault_backup, wizard
+from app import closed_tabs, closing_flush, file_download, memory_nudge, transcript_journal, wizard
 from app.operations import REGISTRY
-from app.login_api import clear_credentials, is_logged_in, logged_in_email, open_login_request, register_and_save_login, take_login_request, verify_and_save_login
+from app.login_api import (
+    clear_credentials,
+    logged_in_email,
+    open_login_request,
+    register_and_save_login,
+    take_login_request,
+    verify_and_save_login,
+)
 from app.logging_setup import log_event
 from app.origin_guard import is_cross_origin_browser_request, is_foreign_host
-from app.mail_api import router as mail_router
-from app.persona import get_persona, get_persona_edit_state, get_persona_gender, reset_profile, save_custom_persona, save_profile_override, set_profile_key
+from app.persona import (
+    get_persona,
+    get_persona_edit_state,
+    reset_profile,
+    save_custom_persona,
+    save_profile_override,
+    set_profile_key,
+)
 from app.plugins.files_plugin import open_file_with_default_app
 from app.plugins.notes_api import load_credentials
-from app.plugins.office_editor import finish_office_edit_session
-from app.plugins.ratatosk_own_account import ensure_own_ratatosk_account, has_own_ratatosk_account, own_ratatosk_email
-from app.plugins.companion_api import (
-    AmbiguousDeviceError,
-    NoPairedDeviceError,
-    PhoneUnreachableError,
-    UnknownDeviceError,
-    device_or_all_request,
-    list_devices as companion_list_devices,
-    request_response as companion_request_response,
-    resolve_device as companion_resolve_device,
-    resume_companion_operations,
-    request_tab_list_publish as companion_request_tab_list,
-    load_visible_transcript, save_visible_transcript, start_companion_inbox_loop, start_contacts_sync_loop, start_sms_sync_loop,
-)
-from app.plugins.companion_sms_store import (
-    last_synced_at as companion_last_synced_at,
-    list_all_threads as companion_list_all_threads,
-    list_messages as companion_list_messages,
-    list_threads as companion_list_threads,
-    load_store as companion_load_sms_store,
-)
 from app.plugins.memory_plugin import start_save_drain_loop, start_topic_prefetch_loop
-from app.sw_tier_stats import start_sync_loop as start_tier_stats_sync_loop
-from app.plugins.scheduler_plugin import BACKUP_KIND, start_due_check_loop
 from app.plugins.sw_api import get_session_user, mint_v2_session
 from app.plugins.viewer_plugin import take_viewer_request
-from app.plugins.voice_api import clean_text_for_speech, speech_needs_cleanup, synthesize_speech, transcribe_audio, voice_for_gender
-from app import akinakes_channel, akinakes_org_settings, akinakes_sessions
-from app.failure_classification import CC_CLI_LIMIT_PATTERN
 from app.update_service import UpdateService
-from app import delta_chat
-from app.delta_channel import get_delta_channel_status, start_delta_channel
-from app import notification_policy
-from app.slack_channel import get_slack_channel_status, start_slack_channel
-from app.telegram_channel import get_telegram_channel_status, start_telegram_channel
-from app.discord_channel import get_discord_channel_status, start_discord_channel
-from app.whatsapp_channel import get_whatsapp_channel_status, start_whatsapp_channel
-from app.messenger_channel import get_messenger_channel_status, start_messenger_channel
-from app import web_service_channel
-from app.signal_channel import get_signal_channel_status, start_signal_channel
 # edition:cut claude-openai answer source
 from app.subscription_mode import (
     chat_mode_eligible, create_topup_checkout_url, get_claude_auth_status, get_own_anthropic_api_key, get_sw_status,
@@ -100,57 +85,11 @@ from app.subscription_mode import (
 )
 # edition:end
 #ic| from app.subscription_mode import create_topup_checkout_url, get_sw_status, invalidate_sw_status, run_account_state_refresher
-from app.plugins.visual_models_plugin import (
-    FACE_ANIMATION_BASE_URL,
-    load_pending_visual_model_downloads,
-    remove_pending_visual_model_download,
-)
-from app.visual_mode import (
-    BUILTIN_MODEL_NAMES,
-    BUILTIN_MODELS_BASE_URL,
-    add_pending_builtin_download,
-    background_downloads,
-    MODEL_EXT,
-    builtin_download_message,
-    drop_legacy_model,
-    is_enable_when_ready,
-    is_visual_mode_enabled,
-    load_pending_builtin_downloads,
-    missing_builtin_models,
-    models_dir,
-    profile_supports_visual_mode,
-    remove_pending_builtin_download,
-    resolve_visual_model,
-    builtin_space_problem,
-    download_refused_message,
-    space_problem,
-    set_enable_when_ready,
-    set_visual_mode_enabled,
-    trigger_builtin_download_now,
-)
-from app.local_stt import is_local_stt_available, is_local_stt_enabled, set_local_stt_enabled, transcribe_local
 from app.window_registry import unregister_window
 from app.workspace_dir import WORKSPACE_DIR, hosted as _backend_is_hosted
 
 PORT = int(os.environ.get("CAROLINE_PORT", "48765"))
 PRIMARY_TAB_ID = "1"
-# Headless Ratatosk owner-DM channel (see app/ratatosk_channel.py) -- a tab
-# with no WebView2/WS connection at all, created lazily (only once there's
-# an actual message to inject, not eagerly at backend startup) so a session
-# that never opted into the Ratatosk integration never pays a whole extra
-# MCP-heavy query() session for nothing.
-RATATOSK_TAB_ID = "ratatosk"
-# Per explicit instruction (2026-10-13), superseded (2026-10-15) by a PER-TAB
-# pseudo-session instead of one shared one -- see app/pseudo_tab.py for the
-# current design and why ("основная модель вообще не должна заниматься
-# фоновыми задачами, только знать об их существовании"). The single shared
-# "background" session this module used to own directly (BACKGROUND_TAB_ID)
-# is gone; _on_reminder_due below now routes each reminder to its own real
-# tab's pseudo-session via pseudo_tab.get_or_create_pseudo_session_sync.
-
-# The hourly memory backup is no longer a reminder that wakes a model (2026-10-26): app/vault_backup.py copies the
-# memory to Notes by code. The old reminder (kind BACKUP_KIND) is removed from the schedule at start-up.
-
 app = FastAPI()
 
 # Remote control port (2026-10-05): the SAME app/routes as the local,
@@ -294,45 +233,6 @@ update_service = UpdateService()
 # stays valid for the dict's whole lifetime (the dict itself is mutated in
 # place, never reassigned) -- registered once, here, not per-tab.
 register_sessions_getter(sessions.get)
-_ratatosk_session: ChatSession | None = None
-# Per explicit instruction: the owner-DM channel must never go silent. A
-# turn triggered by an owner message can end (SDK "result") WITHOUT ever
-# calling ratatosk_send_message (a hung tool call plus a rate limit can
-# produce a synthetic reply that never reaches Ratatosk at all, leaving the
-# owner with no idea anything happened). Tracked per-turn: reset right
-# before injecting an owner message(s), populated as ratatosk_send_message
-# tool_use calls are observed, checked when that turn's "result" arrives.
-#
-# Bug fix (2026-09-23), per explicit instruction ("Там ответы идут в одну
-# группу, а служебные... в другую" / "Кэролайн... невозможно остановить"):
-# two real, previously-unfixed bugs in this owner-channel:
-#
-# 1. The old design was a single bool ("did SOME ratatosk_send_message
-#    happen this turn") and the fallback notice always went to the DM --
-#    if the owner's message came in a GROUP (not the DM they may never
-#    check) and Caroline replied there successfully, the bool was still
-#    True so no false notice fired; but if she genuinely failed to reply,
-#    the notice landed in the DM instead of the group the owner was
-#    actually watching. Now tracked as the actual SET of groupIds a
-#    ratatosk_send_message call targeted, compared against the actual set
-#    of groupIds that had new messages THIS turn (_ratatosk_turn_origin_
-#    group_ids) -- the fallback notice goes to each origin group that
-#    didn't get a reply, not blindly to the DM. DM stays as the last-resort
-#    target only when no origin group is known at all (should not happen
-#    for a genuine owner-channel turn, but is the honest fallback if it
-#    ever does).
-# 2. Every "result" on this session used to trigger the check, including
-#    this SAME session's own internal post-turn completion check re-asking
-#    itself "did you actually finish?" -- a turn that legitimately answers
-#    that with a bare [[NO_UPDATE]] (nothing more to say, the real work was
-#    already done and sent in the PRIOR turn) looked identical to a genuine
-#    turn that got no reply at all, so it falsely told the owner "sorry,
-#    couldn't reply" after turns that had, in fact, already replied.
-#    ChatSession now tags exactly this case (wasInternalCheckReply, see
-#    chat_session.py's own "result" envelope) so it can be skipped here.
-_ratatosk_turn_origin_group_ids: list[str] = []
-_ratatosk_turn_replied_group_ids: set[str] = set()
-
 # Guards the startup greeting to exactly once per backend-process lifetime
 # -- a full app relaunch gets a fresh process (and so a fresh greeting),
 # but reconnecting the SAME primary tab's WS (a WebView2 reload, say) must
@@ -352,6 +252,7 @@ _has_greeted = False
 # A window that connects later than this after the process started is one that was reopened, not a start of Caroline: inside a browser she
 # runs on while her page is closed or unloaded (2026-12-14: greeted "just started up" after two hours of work).
 GREETING_AFTER_START_S = 300.0
+GREETING_AFTER_ABSENCE_S = 3600.0   # she greets when she starts after the person has been away this long
 _PROCESS_STARTED = time.monotonic()
 
 
@@ -366,8 +267,7 @@ def _startup_greeting_wanted(tab_id: str) -> bool:
         from app import dialogue_log
 
         entries = dialogue_log.read_entries(WORKSPACE_DIR, tab_id)
-        from app import owner_settings
-        absence_s = float(owner_settings.get(WORKSPACE_DIR, "greeting.after_absence_minutes")) * 60
+        absence_s = GREETING_AFTER_ABSENCE_S
         if entries and time.time() - entries[-1].get("ms", 0) / 1000 < absence_s:
             log_event("engine", "startup_greeting_skipped", tab_id=tab_id, why="recent conversation")
             return False
@@ -376,76 +276,10 @@ def _startup_greeting_wanted(tab_id: str) -> bool:
     return True
 
 
-_has_sent_visual_mode_config = False
 _model_download_tasks: set[asyncio.Task] = set()
 
 
-def _spawn_model_downloads(work) -> None:
-    task = asyncio.create_task(work)
-    _model_download_tasks.add(task)
-    task.add_done_callback(_model_download_tasks.discard)
 
-
-async def _start_background_model(send, name: str | None) -> None:
-    """Sends one built-in model's download if the disk has room for what the character still lacks."""
-    if not name or send is None:
-        return
-    problem = await builtin_space_problem(missing_builtin_models(WORKSPACE_DIR) or [name])
-    if problem:
-        background_downloads.stop()
-        await send(download_refused_message(problem))
-        return
-    log_event("engine", "visual_model_background_download_start", model_name=name, queued=list(background_downloads.queue))
-    await send(builtin_download_message(name))
-
-
-def drop_legacy_model_safely(name: str) -> bool:
-    """The old .xcfa goes once the verified .fxa is there. A file the renderer still holds open (Windows) stays and is
-    removed at the next start (_start_model_downloads)."""
-    try:
-        return drop_legacy_model(name)
-    except OSError as exc:
-        log_event("engine", "visual_model_legacy_remove_failed", model_name=name, error=str(exc))
-        return False
-
-
-async def _start_model_downloads(send) -> None:
-    """Once per backend process, for the first window: downloads that were waiting, then the selected character's models."""
-    for name in BUILTIN_MODEL_NAMES:
-        drop_legacy_model_safely(name)
-    _spawn_model_downloads(ensure_filler_packs())
-    # A purchased model bought with no window open (or still unfinished when the app closed).
-    for name in list(load_pending_visual_model_downloads()):
-        if (Path(models_dir()) / f"{name}{MODEL_EXT}").exists():
-            remove_pending_visual_model_download(name)
-            continue
-        url = f"{FACE_ANIMATION_BASE_URL}{name}{MODEL_EXT}"
-        problem = await space_problem([(name, url)])
-        if problem:
-            await send(download_refused_message(problem))
-            continue
-        log_event("engine", "visual_model_download_flush", model_name=name)
-        await send({"type": "visual_model_download_start", "modelName": name, "url": url, "shaUrl": f"{url}.sha256"})
-
-    # What the Settings toggle asked for and has not arrived. Files of a character no longer selected are not fetched.
-    wanted = missing_builtin_models(WORKSPACE_DIR)
-    waiting: list[str] = []
-    for name in list(load_pending_builtin_downloads(WORKSPACE_DIR)):
-        if name in wanted:
-            waiting.append(name)
-        else:
-            remove_pending_builtin_download(WORKSPACE_DIR, name)
-    if waiting:
-        problem = await builtin_space_problem(wanted)
-        if problem:
-            await send(download_refused_message(problem))
-            return
-        # A pending file can only come from the toggle: the feature is switched on when the files have arrived.
-        set_enable_when_ready(WORKSPACE_DIR, True)
-        for name in waiting:
-            log_event("engine", "visual_model_builtin_download_flush", model_name=name)
-            await send(builtin_download_message(name))
-    await _start_background_model(send, background_downloads.begin(WORKSPACE_DIR, set(waiting)))
 _resumed_unfinished_turn_for_tab: set[str] = set()
 # Same "once per process, not per reconnect" shape -- see
 # peek_pending_operations' own recovery block below.
@@ -473,239 +307,6 @@ _forced_startup_compaction_for_tab: set[str] = set()
 _language_refreshed_for_tab: set[str] = set()
 
 
-REMINDER_DIALOGUE_WINDOW_MINUTES = 24 * 60
-
-# 2026-11-27, live: the turn of a reminder about a shop discount read the dialogue, took up the owner's unfinished letter
-# and tried to send it.
-REMINDER_SCOPE_RULE = (
-    "This turn is about THIS reminder and nothing else. Anything else you see (the owner's dialogue, open requests, "
-    "drafts, unanswered questions, errors) is context only and belongs to their own chat: do not continue it, retry it, "
-    "answer it, report on it or send anything for it. Send nothing to anyone unless this reminder itself asks for it."
-)
-
-
-# 2026-12-02: a reminder's own text is written once and kept for months (a report set up in October still said to
-# report every unimportant letter in a line, to mark reported mail read, and not to raise discussed matters again),
-# while the owner's rules and the mail and message rules move on. What is newer wins.
-REMINDER_PRECEDENCE_RULE = (
-    "\n\nThis reminder's text was written when it was set up. Where it differs from the owner's standing instructions "
-    "or from the rules the tools give now -- what each letter's `report` field says to report or skip, which letters "
-    "may be marked read, important letters and messages that come back in every report until the owner reacts -- "
-    "those win over the reminder's text."
-)
-
-
-def _owner_dialogue_for_reminder(real_tab_id: str) -> str:
-    """The owner's dialogue in the tab that scheduled the reminder, last 24 hours, as the window showed it.
-
-    2026-11-19, live: a reminder fires into a FRESH pseudo-session (fresh=True below), whose own dialogue files are
-    empty, so the 18:00 mail report asked again about a court motion the owner had settled at 12:18 ("ничего не
-    делаем") and a LinkedIn contact he had dismissed at 14:04 ("неинтересно, проехали"). lastReport carries only
-    what Caroline said last time, never what the owner answered. Withheld text is left out: the owner never saw it."""
-    from app import dialogue_log
-
-    try:
-        entries = dialogue_log.read_entries(WORKSPACE_DIR, real_tab_id)
-        picked = dialogue_log.select(
-            entries, limit=dialogue_log.MAX_LIMIT, since_minutes=REMINDER_DIALOGUE_WINDOW_MINUTES, include_withheld=False,
-        )
-    except Exception as exc:  # noqa: BLE001 -- the reminder still runs, as before, without it
-        log_event("engine", "reminder_owner_dialogue_failed", tab_id=real_tab_id, error=str(exc)[:200])
-        return ""
-    if not picked:
-        return ""
-    return (
-        "\n\nYour dialogue with the owner in their chat over the last 24 hours (both sides, as the window showed "
-        "it, oldest first). What the owner decided, answered, declined or closed there stands: never ask again "
-        "about a matter he already answered or dismissed, and never put it in the report as something waiting for "
-        "his decision. Mention such a matter only if something actually new about it arrived after his answer, and "
-        "then say what is new. Matters you already reported in this dialogue are not new either, unless they "
-        f"changed:\n---\n{dialogue_log.render(picked)}\n---"
-    )
-
-
-def _rules_first() -> str:
-    """The reminder's text is as old as the reminder; the rules the user gave since are not."""
-    from app.instruction_memory import load_instructions
-
-    if not load_instructions(WORKSPACE_DIR):
-        return ""
-    return ("The user's standing instructions outrank the text of this reminder and what you reported for it before: "
-            "where they differ, follow the instructions.\n\n")
-
-
-def _on_reminder_due(reminder: dict[str, Any]) -> bool:
-    """Ported from server.ts's startDueCheckLoop callback. Reminders are
-    Caroline's own proactive behavior (memory backup, checking things), not
-    something that should fire once per open tab -- and, per explicit
-    instruction (2026-10-13), not something that should run in a real tab's
-    own live conversation at all anymore. Per explicit instruction
-    (2026-10-15): each reminder now carries the real tab_id of whichever
-    session scheduled it (scheduler_plugin.schedule_reminder) and fires into
-    THAT tab's own pseudo-session (app/pseudo_tab.py), not a single shared
-    one -- still checked against that SAME real tab's own live-dialog state
-    below (has_live_dialog), since whether it's a good moment to surface a
-    RELAYED reply is still that tab's own concern, unchanged by where the
-    underlying work actually runs. Background tasks wait for a quiet moment
-    instead of interrupting a live back-and-forth; priority tasks (the
-    default) fire regardless."""
-    real_tab_id = reminder.get("tabId") or PRIMARY_TAB_ID
-    owner = sessions.get(real_tab_id)
-    if reminder.get("priority") == "background" and owner is not None and owner.has_live_dialog():
-        return False
-    # The previous firing of this same reminder is still waiting out a usage
-    # cap in its own session (pseudo_tab.is_waiting_on_retry): that turn
-    # runs when the cap lifts, once, for all the firings missed meanwhile.
-    # Counted as delivered so the schedule moves on to the next time.
-    if pseudo_tab.is_waiting_on_retry(real_tab_id, reminder["id"]):
-        noted = pseudo_tab.note_missed_firing_on_waiting_session(
-            real_tab_id, reminder["id"],
-            f"⏰ This reminder came due again ({reminder.get('dueAtIso')}) while you were waiting out the usage cap: "
-            f"{reminder.get('note')}\n\nWhen you resume, do the check fresh as of now -- don't just finish the older "
-            "one -- and report the current state.",
-        )
-        log_event("engine", "reminder_coalesced_into_waiting_turn", reminder_id=reminder.get("id"), due_at=reminder.get("dueAtIso"), waiting_session_noted=noted)
-        return True
-    # activity_id = this reminder's own id (2026-10-19, per-activity pseudo-
-    # sessions): a recurring reminder reuses its own id every firing, so
-    # each firing's pseudo-session is a fresh instance of "this reminder's
-    # own thread" -- never shared with a DIFFERENT reminder or sub-agent.
-    # fresh=True (2026-10-29): every firing is a new conversation, not the next turn of all
-    # the earlier ones; lastReport below is what it keeps of them.
-    pseudo = pseudo_tab.get_or_create_pseudo_session_sync(real_tab_id, reminder["id"], sessions.get, fresh=True)
-    if pseudo is None:
-        return False  # still starting up -- the scheduler retries on its own next tick
-    # Bug fix (2026-09-11), per explicit instruction: used to pass
-    # is_backup_nudge as inject_proactive()'s old "silent" flag -- a
-    # whole-session switch that (a) couldn't actually force quiet once a
-    # real conversation had already made the session "not silent" (an
-    # AND-latch only ever moves toward "not silent", never back) and (b)
-    # had nothing to do with THIS specific reply's own content. Whether
-    # this reply is worth showing is now the model's own per-reply call,
-    # via the existing [[NO_UPDATE]] sentinel.
-    #
-    # Per explicit instruction (2026-10-07): every reminder now carries a
-    # general eventType ("service" or "user", see scheduler_plugin.py's
-    # EVENT_TYPES) -- falls back to "service" for the one pre-existing
-    # reminder that predates this field (the recurring vault-backup-hourly
-    # one, identified by its own "kind" tag) rather than requiring that
-    # already-scheduled instance to be hand-edited; any other reminder
-    # missing the field (scheduled before this existed) defaults to "user",
-    # preserving its previous always-report behavior. Neither kind ever
-    # gets live progress-narrator chatter (suppress_narration=True below,
-    # see current_turn_suppress_narration's own doc comment) -- the
-    # difference is only in what the FINAL reply is told to do.
-    event_type = reminder.get("eventType") or ("service" if reminder.get("kind") == BACKUP_KIND else "user")
-    if event_type == "service":
-        instruction = (
-            "Nobody prompted you for this -- it's routine background/service maintenance that doesn't concern "
-            "the user directly. Act on it now, silently. Reply with exactly [[NO_UPDATE]] when done, unless "
-            "something is actually broken and needs the user's attention -- don't narrate or report on routine "
-            "success."
-        )
-    else:
-        instruction = (
-            "Nobody prompted you for this -- it's a self-scheduled follow-up, acting on your own initiative. Act "
-            "on it now. Don't narrate what you're doing while you work (no step-by-step \"now checking X\" "
-            "commentary) -- when you're actually done, tell the user the outcome/result directly, in one clear "
-            "message that begins by saying what you are reminding them of. " + REMINDER_SCOPE_RULE
-        )
-    # Nobody's message is behind this turn: for the memory service's money
-    # rules it is a turn of its own (memory_turns.py).
-    memory_turns.start_service_turn(pseudo.tab_id)
-    # So check_background_relay_worth (deliver_relayed_reply) can judge the
-    # eventual result against what was actually asked, not in isolation.
-    pseudo_tab.set_pseudo_turn_task(pseudo.tab_id, reminder.get("note"))
-    if event_type == "user":
-        pseudo_tab.set_pseudo_turn_always_relay(pseudo.tab_id)
-        if not reminder.get("cron"):  # a recurring chore (the mail report) may rightly have nothing to say
-            pseudo_tab.set_pseudo_turn_reminder(pseudo.tab_id, str(reminder.get("note") or ""))
-    # A firing resumed after a restart (scheduler_plugin.set_reminder_awaiting_retry):
-    # its dueAtIso has already moved on to the next time, so it is named by
-    # when the usage cap interrupted it instead.
-    when = (
-        f"a firing interrupted at {reminder['awaitingRetry']} (a usage cap, or Caroline restarting in the middle of it), resumed now"
-        if reminder.get("awaitingRetry") else f"you scheduled this for {reminder.get('dueAtIso')}"
-    )
-    last_report = reminder.get("lastReport") or {}
-    previous = (
-        f"\n\nWhat you reported for this reminder last time ({last_report.get('atIso')}) -- for telling what is new "
-        f"since then; check everything fresh, as of now. Not new is no reason to leave out what is still waiting for the "
-        f"owner's reaction (an important letter or message he has not answered): it goes in again, every time, until he "
-        f"reacts (owner's order 2026-12-02):\n{last_report['text']}"
-        if last_report.get("text") else ""
-    )
-    owner_dialogue = _owner_dialogue_for_reminder(real_tab_id) if event_type == "user" else ""
-    # Important messages the owner has not reacted to go into every report (owner's order 2026-12-02).
-    waiting_messages = REMINDER_PRECEDENCE_RULE if event_type == "user" else ""
-    if event_type == "user" and reminder.get("cron"):
-        from app import message_reports
-        try:
-            waiting_messages += message_reports.report_block(WORKSPACE_DIR)
-        except Exception as exc:  # noqa: BLE001 -- the report still runs
-            log_event("engine", "reminder_waiting_messages_failed", error=str(exc)[:200])
-    delivered = pseudo.inject_proactive(
-        f"{_rules_first()}⏰ Reminder due ({when}): {reminder.get('note')}{previous}{owner_dialogue}{waiting_messages}\n\n{instruction}",
-        suppress_narration=True,
-    )
-    if delivered:
-        log_event("engine", "reminder_delivered", reminder_id=reminder.get("id"))
-        # Marked as running until its reply gets through (pseudo_tab clears the mark then): a restart, an update or a
-        # crash in the middle of the turn no longer loses the firing -- the next start runs it once more (2026-12-02,
-        # the 16:00 mail report was cut off by an install and never came; only a usage-cap wait was resumed before).
-        if event_type == "user" and reminder.get("id"):
-            from app.plugins.scheduler_plugin import mark_reminder_running
-            mark_reminder_running(str(reminder["id"]))
-    return delivered
-
-
-def _inject_companion_message(tab_id: str, text: str, attachments: list[dict[str, Any]] | None = None) -> bool:
-    """Callback for companion_api.start_companion_inbox_loop: inject a
-    phone-originated message (text and/or real attachment bytes -- per
-    explicit instruction 2026-09-15, exact correspondence in both
-    directions) into the named tab's live session, exactly as if the user
-    had typed/attached it locally. Returns False (leave it in the phone
-    inbox, retry next tick) if that tab has no live session right now."""
-    session = sessions.get(tab_id)
-    if session is None:
-        return False
-    # Exact mirror (explicit instruction, 2026-09-26): a phone message is an
-    # ordinary user message -- no "[sent from their phone]" prefix, always
-    # answered (is_real_user), and drawn as a normal user bubble on the
-    # desktop too (chat.js's user_message_echo handler), so both screens show
-    # the same conversation.
-    atts = attachments or []
-    asyncio.create_task(session.send({"type": "user_message_echo", "text": text, "attachments": atts}))
-    session.submit_or_try_small_model(text, atts, False)
-    return True
-
-
-def _stop_from_companion(tab_id: str) -> None:
-    """The phone's Stop button: the same stop as the desktop's own. The window is told too, so it drops its queued
-    voice and speech exactly as after its own Stop (chat.js "companion_stop")."""
-    session = sessions.get(tab_id)
-    if session is None:
-        return  # nothing running in that tab
-    asyncio.create_task(session.send({"type": "companion_stop"}))
-    session.stop()
-
-
-def _inject_companion_restart_notice(tab_id: str, text: str, attachments: list[dict[str, Any]] | None = None) -> bool:
-    """Callback for companion_api.resume_companion_operations ONLY -- a restart-recovery
-    notice about an operation interrupted by the last backend restart is internal system
-    context, never something the user actually said. Bug fix (2026-10-03), confirmed
-    live: this used to reuse _inject_companion_message (meant for real phone-originated
-    messages), which unconditionally sends a "user_message_echo" WS event regardless of
-    is_real_user -- the notice was drawn as a genuine blue user bubble on the desktop,
-    duplicated on top of that (one per interrupted operation). Routes through
-    inject_proactive instead, the same path every OTHER restart-recovery nudge in this
-    file already uses (see the pending-turn/pending-operations ones above) -- the model
-    sees it, the user never sees a fake message appear to come from them."""
-    session = sessions.get(tab_id)
-    if session is None:
-        return False
-    return session.inject_proactive(text, attachments or [])
-
 
 def _active_tab_ids() -> list[str]:
     """Callback for the same loop: every tab with a live session right
@@ -713,30 +314,6 @@ def _active_tab_ids() -> list[str]:
     just the primary one."""
     return list(sessions.keys())
 
-
-def _companion_tab_status(tab_id: str) -> dict[str, str] | None:
-    """Callback for the same loop: mirrors exactly what drives the desktop
-    app's own lamp 1 / status-bar (chat_session.py's own
-    _compute_public_status(), the same method _publish_status() calls
-    before sending the {type:"status"} WS message) -- the phone gets the
-    real backend-computed state, nothing re-derived client-side, per
-    explicit instruction (2026-09-15)."""
-    session = sessions.get(tab_id)
-    if session is None:
-        return None
-    state, reason = session._compute_public_status()
-    return {"state": state, "reason": reason}
-
-
-def _companion_history_snapshot(tab_id: str) -> list[dict[str, Any]] | None:
-    """Callback for the same loop: exactly what THIS tab's desktop chat
-    window is showing (reported by chat.js via visible_transcript_set), or
-    None if it hasn't reported yet (that tab is then not synced at all).
-    Explicit instruction (2026-09-26): what the desktop doesn't show must
-    not be mirrored to the phone -- so this no longer reads the raw model
-    session file, which contains internal/synthetic turns and errors the
-    UI deliberately never renders."""
-    return load_visible_transcript(WORKSPACE_DIR, tab_id)
 
 
 ARCHIVE_PRUNE_INTERVAL_S = 6 * 3600.0
@@ -793,7 +370,7 @@ async def _prune_redundant_archives_in_background() -> None:
 
 
 @app.on_event("startup")
-async def _start_ratatosk_background_loops() -> None:
+async def _start_background_loops() -> None:
     # Needs a running event loop (asyncio.create_task inside both) -- can't
     # be started from the synchronous __main__ block below, which is why
     # this lives as a FastAPI startup hook instead (uvicorn.run() only
@@ -815,10 +392,6 @@ async def _start_ratatosk_background_loops() -> None:
     from app import http_tls
     asyncio.create_task(http_tls.warm_up())
     asyncio.create_task(_prune_redundant_archives_in_background())
-    # Settings kept in Notes (app/settings_mirror.py): restored once there is a login, pushed when they change.
-    asyncio.create_task(settings_mirror.run_forever(WORKSPACE_DIR))
-    # The memory backup to Notes, by code, no model (app/vault_backup.py): restore after a login, then hourly.
-    asyncio.create_task(vault_backup.run_forever(WORKSPACE_DIR))
     # The Ferret engine's skills, refreshed from the site at start and every hour (app/ferret_skills.py).
     from app import desktop_host, ferret_skills
     if desktop_host.is_desktop():
@@ -826,119 +399,13 @@ async def _start_ratatosk_background_loops() -> None:
     # The update client (app/update_service.py): looks for a signed release, downloads and verifies it; the platform installs it. CAROLINE_UPDATE_DISABLE=1: off.
     if os.environ.get("CAROLINE_UPDATE_DISABLE") != "1":
         asyncio.create_task(update_service.run_forever())
-    # Agent Bus channel (akinakes): active only when BUS_URL and AGENT_UID are set. Role persona and the organization's
-    # settings are applied first so the first task already runs as that agent.
-    if akinakes_channel.load_config() is not None:
-        akinakes_org_settings.apply_persona_from_env(WORKSPACE_DIR)
-        try:
-            await _akinakes_before_task()
-        except Exception as exc:  # noqa: BLE001 -- applied again before every task
-            log_event("engine", "akinakes_org_settings_startup_failed", error=str(exc))
-        akinakes_channel.start_akinakes_channel(_inject_from_akinakes, _akinakes_before_task)
     # Standing agents (app/standing_agents.py): installs the one gate every background activity passes (the reliable
     # stop) and resumes every agent from where it was.
     from app import standing_agents
     standing_agents.start(sessions.get)
-    # Everything else here is the secretary's work: messengers, reminders, mail, calendar, the phone. The Ferret programmer
-    # (CAROLINE_FERRET_EDITOR) has none of it.
-    # The server memory is shared by both: its save queue and topic cache run for each, in its own workspace.
+    # The server memory: its save queue and topic cache, in this workspace.
     start_save_drain_loop()
     start_topic_prefetch_loop()
-    if not tab_profile.process_is_constructor():
-        await _start_secretary_background()
-
-
-async def _start_secretary_background() -> None:
-    start_delta_channel(_inject_from_delta_owner, _inject_delta_news, _ratatosk_stop_session)
-    # Slack Socket Mode connection (docs/MESSENGER_INTEGRATIONS_PLAN.md,
-    # 2026-10-06) -- a no-op loop (just rechecks every 30s) until
-    # slack_set_tokens has actually been called once.
-    start_slack_channel(WORKSPACE_DIR, _inject_from_slack)
-    start_telegram_channel(WORKSPACE_DIR, _inject_from_telegram)
-    start_discord_channel(WORKSPACE_DIR, _inject_from_discord)
-    start_whatsapp_channel(WORKSPACE_DIR, _inject_from_whatsapp)
-    start_messenger_channel(WORKSPACE_DIR, _inject_from_messenger)
-    web_service_channel.start_service_channels(WORKSPACE_DIR, _inject_from_messenger)   # Facebook, LinkedIn
-    start_signal_channel(WORKSPACE_DIR, _inject_from_signal)
-    # Checked every 20s (plus once immediately, catching anything that came
-    # due while the app was closed); a reminder is only marked fired once
-    # it's actually been injected into a live session (see _on_reminder_due).
-    start_due_check_loop(_on_reminder_due)
-    asyncio.create_task(_migrate_past_instructions())
-    # The sw cascade's tier statistics: merged into the account's Notes hourly (app/sw_tier_stats.py).
-    start_tier_stats_sync_loop(WORKSPACE_DIR)
-    # Android companion app: drain phone-originated messages from
-    # tabs/<tabId>/inbox into live sessions, and mirror recent history back
-    # out to tabs/<tabId>/history. No-op while not logged into SW.
-    start_companion_inbox_loop(
-        WORKSPACE_DIR, _active_tab_ids, _inject_companion_message, _companion_history_snapshot,
-        _companion_tab_status, _stop_from_companion,
-    )
-    # Independent background loop keeping Caroline's own local copy of the
-    # phone's SMS fresh (companion_sms_store.py) -- per explicit
-    # instruction (2026-09-25), a phone isn't reliably reachable the way an
-    # IMAP server is, so companion_list_sms_threads/companion_read_sms_
-    # thread never talk to the phone live; this is what actually keeps
-    # their data current. Separate loop, separate cadence (3 minutes, not
-    # 3 seconds) -- see companion_api.py's own SMS-sync header comment for
-    # why it must not share the inbox loop's tick.
-    start_sms_sync_loop(WORKSPACE_DIR, on_new_sms=_inject_messenger_proactive)   # texts to the owner's phone
-    # The connected calendars: reminders, the morning digest, added/moved/cancelled events (2026-12-02).
-    from app import calendar_watch
-
-    def _tell_owner(note: str) -> None:
-        primary = primary_session()
-        if primary is not None:
-            primary.inject_proactive(note)
-
-    calendar_watch.start_calendar_watch(WORKSPACE_DIR, _tell_owner, ready=lambda: primary_session() is not None)
-    # Every mailbox with a role: important letters told as they arrive (2026-12-02).
-    from app import mail_watch
-    mail_watch.start_mail_watch(WORKSPACE_DIR, _tell_owner, ready=lambda: primary_session() is not None)
-    # Same reasoning, same cadence, for the phone's contacts -- per explicit
-    # instruction (2026-10-07): a per-tool-call save into working_memory
-    # only fires if/when the model happens to call that tool, which,
-    # confirmed live, had never actually happened in this workspace's whole
-    # history. This keeps companion_search_contacts_local's local copy
-    # fresh automatically, independent of any tool call.
-    start_contacts_sync_loop(WORKSPACE_DIR)
-    # Resume any companion operation (SMS send, sms/contacts lookup) that
-    # was still in flight when the backend last went down -- see
-    # companion_api.py's own module docstring for the never-gives-up
-    # protocol this is completing the restart-survival half of.
-    await resume_companion_operations(WORKSPACE_DIR, _inject_companion_restart_notice)
-
-
-async def _migrate_past_instructions() -> None:
-    """Once per installation: the rules the user gave before they were being kept (app/instruction_capture.py).
-    Waits for a signed-in user with a chat window, and tries again until it has succeeded."""
-    from app import instruction_capture
-    from app.login_api import is_logged_in
-
-    while True:
-        await asyncio.sleep(30)
-        if is_logged_in():
-            try:
-                decided = await instruction_capture.reconcile_notify(WORKSPACE_DIR)
-                log_event("engine", "instruction_notify_reconciled", decided=decided)
-                break
-            except Exception as exc:  # noqa: BLE001
-                log_event("engine", "instruction_notify_reconcile_failed", error=f"{type(exc).__name__}: {exc}"[:300])
-                await asyncio.sleep(600)
-    while instruction_capture.migration_pending(WORKSPACE_DIR):
-        await asyncio.sleep(60)
-        session = primary_session()
-        if session is None or not is_logged_in():
-            continue
-        try:
-            found = await instruction_capture.migrate(WORKSPACE_DIR)
-        except Exception as exc:  # noqa: BLE001
-            log_event("engine", "instruction_migration_failed", error=f"{type(exc).__name__}: {exc}"[:300])
-            found = None
-        if found is None:
-            await asyncio.sleep(600)
-        elif found:
-            await session.check_reminders_against(found)
 
 
 def primary_session() -> ChatSession | None:
@@ -1007,7 +474,6 @@ async def get_local_file(path: str, download: bool = False) -> Any:
     return Response(content=file_path.read_bytes(), media_type=mime or "application/octet-stream", headers=headers)
 
 
-app.include_router(mail_router)          # RoCat's mail page, forwarded by rocatd
 
 
 @app.get("/api/status")
@@ -1043,96 +509,6 @@ def _update_body() -> dict[str, Any]:
     activity = _update_activity()
     return {"ok": True, **update_service.status(), **activity, "action": update_service.action(activity["busy"])}
 
-
-# ---- her visual mode as a service (app/visual_service.py): the clips are made here, the browser (RoCat) plays them -----------------------------
-@app.middleware("http")
-async def _visual_cors(request: Request, call_next):
-    """The pages of the host (chrome://caroline) are another origin than this port: the visual routes answer the preflight and carry
-    Access-Control-Allow-Origin for exactly the origins the host allowed (CAROLINE_ALLOWED_ORIGINS) and the shell's own, never a wildcard."""
-    if not request.url.path.startswith(("/api/visual/", "/api/settings/hotkeys")):
-        return await call_next(request)
-    origin = request.headers.get("origin")
-    ok = bool(origin) and not is_cross_origin_browser_request(origin, PORT)
-    headers = {"Access-Control-Allow-Origin": origin, "Vary": "Origin", "Access-Control-Allow-Headers": "Content-Type",
-               "Access-Control-Allow-Methods": "GET, POST, OPTIONS"} if ok else {}
-    if request.method == "OPTIONS":
-        return Response(status_code=204 if ok else 403, headers=headers)
-    response = await call_next(request)
-    response.headers.update(headers)
-    return response
-
-
-@app.post("/api/visual/config")
-async def post_visual_config(body: dict[str, Any]) -> JSONResponse:
-    """{modelPath}: warm the model (None or empty: visual mode is off)."""
-    return JSONResponse(await visual_service.service.configure(body.get("modelPath")))
-
-
-@app.post("/api/visual/render")
-async def post_visual_render(body: dict[str, Any]) -> JSONResponse:
-    """{requestId, audioBase64} -> {ok, clipUrl} (VP9 + alpha .webm served by GET /api/visual/clip/<name>) or {ok: false, error}."""
-    return JSONResponse(await visual_service.service.render(str(body.get("requestId") or ""), str(body.get("audioBase64") or "")))
-
-
-@app.get("/api/visual/clip/{name}")
-async def get_visual_clip(name: str) -> Response:
-    path = visual_service.service.clip_path(name)
-    if path is None:
-        return JSONResponse({"ok": False, "error": "no such clip"}, status_code=404)
-    return FileResponse(path, media_type="video/webm")
-
-
-@app.get("/api/visual/rest.png")
-async def get_visual_rest() -> Response:
-    path = visual_service.service.rest_path()
-    if path is None:
-        return JSONResponse({"ok": False, "error": "the model is not warm"}, status_code=404)
-    return FileResponse(path, media_type="image/png")
-
-
-@app.post("/api/visual/model_download")
-async def post_visual_model_download(body: dict[str, Any]) -> JSONResponse:
-    return JSONResponse(await visual_service.service.start_download(str(body.get("modelName") or ""), str(body.get("url") or ""), body.get("shaUrl")))
-
-
-@app.get("/api/visual/model_download")
-async def get_visual_model_download(name: str) -> JSONResponse:
-    return JSONResponse(visual_service.service.download_status(name))
-
-
-_HOTKEY_KEYS = {"modifiers": "hotkeys.modifiers", "virtualKey": "hotkeys.virtual_key",
-                "voiceModifiers": "hotkeys.voice_modifiers", "voiceVirtualKey": "hotkeys.voice_virtual_key"}
-
-
-def _hotkeys_body() -> dict[str, Any]:
-    from app import owner_settings
-    from app.workspace_dir import hosted
-
-    return {**{name: owner_settings.get(WORKSPACE_DIR, key) for name, key in _HOTKEY_KEYS.items()}, "hosted": hosted()}
-
-
-@app.get("/api/settings/hotkeys")
-async def get_hotkeys() -> JSONResponse:
-    """Her global hotkeys, for the host that registers them (RoCat): {modifiers, virtualKey, voiceModifiers, voiceVirtualKey}
-    (modifiers Alt=1, Ctrl=2, Shift=4, Win=8; keys are Windows VK codes; default Ctrl+Alt+C and Ctrl+Shift+C). `hosted` tells the chat
-    whether a host uses them. Kept in her workspace settings, never in the standalone shell's %APPDATA% file."""
-    return JSONResponse(_hotkeys_body())
-
-
-@app.post("/api/settings/hotkeys")
-async def post_hotkeys(body: dict[str, Any]) -> JSONResponse:
-    """Any of the four fields; a bad value changes nothing."""
-    from app import owner_settings
-
-    changes = {_HOTKEY_KEYS[k]: v for k, v in body.items() if k in _HOTKEY_KEYS}
-    try:
-        for key, value in changes.items():
-            owner_settings.SETTINGS[key].parse(value)
-    except (ValueError, TypeError) as exc:
-        return JSONResponse({"ok": False, "error": str(exc)}, status_code=400)
-    for key, value in changes.items():
-        owner_settings.set_value(WORKSPACE_DIR, key, value)
-    return JSONResponse({"ok": True, **_hotkeys_body()})
 
 
 @app.get("/api/update/status")
@@ -1194,123 +570,6 @@ async def _control_json(op: str, tab: str, params: dict[str, Any] | None = None)
         payload = {"error": result.get("stderr") or "failed"}
     return JSONResponse({"ok": ok, **payload}, status_code=200 if ok else 400)
 
-
-# --- REST endpoints: phone-companion data, direct (no chat/model involved) --
-# Added 2026-10-04, per explicit instruction ("запрашивать все данные с
-# телефона не из чата"): the same underlying functions companion_plugin.py's
-# tools wrap for the model (companion_api.py / companion_sms_store.py), but
-# called directly here -- no ChatSession, no tool-calling turn, no model
-# involved at all. Read-only (device list, SMS, contacts, phone-side logs);
-# the companion's WRITE actions (sending a real SMS, saving a real contact)
-# are deliberately not exposed this way -- those stay behind the chat/model
-# path, which is where a judgment call about actually DOING something real
-# on the user's behalf belongs. Loopback-only (see uvicorn.run's own
-# host="127.0.0.1" below), same trust boundary as /api/local-file.
-#
-# A synthetic tab_id ("api") is used for the live (two-phase) operations'
-# own local journaling -- if the backend restarts mid-request, the eventual
-# result has nowhere real to be delivered (no chat tab to inject a proactive
-# message into), same outcome as if the caller had simply timed out.
-_COMPANION_API_TAB_ID = "api"
-
-
-def _companion_device_error(exc: Exception) -> JSONResponse:
-    if isinstance(exc, NoPairedDeviceError):
-        return JSONResponse({"ok": False, "error": "No phone is currently paired to this account."}, status_code=404)
-    numbers = [d.get("phoneNumber") or "(number not set)" for d in getattr(exc, "devices", [])]
-    if isinstance(exc, AmbiguousDeviceError):
-        return JSONResponse({"ok": False, "error": f"More than one phone is paired ({', '.join(numbers)}) -- pass fromNumber."}, status_code=409)
-    if isinstance(exc, UnknownDeviceError):
-        return JSONResponse({"ok": False, "error": f"'{exc.phone_number}' doesn't match any paired phone. Paired numbers: {', '.join(numbers) or '(none)'}."}, status_code=404)
-    return JSONResponse({"ok": False, "error": str(exc)}, status_code=502)
-
-
-@app.get("/api/companion/devices")
-async def get_companion_devices() -> JSONResponse:
-    return JSONResponse({"ok": True, "devices": await companion_list_devices()})
-
-
-@app.get("/api/companion/sms/threads")
-async def get_companion_sms_threads(fromNumber: str | None = None, unreadOnly: bool = False) -> JSONResponse:
-    """Caroline's own local copy (kept fresh by start_sms_sync_loop) -- instant, no phone round trip."""
-    store = companion_load_sms_store(WORKSPACE_DIR)
-    if fromNumber:
-        try:
-            device = await companion_resolve_device(fromNumber)
-        except (AmbiguousDeviceError, UnknownDeviceError, NoPairedDeviceError) as exc:
-            return _companion_device_error(exc)
-        threads = companion_list_threads(store, device["deviceId"], unread_only=unreadOnly)
-        synced = companion_last_synced_at(store, device["deviceId"])
-    else:
-        threads = companion_list_all_threads(store, unread_only=unreadOnly)
-        synced = companion_last_synced_at(store)
-    return JSONResponse({"ok": True, "lastSyncedAt": synced, "threads": threads})
-
-
-@app.get("/api/companion/sms/thread/{thread_id}")
-async def get_companion_sms_thread(thread_id: str) -> JSONResponse:
-    store = companion_load_sms_store(WORKSPACE_DIR)
-    messages = companion_list_messages(store, thread_id)
-    if messages is None:
-        return JSONResponse({"ok": False, "error": f'No SMS thread found for "{thread_id}".'}, status_code=404)
-    return JSONResponse({"ok": True, "lastSyncedAt": companion_last_synced_at(store), "messages": messages})
-
-
-@app.get("/api/companion/sms/search")
-async def get_companion_sms_search(query: str | None = None, address: str | None = None, limit: int = 50, fromNumber: str | None = None) -> JSONResponse:
-    """LIVE query straight to the phone's real SMS table (not the local copy) -- can take a while (a real phone round trip)."""
-    payload = {"op": "search", "limit": max(1, min(limit, 200))}
-    if query:
-        payload["query"] = query
-    if address:
-        payload["address"] = address
-    try:
-        result = await device_or_all_request(WORKSPACE_DIR, _COMPANION_API_TAB_ID, "sms_query", fromNumber, payload)
-    except (AmbiguousDeviceError, UnknownDeviceError, NoPairedDeviceError, PhoneUnreachableError) as exc:
-        return _companion_device_error(exc)
-    return JSONResponse({"ok": True, "messages": result})
-
-
-@app.get("/api/companion/contacts")
-async def get_companion_contacts(fromNumber: str | None = None) -> JSONResponse:
-    """LIVE query to the phone's address book."""
-    try:
-        result = await device_or_all_request(WORKSPACE_DIR, _COMPANION_API_TAB_ID, "contacts", fromNumber, {"op": "list"})
-    except (AmbiguousDeviceError, UnknownDeviceError, NoPairedDeviceError, PhoneUnreachableError) as exc:
-        return _companion_device_error(exc)
-    return JSONResponse({"ok": True, "contacts": result})
-
-
-@app.get("/api/companion/contacts/search")
-async def get_companion_contacts_search(query: str, fromNumber: str | None = None) -> JSONResponse:
-    try:
-        result = await device_or_all_request(WORKSPACE_DIR, _COMPANION_API_TAB_ID, "contacts", fromNumber, {"op": "search", "query": query})
-    except (AmbiguousDeviceError, UnknownDeviceError, NoPairedDeviceError, PhoneUnreachableError) as exc:
-        return _companion_device_error(exc)
-    return JSONResponse({"ok": True, "contacts": result})
-
-
-@app.get("/api/companion/logs")
-async def get_companion_logs(fromNumber: str | None = None, maxChars: int | None = None) -> JSONResponse:
-    """Tail of the companion app's OWN on-device log -- for debugging the
-    companion feature itself (a stuck/failed SMS send, device pairing
-    confusion, ...), straight from a shell/script, no chat turn needed.
-    Always a single named-or-only device, never an all-phones merge (logs
-    don't merge meaningfully), same as companion_plugin.py's own
-    companion_get_logs tool."""
-    try:
-        device = await companion_resolve_device(fromNumber)
-    except (AmbiguousDeviceError, UnknownDeviceError, NoPairedDeviceError) as exc:
-        return _companion_device_error(exc)
-    payload = {"op": "tail", "maxChars": int(maxChars)} if maxChars else {"op": "tail"}
-    try:
-        result = await companion_request_response(WORKSPACE_DIR, _COMPANION_API_TAB_ID, device["deviceId"], "logs", payload, None)
-    except PhoneUnreachableError as exc:
-        return JSONResponse({"ok": False, "error": str(exc)}, status_code=504)
-    if not isinstance(result, dict) or not result.get("ok"):
-        error = result.get("error") if isinstance(result, dict) else str(result)
-        return JSONResponse({"ok": False, "error": error or "unknown error"}, status_code=502)
-    return JSONResponse({"ok": True, "phoneNumber": device.get("phoneNumber"), "log": result.get("log") or "", "truncated": bool(result.get("truncated"))})
 
 
 # edition:cut claude-openai answer source (rest)
@@ -1379,8 +638,6 @@ async def post_openai_cancel() -> JSONResponse:
 # edition:end
 # --- the start-up wizard (app/wizard.py; page app/assets/wizard.html) -----------
 # The owner's calendar page (/calendar) and its API (2026-12-09): app/user_calendar_api.py.
-from app.user_calendar_api import router as _user_calendar_router
-app.include_router(_user_calendar_router)
 
 
 # Served by the backend itself so the page and its API share one origin -- the shells only open
@@ -1425,15 +682,6 @@ async def post_wizard_openai_login() -> JSONResponse:
     return await _control_json("openai_login", PRIMARY_TAB_ID, {"method": "chatgpt"})
 
 
-# edition:end
-class WizardMailboxRemoveBody(BaseModel):
-    address: str
-
-
-@app.post("/api/wizard/mailbox/remove")
-async def post_wizard_mailbox_remove(body: WizardMailboxRemoveBody) -> JSONResponse:
-    return JSONResponse(await wizard.remove_mailbox(WORKSPACE_DIR, body.address))
-
 
 class WizardAnswerBody(BaseModel):
     field: str
@@ -1444,20 +692,6 @@ class WizardAnswerBody(BaseModel):
 async def post_wizard_answer(body: WizardAnswerBody) -> JSONResponse:
     return JSONResponse(wizard.answer(WORKSPACE_DIR, body.field, body.value))
 
-
-class WizardMailboxBody(BaseModel):
-    address: str
-    password: str
-    role: str
-    imapHost: str
-    imapPort: int | None = None
-    smtpHost: str | None = None
-    smtpPort: int | None = None
-
-
-@app.post("/api/wizard/mailbox")
-async def post_wizard_mailbox(body: WizardMailboxBody) -> JSONResponse:
-    return JSONResponse(await wizard.save_mailbox(WORKSPACE_DIR, body.model_dump()))
 
 
 class ControlBody(BaseModel):
@@ -1496,79 +730,6 @@ async def _sw_session_or_none() -> str | None:
         return None
 
 
-async def _notify_owner_ratatosk_turn_had_no_reply(missing_group_ids: list[str]) -> None:
-    """Sends the "couldn't reply" notice to each Delta Chat chat that had a new message this turn but never got a
-    delta_send_message reply."""
-    try:
-        if not missing_group_ids:
-            return
-        notice = (
-            "⚠️ I couldn't properly answer the previous message (a failure or a usage limit) -- please write "
-            "again if it still matters."
-        )
-        # English like every text in the code, translated into the owner's language for sending.
-        try:
-            from app.plugins.voice_api import translate_text
-            primary = primary_session()
-            language = current_language_name(primary.tab_id) if primary else None
-            if language:
-                notice = await translate_text(notice, language) or notice
-        except Exception as exc:  # noqa: BLE001 -- an untranslated notice is still better than none
-            log_event("engine", "ratatosk_failure_notice_translate_failed", error=str(exc))
-        for chat in missing_group_ids:
-            await delta_chat.ask("self", "send", {"chat": int(chat), "text": notice})
-        log_event("engine", "ratatosk_no_reply_notice_sent", group_ids=missing_group_ids)
-    except Exception as exc:
-        log_event("engine", "notify_owner_ratatosk_turn_had_no_reply_failed", error=str(exc))
-
-
-async def _ratatosk_session_send(event: dict[str, Any]) -> None:
-    """`send` for the headless ratatosk session -- there's no chat window to
-    render this conversation in (deliberately headless, not a 6th tab), so
-    this just logs, plus tracks which groupIds actually got a
-    ratatosk_send_message reply this turn."""
-    log_event("engine", "ratatosk_session_event", event_type=event.get("type"))
-    if event.get("type") != "sdk_message":
-        return
-    message = event.get("message") or {}
-    if message.get("type") == "assistant":
-        for block in (message.get("message") or {}).get("content") or []:
-            if block.get("type") == "tool_use" and block.get("name") == "mcp__caroline-delta_chat__delta_send_message":
-                group_id = str((block.get("input") or {}).get("chat") or "")
-                if group_id:
-                    _ratatosk_turn_replied_group_ids.add(group_id)
-    elif message.get("type") == "result":
-        # A reply to our OWN internal post-turn completion check (not a
-        # genuine externally-triggered turn) legitimately doesn't call
-        # ratatosk_send_message -- see this module's top-of-file comment,
-        # bug 2. Skip the check entirely for that case.
-        if event.get("wasInternalCheckReply"):
-            return
-        missing = [gid for gid in _ratatosk_turn_origin_group_ids if gid not in _ratatosk_turn_replied_group_ids]
-        if missing or not _ratatosk_turn_origin_group_ids:
-            asyncio.create_task(_notify_owner_ratatosk_turn_had_no_reply(missing))
-
-
-async def get_or_create_ratatosk_session() -> ChatSession:
-    global _ratatosk_session
-    if _ratatosk_session is not None:
-        return _ratatosk_session
-    # headless=True (2026-10-13): no chat window ever renders this conversation
-    # (see RATATOSK_TAB_ID's own comment) -- also fixes a dormant bug this flag
-    # was introduced for: without it, a 2nd-consecutive permission-guard block
-    # here would escalate to _send_permission_guard_direct_ask, which calls
-    # self.send(...) straight into the void (_ratatosk_session_send only
-    # watches for specific tool_use/result shapes, nothing renders an
-    # "assistant" wire anywhere) -- the question could never reach anyone, and
-    # the turn stayed stuck fully stopped. headless=True keeps it on the
-    # ordinary note-to-the-model branch instead, same as the new background
-    # session below.
-    session = ChatSession(tab_id=RATATOSK_TAB_ID, workspace_dir=WORKSPACE_DIR, send=_ratatosk_session_send, headless=True)
-    sessions[RATATOSK_TAB_ID] = session
-    await session.start()
-    _ratatosk_session = session
-    return session
-
 
 async def _run_closing_flush(flush_tab: str) -> None:
     """One headless service turn on the hidden copy of a closed tab: it saves its unsaved work with save_info
@@ -1595,226 +756,13 @@ async def _run_closing_flush(flush_tab: str) -> None:
         closing_flush.cleanup(WORKSPACE_DIR, flush_tab)
 
 
-def akinakes_tab_id(chain_id: str) -> str:
-    return f"{akinakes_channel.TAB_PREFIX}{chain_id}"
-
-
-def _akinakes_session_send_for(chain_id: str) -> Callable[[dict[str, Any]], Awaitable[None]]:
-    async def _send(event: dict[str, Any]) -> None:
-        """`send` for one chain's headless session: nothing renders it. The only event that matters is a turn's
-        `result`: if the chain has no published result by then, akinakes_channel publishes system.skill_blocked."""
-        if event.get("type") != "sdk_message":
-            return
-        message = event.get("message") or {}
-        said = str(message.get("result") or "")
-        if message.get("type") == "result" and message.get("is_error") and CC_CLI_LIMIT_PATTERN.search(said):
-            await akinakes_channel.on_usage_limit(chain_id, said)
-            await akinakes_channel.on_turn_end(chain_id)
-            session = sessions.get(akinakes_tab_id(chain_id))
-            if session is not None:  # its retries every 90 s would answer nobody
-                await akinakes_sessions.close(sessions, session)
-            return
-        if message.get("type") == "result" and not event.get("wasInternalCheckReply"):
-            await akinakes_channel.on_turn_end(chain_id)
-            _close_akinakes_session_later(akinakes_tab_id(chain_id))
-    return _send
-
-
-_akinakes_closers: dict[str, asyncio.Task] = {}
-
-
-def _close_akinakes_session_later(tab_id: str) -> None:
-    """A finished turn restarts the idle time of its chain's session (app/akinakes_sessions.py)."""
-    session = sessions.get(tab_id)
-    if session is None:
-        return
-    previous = _akinakes_closers.pop(tab_id, None)
-    if previous is not None:
-        previous.cancel()
-    _akinakes_closers[tab_id] = asyncio.create_task(akinakes_sessions.close_when_idle(sessions, session))
-
-
-async def get_or_create_akinakes_session(chain_id: str) -> ChatSession:
-    """One headless ChatSession per Agent Bus chainId, all sharing this agent's workspace (and so its memory).
-    Closed when idle (app/akinakes_sessions.py); a later message of the same chain continues the same conversation."""
-    tab_id = akinakes_tab_id(chain_id)
-    existing = sessions.get(tab_id)
-    if existing is not None and not existing.ended:
-        return existing
-    if not has_chat_mode(WORKSPACE_DIR, tab_id):
-        save_chat_mode(WORKSPACE_DIR, tab_id, akinakes_channel.chat_mode())
-    session = ChatSession(tab_id=tab_id, workspace_dir=WORKSPACE_DIR, send=_akinakes_session_send_for(chain_id), headless=True)
-    session.proactive_turns_are_tasks = True
-    sessions[tab_id] = session
-    await session.start()
-    return session
-
-
-def _inject_from_akinakes(chain_id: str, text: str, request_text: str | None = None, relay: bool = False) -> None:
-    async def _do() -> None:
-        closer = _akinakes_closers.pop(akinakes_tab_id(chain_id), None)
-        if closer is not None:
-            closer.cancel()
-        session = await get_or_create_akinakes_session(chain_id)
-        session.inject_proactive(text, request_text=request_text, relay=relay)
-
-    asyncio.create_task(_do())
-
-
-async def _akinakes_before_task() -> None:
-    await akinakes_org_settings.apply_org_settings(WORKSPACE_DIR)
-
-
-def _inject_from_delta_owner(text: str, chats: list[int]) -> None:
-    """The owner's word to her, written to her Delta Chat address."""
-    _ratatosk_turn_origin_group_ids.clear()
-    _ratatosk_turn_origin_group_ids.extend(str(c) for c in chats)
-    _ratatosk_turn_replied_group_ids.clear()
-
-    async def _do() -> None:
-        session = await get_or_create_ratatosk_session()
-        session.inject_proactive(text)
-
-    asyncio.create_task(_do())
-
-
-def _inject_delta_news(text: str) -> None:
-    """What came in Delta Chat that is not the owner's word to her: she is told of it. Kept apart from the reply
-    tracking of the owner's turns."""
-    def deliver(note: str) -> None:
-        async def _do() -> None:
-            session = await get_or_create_ratatosk_session()
-            session.inject_proactive(note)
-
-        asyncio.create_task(_do())
-
-    notification_policy.route(WORKSPACE_DIR, text, deliver, deliver, service="delta")
-
-
-def _inject_from_slack(text: str) -> None:
-    """Callback for slack_channel.start_slack_channel -- a new Slack DM/
-    mention is surfaced the same way a background operation's completion
-    already is elsewhere (see visual_model_download_done's own
-    primary_session().inject_proactive() call): into the PRIMARY tab, not
-    a dedicated headless session like Ratatosk's owner channel (Slack has
-    no multi-group bot-identity concept to justify that extra session --
-    it's the user's own single account, closer to the SMS companion's
-    shape than to Ratatosk's)."""
-    _inject_messenger_proactive(text)
-
-
-def _inject_from_telegram(text: str) -> None:
-    """Same shape as _inject_from_slack above, for Telegram."""
-    _inject_messenger_proactive(text)
-
-
-def _inject_from_discord(text: str) -> None:
-    """Same shape as _inject_from_slack above, for Discord."""
-    _inject_messenger_proactive(text)
-
-
-def _inject_from_whatsapp(text: str) -> None:
-    """Same shape as _inject_from_slack above, for WhatsApp."""
-    _inject_messenger_proactive(text)
-
-
-def _inject_from_messenger(text: str) -> None:
-    """Same shape as _inject_from_slack above, for Facebook Messenger."""
-    _inject_messenger_proactive(text)
-
-
-def _inject_from_signal(text: str) -> None:
-    """Same shape as _inject_from_slack above, for Signal."""
-    _inject_messenger_proactive(text)
-
-
-# A note about a message in Caroline's OWN account (not the owner's) says so in these words (the channels' own text).
-_OWN_ACCOUNT_MARKERS = ("Caroline's own separate", "separate Discord bot account, not the user's")
-OWN_CHAT_INSTRUCTION = (
-    "\n\nThis is Caroline's own chat: answer the correspondent yourself, right now, with the send tool of this account, "
-    "as Caroline. This session starts with nothing of the conversation but this one message: before you answer, read "
-    "the recent messages of this chat with this account's own tools, and what the owner told you about this person or "
-    "matter (memory, your dialogue with him), so the answer carries the conversation on (2026-12-02). Do not wait for the owner and do not ask him unless the matter truly needs his decision. Then report "
-    "to the owner in ONE short line: who wrote, what about, and what you answered (or what you need from him)."
-)
-
-
-def is_own_account_note(text: str) -> bool:
-    return any(marker in text for marker in _OWN_ACCOUNT_MARKERS)
-
-
-async def _answer_own_chat_in_background(primary: "ChatSession", text: str) -> None:
-    """Owner's order (2026-11-20): a message in Caroline's OWN chats is answered at once, not queued behind whatever the
-    owner's conversation is doing. It runs in a background session of its own (app/pseudo_tab.py); only its one-line
-    report reaches the owner's window. Any failure falls back to the old path (the owner's session)."""
-    import hashlib
-
-    try:
-        pseudo = await pseudo_tab.get_or_create_pseudo_session(
-            primary.tab_id, "ownchat-" + hashlib.sha1(text.encode("utf-8")).hexdigest()[:12], sessions.get)
-        pseudo_tab.set_pseudo_turn_task(pseudo.tab_id, "Answer a message in your own chat, then report to the owner in one line")
-        pseudo_tab.set_pseudo_turn_always_relay(pseudo.tab_id)
-        if pseudo.inject_proactive(text + OWN_CHAT_INSTRUCTION, suppress_narration=True):
-            log_event("engine", "own_chat_background_answer", tab_id=primary.tab_id, pseudo_id=pseudo.tab_id)
-            return
-    except Exception as exc:  # noqa: BLE001
-        log_event("engine", "own_chat_background_failed", tab_id=primary.tab_id, error=str(exc)[:200], error_type=type(exc).__name__)
-    primary.inject_proactive(text)
-
-
-def _inject_messenger_proactive(text: str) -> None:
-    """Every messenger's notes pass the user's notification policy here (app/notification_policy.py)."""
-    primary = primary_session()
-    if primary is None:
-        return
-    notification_policy.route(
-        WORKSPACE_DIR, text, primary.inject_proactive,
-        lambda note: asyncio.create_task(_answer_own_chat_in_background(primary, note)),
-    )
-
-
-def _ratatosk_stop_session() -> bool:
-    """Stops whatever the headless Ratatosk session is currently doing.
-    ChatSession.stop() itself has no WS dependency at all (see its own
-    implementation) -- the actual bug (2026-09-23, per explicit
-    instruction: "Кэролайн, запущенную через рататоск, невозможно
-    остановить") was that nothing reachable from OUTSIDE a live desktop-app
-    WS connection ever called it for this specific session. Two reachable
-    triggers now share this one function: the Settings-UI "Stop" button
-    (ratatosk_stop_session control op, over the SAME WS a desktop tab
-    already has open) and the "/stop" chat-command (ratatosk_channel.py),
-    reachable from wherever Ratatosk itself is reachable -- e.g. the
-    owner's phone, with no desktop app or WS connection needed at all.
-    Returns whether there was actually anything running to stop."""
-    if _ratatosk_session is None or not _ratatosk_session.turn_pending:
-        return False
-    _ratatosk_session.stop()
-    return True
-
-    asyncio.create_task(_do())
-
-
-# Control ops that change a setting kept in the workspace: after one of them succeeds the settings mirror
-# (settings_mirror.py) writes the change to Notes, so a reinstall picks it up.
-_SETTINGS_OPS = frozenset({
-    "persona_set", "persona_reset", "continuous_dialogue_set", "visual_mode_set", "local_stt_set",
-    # edition:cut claude-openai answer source
-    "chat_mode_set", "model_override_set", "openai_key_set", "own_anthropic_key_set",
-    "ratatosk_own_account_register", "openai_login", "auth_login",
-    # edition:end
-    #ic| "ratatosk_own_account_register",
-})
-
 
 async def handle_control_request(
     parsed: dict[str, Any],
     send: Any = None,
     session: ChatSession | None = None,
 ) -> dict[str, Any]:
-    response = await _handle_control_request_inner(parsed, send, session)
-    if parsed.get("op") in _SETTINGS_OPS and response.get("ok"):
-        settings_mirror.schedule_push(WORKSPACE_DIR)
-    return response
+    return await _handle_control_request_inner(parsed, send, session)
 
 
 async def _handle_control_request_inner(
@@ -1845,17 +793,10 @@ async def _handle_control_request_inner(
     if op == "client_diag":
         log_event("engine", "client_diag", **{k: v for k, v in parsed.items() if k not in ("op", "requestId")})
         return {"type": "control_response", "op": op, "ok": True, "requestId": request_id}
-    if op == "speech_state":
-        # chat.js's speech queue started an item or ran dry (2026-10-09) -- paces voice
-        # narration, see ChatSession.on_client_speech_state. No reply payload needed.
-        if session is not None:
-            session.on_client_speech_state(bool(parsed.get("speaking")))
-        return {"type": "control_response", "op": op, "ok": True, "requestId": request_id}
     if op == "visible_transcript_set":
         entries = parsed.get("entries")
         if isinstance(entries, list) and session is not None:
             transcript_journal.append_entries(WORKSPACE_DIR, session.tab_id, entries)
-            save_visible_transcript(WORKSPACE_DIR, session.tab_id, entries)
         return {"type": "control_response", "op": op, "ok": True, "requestId": request_id}
     if op == "transcript_reconcile":
         # 2026-10-30: the window's own transcript (localStorage) is a cache that can lose entries; the journal
@@ -1904,51 +845,7 @@ async def _handle_control_request_inner(
         # companion plan. Best-effort: silently no-ops while not logged
         # into SquirrelWisdom, same as every other companion-app sync;
         # WPF doesn't block its own tab strip on this either way.
-        tabs = parsed.get("tabs")
-        if isinstance(tabs, list):
-            # Only records the desired list; companion_api's inbox loop
-            # publishes it and keeps retrying until SW is reachable.
-            companion_request_tab_list(WORKSPACE_DIR, tabs)
         return {"type": "control_response", "op": op, "ok": True, "requestId": request_id}
-    if op == "stt":
-        audio_b64 = parsed.get("audioBase64")
-        fmt = parsed.get("format")
-        if not audio_b64 or not fmt:
-            return {"type": "control_response", "op": op, "ok": False, "stderr": "stt requires audioBase64 and format", "requestId": request_id}
-        log_event("engine", "stt_requested", request_id=request_id, format=fmt, audio_bytes=len(audio_b64))
-        text = None
-        if is_local_stt_enabled(WORKSPACE_DIR) and is_local_stt_available():
-            try:
-                text = await transcribe_local(audio_b64, fmt)
-                log_event("engine", "local_stt_used", request_id=request_id)
-            except Exception as exc:
-                log_event("engine", "local_stt_failed_falling_back_to_cloud", request_id=request_id, error=str(exc))
-        if text is None:
-            try:
-                text = await transcribe_audio(audio_b64, fmt, await _sw_session_or_none())
-            except Exception as exc:
-                log_event("engine", "stt_failed", request_id=request_id, error=str(exc))
-                return {"type": "control_response", "op": op, "ok": False, "stderr": str(exc), "requestId": request_id}
-        # Learned per-user mishearings (2026-10-10) -- see stt_adaptation.py.
-        text = apply_adaptation(WORKSPACE_DIR, text)
-        # A pass for meaning and coherence (2026-10-11) -- see stt_sanity.py. What it
-        # drops comes back as an empty transcript, which chat.js already ignores.
-        language = current_language_name(session.tab_id) if session is not None else None
-        dialogue: list[str] = []
-        if session is not None:
-            from app.chat_session import _read_recent_dialogue_lines
-
-            dialogue = _read_recent_dialogue_lines(session.last_saved_session_id, session.tab_id, WORKSPACE_DIR, 4)
-
-        async def _sanity_model(prompt: str) -> str:
-            from app.small_model_engine import resolve_narration_prompt
-
-            return await resolve_narration_prompt(prompt, model=STT_SANITY_MODEL, reasoning=STT_SANITY_REASONING)
-
-        checked = await check_transcript(text, dialogue, language, _sanity_model)
-        text = checked.text
-        log_event("engine", "stt_done", request_id=request_id, text_len=len(text), sanity=checked.verdict, sanity_by=checked.by)
-        return {"type": "control_response", "op": op, "ok": True, "stdout": text, "requestId": request_id}
     if op in ("agents_get", "agent_delete", "agent_correct", "stop_everything", "resume_everything"):
         # Standing agents and reminders, from the agents panel (app/standing_agents.py): the owner's own controls.
         from app import standing_agents
@@ -1969,59 +866,6 @@ async def _handle_control_request_inner(
             return {"type": "control_response", "op": op, "ok": False, "stderr": str(exc), "requestId": request_id}
         log_event("engine", "agents_control", op=op, id=parsed.get("id"))
         return {"type": "control_response", "op": op, "ok": True, "stdout": json.dumps(standing_agents.overview_rows(), ensure_ascii=False), "requestId": request_id}
-    if op == "local_stt_get":
-        stdout = json.dumps({"enabled": is_local_stt_enabled(WORKSPACE_DIR), "available": is_local_stt_available()})
-        return {"type": "control_response", "op": op, "ok": True, "stdout": stdout, "requestId": request_id}
-    if op == "local_stt_set":
-        if not isinstance(parsed.get("enabled"), bool):
-            return {"type": "control_response", "op": op, "ok": False, "stderr": "local_stt_set requires a boolean 'enabled'", "requestId": request_id}
-        log_event("engine", "local_stt_set", enabled=parsed["enabled"])
-        set_local_stt_enabled(WORKSPACE_DIR, parsed["enabled"])
-        return {"type": "control_response", "op": op, "ok": True, "requestId": request_id}
-    if op == "tts":
-        text = parsed.get("text")
-        if not text:
-            return {"type": "control_response", "op": op, "ok": False, "stderr": "tts requires text", "requestId": request_id}
-        log_event("engine", "tts_requested", request_id=request_id, text_len=len(text))
-        # Made ahead while the reply was still being checked (speech_ahead.py)? A head start
-        # must never cost the speech itself: any trouble with it and the piece is made here.
-        ahead = None
-        try:
-            from app import speech_ahead
-
-            ahead = speech_ahead.take(text)
-        except Exception as exc:  # noqa: BLE001
-            log_event("engine", "tts_ahead_failed", request_id=request_id, error=str(exc)[:200])
-        if ahead is not None:
-            try:
-                audio_b64 = await ahead
-                log_event("engine", "tts_ahead_used", request_id=request_id, ready=True, audio_bytes=len(audio_b64))
-                return {"type": "control_response", "op": op, "ok": True, "stdout": audio_b64, "requestId": request_id}
-            except Exception as exc:  # noqa: BLE001 -- made again below, as if never made ahead
-                log_event("engine", "tts_ahead_failed", request_id=request_id, error=str(exc)[:200])
-        try:
-            # The session bills the model call that cleans the text, and the Camerlengo
-            # fallback. Minting it is a login round trip (0.5-0.8s, measured 2026-10-11) that
-            # came before every request; most have nothing to clean (voice replies spell
-            # their numbers out), so it is minted only when one of the two needs it.
-            sw_session = await _sw_session_or_none() if speech_needs_cleanup(text) else None
-            cleaned_text = await clean_text_for_speech(text, sw_session)
-            gender = get_persona_gender(WORKSPACE_DIR)
-            # The voice follows the language of the pieces (2026-10-24, explicit instruction): the
-            # language of the tab's last spoken piece is tried, the tab's own for its first, and
-            # ai:detectLanguage is asked only when that voice fails.
-            from app.plugins.voice_api import language_code_for_name
-
-            audio_b64 = await synthesize_speech(
-                cleaned_text, voice_for_gender(gender), sw_session, session_provider=_sw_session_or_none,
-                tab_id=session.tab_id if session is not None else None,
-                tab_language=language_code_for_name(current_language_name(session.tab_id)) if session is not None else None,
-            )
-        except Exception as exc:
-            log_event("engine", "tts_failed", request_id=request_id, error=str(exc))
-            return {"type": "control_response", "op": op, "ok": False, "stderr": str(exc), "requestId": request_id}
-        log_event("engine", "tts_done", request_id=request_id, audio_bytes=len(audio_b64))
-        return {"type": "control_response", "op": op, "ok": True, "stdout": audio_b64, "requestId": request_id}
     if op == "ferret_tool_result":
         # The Ferret browser editor's page answering a tool call of plugins/ferret_editor_plugin.py. Only a constructor tab (the
         # whole backend with CAROLINE_FERRET_EDITOR=1, or a tab with the constructor profile, app/tab_profile.py) ever sends the call, so on any
@@ -2039,150 +883,18 @@ async def _handle_control_request_inner(
         # closed the window themselves, so this is the one place a stale
         # window_registry entry is guaranteed to get cleaned up either way.
         unregister_window(f"viewer:{path}")
-        req = take_viewer_request(request_id)
-        sync_error = None
-        if req and req.get("remotePath") and outcome != "error":
-            # A document opened via the OnlyOffice flow -- pull back whatever
-            # got saved server-side and clean up the temp copy, before telling
-            # Caroline anything. A sync failure doesn't swallow the close
-            # notification -- and is no longer reported as "saved" (issue #6).
-            try:
-                sync_error = await finish_office_edit_session(req["remotePath"], path, req.get("key"))
-            except Exception as exc:
-                sync_error = f"{type(exc).__name__}: {exc}"
-            if sync_error:
-                log_event("engine", "editor_result_sync_failed", path=path, remote_path=req["remotePath"], error=sync_error)
+        take_viewer_request(request_id)
         outcome_text = {
             "saved": f"saved ({path})",
             "cancelled": f"cancelled -- no changes saved ({path})",
             "closed": f"closed (view-only, {path})",
         }.get(outcome, f"failed to open -- {parsed.get('message') or 'unknown error'} ({path})")
-        if sync_error:
-            outcome_text = (
-                f"NOT saved: the edited document could not be copied back to {path} ({sync_error}). The local file "
-                f"is unchanged; the edited copy is kept on the server at {req['remotePath']}. Tell the user"
-            )
         if session is not None:
             session.inject_proactive(
                 f"The viewer window you opened for {path} just closed: {outcome_text}. Nobody prompted you for "
                 "this -- react to it now if it's relevant (e.g. continue whatever the user asked you to do with "
                 "this file once it was edited).",
             )
-        return {"type": "control_response", "op": op, "ok": True, "requestId": request_id}
-    if op == "ratatosk_status_get":
-        owner_email = logged_in_email() if is_logged_in() else None
-        caroline_email = own_ratatosk_email(WORKSPACE_DIR) if has_own_ratatosk_account(WORKSPACE_DIR) else None
-        log_event("engine", "ratatosk_status_get", owner_email=owner_email, caroline_email=caroline_email)
-        return {"type": "control_response", "op": op, "ok": True, "stdout": json.dumps({"ownerEmail": owner_email, "carolineEmail": caroline_email}), "requestId": request_id}
-    if op == "ratatosk_channel_status":
-        # Diagnostic-only: the headless owner-DM poll loop's own internal
-        # state (tick count, cached groupId, cursor, last error) -- lets a
-        # human (or a script over /api/control) see what it's actually
-        # doing without needing to grep caroline.log by hand.
-        status = get_delta_channel_status()
-        return {"type": "control_response", "op": op, "ok": True, "stdout": json.dumps(status), "requestId": request_id}
-    if op == "slack_channel_status":
-        # Same diagnostic-only shape as ratatosk_channel_status above.
-        status = get_slack_channel_status()
-        return {"type": "control_response", "op": op, "ok": True, "stdout": json.dumps(status), "requestId": request_id}
-    if op == "telegram_channel_status":
-        status = get_telegram_channel_status()
-        return {"type": "control_response", "op": op, "ok": True, "stdout": json.dumps(status), "requestId": request_id}
-    if op == "discord_channel_status":
-        status = get_discord_channel_status()
-        return {"type": "control_response", "op": op, "ok": True, "stdout": json.dumps(status), "requestId": request_id}
-    if op == "whatsapp_channel_status":
-        status = get_whatsapp_channel_status()
-        return {"type": "control_response", "op": op, "ok": True, "stdout": json.dumps(status), "requestId": request_id}
-    if op == "messenger_channel_status":
-        status = get_messenger_channel_status()
-        return {"type": "control_response", "op": op, "ok": True, "stdout": json.dumps(status), "requestId": request_id}
-    if op in ("facebook_channel_status", "linkedin_channel_status"):
-        status = web_service_channel.get_status(op.split("_")[0])
-        return {"type": "control_response", "op": op, "ok": True, "stdout": json.dumps(status), "requestId": request_id}
-    if op == "signal_channel_status":
-        status = get_signal_channel_status()
-        return {"type": "control_response", "op": op, "ok": True, "stdout": json.dumps(status), "requestId": request_id}
-    if op == "ratatosk_own_account_register":
-        log_event("engine", "ratatosk_own_account_register")
-        result = await ensure_own_ratatosk_account(WORKSPACE_DIR)
-        log_event("engine", "ratatosk_own_account_register_result", ok=result.get("ok"), email=result.get("email"), error=result.get("error"))
-        return {
-            "type": "control_response", "op": op, "ok": bool(result.get("ok")),
-            "stdout": json.dumps({"email": result.get("email")}) if result.get("ok") else None,
-            "stderr": None if result.get("ok") else result.get("error"),
-            "requestId": request_id,
-        }
-    if op == "ratatosk_stop_session":
-        # Settings-UI half of the "can't stop a Ratatosk-launched session"
-        # fix (2026-09-23) -- the other half is the "/stop" chat-command in
-        # ratatosk_channel.py, reachable without any desktop app/WS
-        # connection at all. Both share _ratatosk_stop_session().
-        stopped = _ratatosk_stop_session()
-        log_event("engine", "ratatosk_stop_session_control", stopped=stopped)
-        return {"type": "control_response", "op": op, "ok": True, "stdout": json.dumps({"stopped": stopped}), "requestId": request_id}
-    if op == "visual_model_download_done":
-        # Reported by the native WPF host (via chat.js's relay -- see
-        # chat.js's own window.chrome.webview message listener) once a
-        # visual_model_download_start it was sent (main.py's flush loop
-        # above, or visual_models_plugin.py's immediate trigger) actually
-        # finishes, one way or the other. On success, removes the pending
-        # marker and tells the user proactively -- purchase_visual_model's
-        # own result text explicitly warns the model isn't usable yet, so
-        # this is the other half of that promise: an actual "it's ready"
-        # follow-up, not silence. On failure, LEAVES the pending marker (a
-        # future flush -- next app launch -- retries it automatically,
-        # same flat-retry-forever shape every other self-healing mechanism
-        # in this codebase already uses) but still tells the user now
-        # rather than only ever finding out by asking.
-        model_name = parsed.get("modelName")
-        ok = bool(parsed.get("ok"))
-        error = parsed.get("error")
-        log_event("engine", "visual_model_download_done", model_name=model_name, ok=ok, error=error)
-        if ok and model_name and drop_legacy_model_safely(model_name) and send is not None and is_visual_mode_enabled(WORKSPACE_DIR):
-            # The old .xcfa was the file in use: point the host at the .fxa that replaced it.
-            await send({"type": "visual_mode_config", "enabled": True, "modelPath": (resolve_visual_model(WORKSPACE_DIR) or {}).get("modelPath")})
-        if model_name in BUILTIN_MODEL_NAMES:
-            # The Settings-toggle-triggered download (visual_mode_set above),
-            # not a purchased model -- tracked in its own pending list, and
-            # "enabled" only gets persisted true once every file the current
-            # persona needs (both its A and B day-parity files) is actually
-            # on disk, not just this one.
-            remove_pending_builtin_download(WORKSPACE_DIR, model_name)
-            if ok:
-                _spawn_model_downloads(ensure_filler_packs())
-            # The models are also fetched in the background at every start, whether or not Visual Mode is on (see
-            # visual_mode.BackgroundDownloads): the feature is switched on here ONLY when the Settings toggle asked for it
-            # (enableWhenReady), never because a file happened to arrive.
-            next_background = background_downloads.done(model_name, ok)
-            if is_enable_when_ready(WORKSPACE_DIR):
-                if ok and not missing_builtin_models(WORKSPACE_DIR):
-                    set_visual_mode_enabled(WORKSPACE_DIR, True)
-                    vm_model = resolve_visual_model(WORKSPACE_DIR)
-                    if send is not None:
-                        await send({"type": "visual_mode_config", "enabled": True, "modelPath": (vm_model or {}).get("modelPath")})
-                elif not ok and send is not None:
-                    # Leave enabled=false (it was never set true for this
-                    # attempt) -- just tell the page so an optimistically-checked
-                    # checkbox reverts instead of lying about the real state.
-                    await send({"type": "visual_mode_config", "enabled": False, "modelPath": None})
-            if next_background and send is not None:
-                _spawn_model_downloads(_start_background_model(send, next_background))
-            return {"type": "control_response", "op": op, "ok": True, "requestId": request_id}
-        if model_name:
-            primary = primary_session()
-            if ok:
-                remove_pending_visual_model_download(model_name)
-                if primary is not None:
-                    primary.inject_proactive(
-                        f'[Visual Mode model "{model_name}" finished downloading and is ready -- you can now offer '
-                        f"to activate it with activate_visual_model if the user wants to use it.]"
-                    )
-            elif primary is not None:
-                primary.inject_proactive(
-                    f'[Visual Mode model "{model_name}" failed to download: {error or "unknown error"}. It will '
-                    "retry automatically next time the app starts -- let the user know if they ask.]"
-                )
         return {"type": "control_response", "op": op, "ok": True, "requestId": request_id}
     if op == "open_login_from_settings":
         # Same native login form ensure_squirrelwisdom_login opens (also
@@ -2212,7 +924,6 @@ async def _handle_control_request_inner(
         result = await (register_and_save_login(email, password) if is_register else verify_and_save_login(email, password))
         log_event("engine", "login_submit_result", is_register=is_register, email=email, ok=result.ok)
         if result.ok:
-            settings_mirror.schedule_sync(WORKSPACE_DIR)  # a fresh install gets its settings back from Notes
             if session is not None:
                 kind = "registration" if is_register else "login"
                 session.inject_proactive(
@@ -2470,16 +1181,6 @@ async def _handle_control_request_inner(
         items = sorted(load_instructions(WORKSPACE_DIR), key=lambda i: (-i.priority, -i.last_used_at))
         stdout = json.dumps([{"id": i.id, "text": i.text} for i in items], ensure_ascii=False)
         return {"type": "control_response", "op": op, "ok": True, "stdout": stdout, "requestId": request_id}
-    if op in ("notification_policy_get", "notification_policy_set"):
-        if op == "notification_policy_set":
-            if parsed.get("digestMinutes"):
-                notification_policy.set_digest_minutes(WORKSPACE_DIR, int(parsed["digestMinutes"]))
-            if parsed.get("questionReminderMinutes"):
-                notification_policy.set_question_reminder_minutes(WORKSPACE_DIR, int(parsed["questionReminderMinutes"]))
-            if parsed.get("service") and parsed.get("mode") in notification_policy.MODES:
-                notification_policy.set_entry(WORKSPACE_DIR, parsed["mode"], service=parsed["service"], account="owner")
-        return {"type": "control_response", "op": op, "ok": True, "requestId": request_id,
-                "stdout": json.dumps({**notification_policy.load(WORKSPACE_DIR), "services": notification_policy.SERVICES}, ensure_ascii=False)}
     if op == "persona_get":
         log_event("engine", "persona_get")
         p = get_persona(WORKSPACE_DIR)
@@ -2505,8 +1206,6 @@ async def _handle_control_request_inner(
                 "name": p.get("name"), "gender": p.get("gender"), "age": p.get("age"),
                 "bio": p.get("bio"), "biography": p.get("biography"), "photosDir": p.get("photosDir"),
             })
-        if send is not None:
-            _spawn_model_downloads(_start_background_model(send, background_downloads.retarget(WORKSPACE_DIR)))
         return {"type": "control_response", "op": op, "ok": True, "requestId": request_id}
     if op == "persona_reset":
         profile_key = parsed.get("profileKey")
@@ -2526,100 +1225,9 @@ async def _handle_control_request_inner(
 
         set_continuous_dialogue(WORKSPACE_DIR, parsed["enabled"])
         return {"type": "control_response", "op": op, "ok": True, "stdout": json.dumps({"enabled": parsed["enabled"]}), "requestId": request_id}
-    if op == "visual_mode_get":
-        model = resolve_visual_model(WORKSPACE_DIR)
-        stdout = json.dumps({
-            "enabled": is_visual_mode_enabled(WORKSPACE_DIR),
-            # Per explicit instruction (2026-10-05): "available" now means
-            # the PERSONA supports Visual Mode at all (caroline/peter), not
-            # that the multi-GB model is already downloaded -- a missing
-            # file no longer disables the checkbox, it's exactly what
-            # visual_mode_set below downloads on demand when turned on.
-            "available": profile_supports_visual_mode(WORKSPACE_DIR),
-            "source": model["source"] if model else None,
-        })
-        return {"type": "control_response", "op": op, "ok": True, "stdout": stdout, "requestId": request_id}
-    if op == "visual_mode_set":
-        if not isinstance(parsed.get("enabled"), bool):
-            return {"type": "control_response", "op": op, "ok": False, "stderr": "visual_mode_set requires a boolean 'enabled'", "requestId": request_id}
-        requested = parsed["enabled"]
-        log_event("engine", "visual_mode_set", enabled=requested)
-        if not requested:
-            set_visual_mode_enabled(WORKSPACE_DIR, False)
-            return {"type": "control_response", "op": op, "ok": True, "requestId": request_id}
-        missing = missing_builtin_models(WORKSPACE_DIR)
-        if not missing:
-            set_visual_mode_enabled(WORKSPACE_DIR, True)
-            return {"type": "control_response", "op": op, "ok": True, "requestId": request_id}
-        # Per explicit instruction (2026-10-05): models are no longer
-        # bundled at install time -- turning this on for a persona that
-        # isn't downloaded yet starts fetching its two day-parity files
-        # (CarolineA/B or PeterA/B) now, over the SAME WS mechanism already
-        # built for a purchased model (visual_models_plugin.py), just
-        # pointed at BUILTIN_MODELS_BASE_URL. `enabled` isn't persisted
-        # true yet -- visual_model_download_done flips it once every
-        # needed file actually lands (see that handler below), so a user
-        # who closes the app mid-download doesn't end up with the toggle
-        # silently "on" over nothing.
-        # (2026-10-27) The same files are also fetched in the background at every start whether or not this toggle is on
-        # (visual_mode.BackgroundDownloads), so what the toggle asks for now may already be on its way: the toggle only
-        # takes over the files of this persona (it wants them first) and records that Visual Mode is to be switched on
-        # when they are all there (enableWhenReady).
-        log_event("engine", "visual_mode_builtin_download_needed", missing=missing)
-        problem = await builtin_space_problem(missing)
-        if problem:
-            if send is not None:
-                await send({"type": "visual_mode_config", "enabled": False, "modelPath": None})
-                await send(download_refused_message(problem))
-            return {"type": "control_response", "op": op, "ok": False, "stderr": problem, "requestId": request_id}
-        set_enable_when_ready(WORKSPACE_DIR, True)
-        for name in missing:
-            background_downloads.taken_over(name)
-            add_pending_builtin_download(WORKSPACE_DIR, name)
-            await trigger_builtin_download_now(name)
-        return {
-            "type": "control_response", "op": op, "ok": True,
-            "stdout": json.dumps({"downloading": missing}), "requestId": request_id,
-        }
     if op == "shutdown_sync":
-        # Best-effort: the WPF shell calls this before killing the backend
-        # process, which doesn't wait for a real answer -- this just gets
-        # the memory-backup nudge queued as fast as possible.
-        #
-        # Bug fix (2026-10-19), confirmed live from caroline.log: this used
-        # to go straight to primary_session().inject_proactive(...) -- the
-        # PRIMARY tab's own real, visible session. Since shutdown_sync never
-        # waits for the turn to finish (the process gets killed right after),
-        # this turn's own pending-turn file (durability.py, keyed on the
-        # PRIMARY tab id) was left populated on almost every single close --
-        # confirmed by 7 separate "resuming_unfinished_turn" log entries over
-        # the last 2 days, all tab_id "1", all this exact BACKUP_NUDGE text.
-        # Two confirmed consequences: (a) main.py's own "fresh launch ->
-        # greet" check a few hundred lines up reads peek_pending_turn for the
-        # PRIMARY tab and skips the greeting whenever it's truthy -- so the
-        # startup greeting silently stopped firing on almost every launch;
-        # (b) the resumed backup turn then ran as a REAL, visible-tab reply,
-        # bypassing deliver_relayed_reply's own check_background_relay_worth
-        # gate entirely (that gate only ever runs for a pseudo-tab's own
-        # result being RELAYED into a real tab -- see pseudo_tab.py's own
-        # _flush_pending_pseudo_turn), so a model reply that didn't say
-        # exactly [[NO_UPDATE]] reached the user's real chat unfiltered.
-        #
-        # Fixed by routing through the SAME pseudo-tab indirection
-        # _on_reminder_due already uses for the hourly version of this exact
-        # chore (see that function, a few hundred lines up) -- the pseudo
-        # session has its own, separate pending-turn file, so it never
-        # blocks the primary tab's own fresh-launch greeting, and its result
-        # (if the model ever does say something) is relayed through
-        # deliver_relayed_reply/check_background_relay_worth like every
-        # other background chore's output already is.
+        # The shell calls this before it ends the backend process; nothing has to be written first.
         log_event("engine", "shutdown_sync")
-        # 2026-10-26: the backup is done by code (app/vault_backup.py), no model turn; a short wait at most --
-        # the shell kills the process right after asking.
-        try:
-            await asyncio.wait_for(vault_backup.backup_now(WORKSPACE_DIR), 8.0)
-        except Exception as exc:  # noqa: BLE001 -- best effort
-            log_event("engine", "shutdown_sync_backup_failed", error=str(exc)[:200], error_type=type(exc).__name__)
         return {"type": "control_response", "op": op, "ok": True, "requestId": request_id}
     if op == "get_history":
         # Issue #4 (2026-10-24): the requesting tab's own transcript -- this used to
@@ -2820,28 +1428,6 @@ async def ws_endpoint(websocket: WebSocket) -> None:
     # separate hand-rolled "caroline_status: connected" the client had to
     # reconcile against everything else.
     await session._publish_status()
-
-    # Bug fix (2026-09-10): confirmed live -- this was never ported from
-    # server.ts at all (flagged as a known gap in the migration plan and
-    # never circled back to). Without it, VisualModeManager.Configure()
-    # (Windows/Caroline/VisualModeManager.cs) never runs, the render model
-    # never warms up, and EVERY Visual Mode attempt permanently falls back
-    # to plain audio (confirmed live: "HandleAudioAsync -- model not
-    # warmed (yet), signaling fallback." on 3/3 real TTS calls, even
-    # though visual_mode_is_enabled/resolve_model both correctly reported
-    # true). Sent once per backend-process lifetime, primary tab only --
-    # same scope as the startup greeting below, matches server.ts exactly
-    # (hasSentVisualModeConfig).
-    global _has_sent_visual_mode_config
-    if tab_id == PRIMARY_TAB_ID and not _has_sent_visual_mode_config:
-        _has_sent_visual_mode_config = True
-        vm_enabled = is_visual_mode_enabled(WORKSPACE_DIR)
-        vm_model = resolve_visual_model(WORKSPACE_DIR)
-        log_event("engine", "visual_mode_config_sent", enabled=vm_enabled, model_path=(vm_model or {}).get("modelPath"))
-        await websocket.send_json({"type": "visual_mode_config", "enabled": vm_enabled, "modelPath": (vm_model or {}).get("modelPath")})
-
-        # Downloads wait for a real window; asking the server for sizes must not hold up the connection.
-        _spawn_model_downloads(_start_model_downloads(websocket.send_json))
 
     # Per explicit instruction: Caroline must never come back up silently.
     # Fires once per backend-process lifetime, tied to the primary tab.
@@ -3089,7 +1675,6 @@ async def ws_endpoint(websocket: WebSocket) -> None:
             # fix for why). Cheap, always-useful visibility going forward.
             log_event("ws", "message_received", tab_id=tab_id, msg_type=msg_type, op=data.get("op") if msg_type == "control_request" else None)
             if msg_type == "user_message":
-                observe_user_message(WORKSPACE_DIR, tab_id, data.get("text", ""), bool(data.get("voice")), data.get("voiceTranscript"))
                 session.submit_or_try_small_model(data.get("text", ""), data.get("attachments") or [], bool(data.get("voice")))
             elif msg_type == "interrupt":
                 session.stop()
