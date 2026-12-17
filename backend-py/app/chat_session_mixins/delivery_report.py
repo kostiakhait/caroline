@@ -245,3 +245,43 @@ class DeliveryReportMixin:
             await self.send({"type": "sdk_message", "message": wire, "isVoice": False, "isDeliveryReport": True})
         except Exception as exc:  # noqa: BLE001
             log_event("engine", "delivery_report_failed", tab_id=self.tab_id, error=str(exc)[:200])
+
+    async def _check_refusal_and_maybe_retry(self) -> None:
+        """Per explicit instruction (2026-10-12): a separate concern from
+        _check_permission_guard (that one is about a missing user APPROVAL;
+        this one is about the assistant itself voluntarily declining the
+        user's actual task, on its own judgment -- a real incident the same
+        day: declining to modify/deploy its own permission-control code
+        unsupervised). Runs once, right after a real user turn finishes
+        with real visible text (see the ResultMessage call site and
+        _turn_last_visible_text's own docstring).
+
+        On a confirmed decline, automatically retries the SAME task once
+        through the SW-subscription small-model path (_start_small_model_
+        turn) -- a one-off hand-off for this task only, per explicit
+        instruction: no persisted chat_mode change, nothing reverted
+        afterward because nothing was changed. The declined Claude reply
+        the user already saw is left exactly as sent (not hidden) -- the
+        small-model's own answer simply follows it as a normal new turn.
+
+        Fail-open on any error/timeout/malformed response, same philosophy
+        as every other microagent check here: an infrastructure hiccup must
+        never be mistaken for a decline."""
+        text = self._turn_last_visible_text
+        self._turn_last_visible_text = None
+        if not text:
+            return
+        task = (self.last_real_user_question or "").strip()
+        if not task:
+            return
+        from app.plugins.voice_api import check_refusal_guard
+
+        try:
+            result = await check_refusal_guard(task, text)
+        except Exception as exc:
+            log_event("engine", "check_refusal_guard_failed", tab_id=self.tab_id, error=str(exc))
+            return
+        if result is None or not result["declined"]:
+            return
+        log_event("engine", "refusal_guard_retrying_via_sw", tab_id=self.tab_id, reason=result["reason"])
+        self._start_small_model_turn(task, [], True, self.turn_is_voice)
