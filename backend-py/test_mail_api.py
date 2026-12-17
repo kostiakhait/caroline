@@ -77,7 +77,7 @@ def test_removing_a_mailbox_keeps_its_note(tmp_path, monkeypatch):
 
     from app import wizard
 
-    async def notes():
+    async def notes(strict=False):
         return ["a@x.org", "b@x.org"]
 
     async def forget(address):
@@ -142,6 +142,21 @@ def test_folders_are_renamed_and_deleted_but_the_mailboxes_own_stay(page):
     assert client.post("/api/mail/folder-delete", json={"account": "a@x.org", "folder": "INBOX"}).status_code == 502
     assert client.post("/api/mail/folder-delete", json={"account": "a@x.org", "folder": "Nope"}).status_code == 502
     assert client.post("/api/mail/folder-rename", json={"account": "a@x.org", "folder": "Old", "to": "New"}).json() == {"ok": True}
-    assert client.post("/api/mail/folder-delete", json={"account": "a@x.org", "folder": "Old"}).json() == {"ok": True}
+    mail_api._state["counts"]["a@x.org"]["folders"].append("Other")
+    assert client.post("/api/mail/folder-delete", json={"account": "a@x.org", "folder": "Other"}).json() == {"ok": True}
     sent = [(c, p.get("path"), p.get("newPath")) for c, p in made if c in ("email:renameFolder", "email:deleteFolder")]
-    assert sent == [("email:renameFolder", "Old", "New"), ("email:deleteFolder", "Old", None)]
+    assert sent == [("email:renameFolder", "Old", "New"), ("email:deleteFolder", "Other", None)]
+
+
+def test_notes_not_up_yet_is_not_an_empty_mailbox_list(monkeypatch, tmp_path):
+    import asyncio
+
+    from app import wizard
+
+    async def down(strict=False):
+        raise RuntimeError("notes are starting")
+
+    monkeypatch.setattr(wizard, "_vault_mailboxes", down)
+    monkeypatch.setattr(mail_api, "WORKSPACE_DIR", str(tmp_path))
+    with pytest.raises(RuntimeError):
+        asyncio.run(mail_api._addresses())

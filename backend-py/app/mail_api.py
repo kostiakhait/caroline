@@ -78,7 +78,13 @@ async def _addresses() -> list[str]:
     from app import wizard
 
     local = [p.stem for p in (Path(WORKSPACE_DIR) / "email-accounts").glob("*.bin")]
-    return sorted({a.lower() for a in [*local, *await wizard._vault_mailboxes()] if "@" in a} - _hidden())
+    try:
+        vault = await wizard._vault_mailboxes(strict=True)
+    except Exception:  # noqa: BLE001 -- the notes are not up yet: the page asks again (nothing is remembered as "no mailboxes")
+        if not local:
+            raise
+        vault = []
+    return sorted({a.lower() for a in [*local, *vault] if "@" in a} - _hidden())
 
 
 async def _creds(address: str) -> dict[str, Any]:
@@ -363,6 +369,11 @@ async def remove(request: Request) -> Any:
     return {"ok": True}
 
 
+async def _refresh_one(address: str) -> None:
+    """Folders and counts of one mailbox again (after its folder changed); the others are not asked."""
+    _state["counts"][address] = await _server("email:listFolders", await _creds(address), counts=True)
+
+
 async def _own_folder(body: dict[str, Any]) -> tuple[str, str]:
     """(address, folder) of a folder the person may change: the special ones (inbox, sent, drafts, trash, junk) stay."""
     address, folder = str(body["account"]).lower(), str(body["folder"])
@@ -381,7 +392,7 @@ async def folder_delete(request: Request) -> Any:
     try:
         address, folder = await _own_folder(await request.json())
         await _server("email:deleteFolder", await _creds(address), path=folder)
-        _state["at"] = 0.0
+        await _refresh_one(address)
     except Exception as exc:  # noqa: BLE001
         return _fail(exc)
     return {"ok": True}
@@ -397,7 +408,7 @@ async def folder_rename(request: Request) -> Any:
         if not new or new == folder:
             raise ValueError("The new name is empty or the same")
         await _server("email:renameFolder", await _creds(address), path=folder, newPath=new)
-        _state["at"] = 0.0
+        await _refresh_one(address)
     except Exception as exc:  # noqa: BLE001
         return _fail(exc)
     return {"ok": True}
