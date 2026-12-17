@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import re
 import time
 from email.utils import parseaddr, parsedate_to_datetime
 from pathlib import Path
@@ -172,9 +173,28 @@ def _letter_id(account: str, folder: str, uid: Any) -> str:
 
 
 def _epoch(date: str | None) -> int:
+    """The Date header as seconds. Headers in the wild are often not by the book (a comment after the zone, "GMT+3", a date
+    without a weekday, an ISO date): each such form is read, so no letter falls to the bottom of the list as "1970"."""
+    text = re.sub(r"\([^)]*\)", " ", str(date or "")).strip()
+    zone = re.sub(r"\b(?:GMT|UTC)([+-])(\d{1,2})(?::?(\d{2}))?\b", lambda m: "%s%02d%s" % (m.group(1), int(m.group(2)), m.group(3) or "00"), text)
+    for candidate in (zone, text):
+        try:
+            return int(parsedate_to_datetime(candidate).timestamp())
+        except (TypeError, ValueError, OverflowError, IndexError):
+            pass
     try:
-        return int(parsedate_to_datetime(date).timestamp())
-    except (TypeError, ValueError, OverflowError):
+        from datetime import datetime, timezone
+
+        value = datetime.fromisoformat(text.replace("Z", "+00:00"))
+        return int((value if value.tzinfo else value.replace(tzinfo=timezone.utc)).timestamp())
+    except ValueError:
+        return 0
+
+
+def _uid_of(letter_id: str) -> int:
+    try:
+        return int(json.loads(letter_id)[2])
+    except (ValueError, IndexError, TypeError):
         return 0
 
 
@@ -293,7 +313,8 @@ async def letters(request: Request) -> Any:
             raise errors[0]
     except Exception as exc:  # noqa: BLE001
         return _fail(exc)
-    found.sort(key=lambda m: m["date"], reverse=True)
+    # newest first; letters of one mailbox with equal or unreadable dates keep the order of their uids (a bigger uid came later)
+    found.sort(key=lambda m: (m["date"], _uid_of(m["id"])), reverse=True)
     return {"letters": found, "cursor": following}
 
 

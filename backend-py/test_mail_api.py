@@ -178,3 +178,15 @@ def test_order_and_transfer(page, monkeypatch, tmp_path):
     sent = [c for c, _ in made if c in ("email:getRaw", "email:upload", "email:deleteMessage")]
     assert sent == ["email:getRaw", "email:upload", "email:deleteMessage"]
     assert client.post("/api/mail/transfer", json={"letter": letter, "account": "b@x.org", "folder": "Nope"}).status_code == 502
+
+
+def test_dates_as_they_come_in_the_wild_are_all_read():
+    from app.mail_api import _epoch, _uid_of
+
+    base = _epoch("Wed, 16 Dec 2026 10:00:00 +0000")
+    assert base > 0
+    for text in ("Wed, 16 Dec 2026 10:00:00 +0000 (UTC)", "Wed, 16 Dec 2026 13:00:00 +0300 (MSK)", "Wed, 16 Dec 2026 13:00:00 GMT+3",
+                 "16 Dec 2026 10:00:00 +0000", "2026-12-16T10:00:00Z", "2026-12-16 10:00:00+00:00"):
+        assert abs(_epoch(text) - base) < 1, text
+    assert _epoch("") == 0 and _epoch(None) == 0 and _epoch("nonsense") == 0
+    assert _uid_of('["a", "INBOX", "12"]') == 12 and _uid_of("x") == 0
