@@ -164,6 +164,28 @@ def approval_window(entries: list[dict[str, Any]], body: str, sent_ms: int = 0) 
 ANSWERS_JUDGED = 8
 
 
+def exchange_after(entries: list[dict[str, Any]], shown: dict[str, Any], answers: list[str]) -> list[str]:
+    """The judged answers together with what the assistant showed around them, each line with who said it, oldest first.
+
+    2026-12-17, live: to the shown draft the owner answered, the assistant asked "or send it from <number>?", he said
+    "Send from <number>" -- and the judge, who saw his words without her question, took his choice for a new demand."""
+    users = [i for i, e in enumerate(entries) if e.get("role") == dialogue_log.USER]
+    if not answers or len(users) < len(answers):
+        return [f"USER: {a}" for a in answers]
+    start = users[-len(answers)]
+    draft = next((i for i, e in enumerate(entries) if e is shown), start)
+    while start - 1 > draft and entries[start - 1].get("role") != dialogue_log.USER:
+        start -= 1   # what she added between the draft and his first answer
+    lines: list[str] = []
+    for entry in entries[start:]:
+        text = str(entry.get("text") or "")
+        if entry.get("role") == dialogue_log.USER:
+            lines.append(f"USER: {text}")
+        elif entry.get("role") == dialogue_log.ASSISTANT and entry.get("kind") in (dialogue_log.SHOWN, dialogue_log.REPORT):
+            lines.append(f"ASSISTANT: {text[:1500]}")
+    return lines
+
+
 def missing_reason(body: str, shown: Optional[dict[str, Any]], answers: list[str], approved: bool) -> Optional[str]:
     """None when the send may go. Otherwise one sentence for the model, saying exactly what is missing."""
     if not body:

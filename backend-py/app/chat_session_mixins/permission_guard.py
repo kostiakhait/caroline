@@ -554,8 +554,9 @@ class PermissionGuardMixin:
         shown, answers = gate.approval_window(entries, body, sent_ms)
         if not shown or not answers:
             return False
+        judged = answers[-gate.ANSWERS_JUDGED:]
         return await check_shown_approval(
-            shown.get("text") or "", answers[-gate.ANSWERS_JUDGED:], gate.call_text(tool_name, args),
+            shown.get("text") or "", judged, gate.call_text(tool_name, args), gate.exchange_after(entries, shown, judged),
         )
 
     async def _covered_by_permissions(self, tool_name: str, args: dict[str, Any]) -> bool:
@@ -603,8 +604,10 @@ class PermissionGuardMixin:
                 shown, answers = gate.approval_window(entries, body, action_ledger.last_sent_ms(tab_profile.state_dir(self.workspace_dir, self.tab_id), body, gate.normalize))
                 approved = False
                 if shown and answers:
+                    judged = answers[-gate.ANSWERS_JUDGED:]
                     approved = await check_shown_approval(
-                        shown.get("text") or "", answers[-gate.ANSWERS_JUDGED:], gate.call_text(tool_name, args),
+                        shown.get("text") or "", judged, gate.call_text(tool_name, args),
+                        gate.exchange_after(entries, shown, judged),
                     )
                 reason = gate.missing_reason(body, shown, answers, approved)
                 if approved and reason is None:

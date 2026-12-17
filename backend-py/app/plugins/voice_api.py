@@ -1072,14 +1072,16 @@ async def _run_local_microagent(agent_name: str, agent_module: str, agent_input:
     return await asyncio.to_thread(run_timed, runtime, agent_name, agent_input, context, time.monotonic())
 
 
-async def check_shown_approval(shown: str, answers: list[str], call: str) -> bool:
+async def check_shown_approval(shown: str, answers: list[str], call: str, exchange: list[str] | None = None) -> bool:
     """Whether the user's words after a shown draft are a go for this very send (app/microagents/send_approval.py).
+    `exchange`: the same answers with the assistant's messages among them (own_identity_gate.exchange_after).
     Fail-closed: anything but a clear yes is False."""
     from app.microagents.send_approval import SHOWN
 
     try:
         result = await _run_local_microagent(SHOWN, "app.microagents.send_approval",
-                                             {"shown": shown, "answers": answers, "call": call})
+                                             {"shown": shown, "answers": answers, "call": call,
+                                              "exchange": exchange or [f"USER: {a}" for a in answers]})
     except Exception as exc:  # noqa: BLE001
         log_event("plugin:voice", "check_shown_approval_failed", error=str(exc)[:200])
         return False

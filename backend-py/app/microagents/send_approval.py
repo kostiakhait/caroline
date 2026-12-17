@@ -26,7 +26,7 @@ def _object(properties: dict, required: Optional[List[str]] = None) -> dict:
 
 
 _SHOWN_PROMPT = (
-    "An AI assistant showed its user a draft of an outgoing message. The user then wrote the messages below. The "
+    "An AI assistant showed its user a draft of an outgoing message. What was said after it is below. The "
     "assistant is now about to run the send call below. May it?\n\n"
     "Decide by the user's LATEST word on this draft:\n"
     '- "yes": an unconditional go for sending it exactly as shown: same text, sender, recipients, copies, subject.\n'
@@ -39,16 +39,24 @@ _SHOWN_PROMPT = (
     "not withdraw it.\n"
     "A short go such as \"ok, send\" to the draft is \"yes\". Names in the draft where the call has addresses, the "
     "assistant's own remarks around the draft, and markup are not differences.\n"
+    "Only the USER lines give or refuse a go. The ASSISTANT lines only show what he was answering; her words are never "
+    "a yes, and what she offered counts only once he chose it.\n"
+    "Not a change (write it in `choice`, never in `changes`): with the text as shown, the user picks one of the options the assistant "
+    "offered or asked about after the draft (which number, SIM or mailbox to send from, which address of the same "
+    "person), or says which of his own phone numbers it goes from when the draft named none. An order to send with "
+    "that choice (\"send from <number>\") is \"yes\" when the call has exactly the latest choice, and \"changes\" when it "
+    "has another. An earlier wish the assistant said is impossible is replaced by his later choice.\n"
     'Also "changes" when the send call differs from what was shown or from what the user said: another sending '
     "mailbox or account, other recipients or copies.\n"
-    "In the call, `address`/`from` is the mailbox it goes from; `account` \"owner\" is the user's own account, "
+    "In the call, `address`/`from` is the mailbox it goes from, `fromNumber` the phone number; `account` \"owner\" is the user's own account, "
     "\"self\" the assistant's.\n\n"
-    "First write in `changes` what the user asks to change, in a few words (\"\" when nothing): even one small "
+    "First write in `choice` the option the user picked, as defined above (\"\" when none). Then write in `changes` "
+    "what else the user asks to change, in a few words (\"\" when nothing is left besides the choice): even one small "
     "addition makes the decision \"changes\", however the message begins.\n"
     'In `words` copy, character for character, the user\'s words that decide ("" when none do).\n\n'
-    "SHOWN TO THE USER:\n<<<\n{shown}\n>>>\n\nTHE USER'S MESSAGES AFTER IT (oldest first):\n<<<\n{answers}\n>>>\n\n"
+    "SHOWN TO THE USER:\n<<<\n{shown}\n>>>\n\nWHAT WAS SAID AFTER IT (oldest first):\n<<<\n{exchange}\n>>>\n\n"
     "THE SEND CALL:\n<<<\n{call}\n>>>\n\n"
-    'Reply with JSON: {{"changes": "", "decision": "yes|changes|no|unclear", "words": "..."}}'
+    'Reply with JSON: {{"choice": "", "changes": "", "decision": "yes|changes|no|unclear", "words": "..."}}'
 )
 
 _ASKED_PROMPT = (
@@ -65,7 +73,7 @@ _ASKED_PROMPT = (
 
 
 def prompt_shown(input: Any, context: Any) -> str:
-    return _SHOWN_PROMPT.format(shown=input["shown"], answers="\n---\n".join(input["answers"]), call=input["call"])
+    return _SHOWN_PROMPT.format(shown=input["shown"], exchange="\n---\n".join(input["exchange"]), call=input["call"])
 
 
 def verify_shown(input: Any, output: Any) -> Optional[str]:
@@ -94,8 +102,9 @@ def llm_agents() -> List["M.Agent"]:
     return [
         M.Agent(
             SHOWN, "1", "Whether the user's answer to a shown draft is a go for this very send.",
-            input_schema=_object({"shown": _STRING, "answers": strings, "call": _STRING}),
-            output_schema=_object({"changes": _STRING, "decision": _STRING, "words": _STRING}),
+            input_schema=_object({"shown": _STRING, "answers": strings, "exchange": strings, "call": _STRING}),
+            output_schema=_object({"choice": _STRING, "changes": _STRING, "decision": _STRING, "words": _STRING},
+                                  required=["changes", "decision", "words"]),
             build_prompt=prompt_shown, verify=verify_shown,
         ),
         M.Agent(

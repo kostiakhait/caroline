@@ -126,7 +126,7 @@ def test_a_draft_waiting_for_its_answer_is_held_without_a_model(session, monkeyp
 def _judge_shown(monkeypatch, approved):
     seen = []
 
-    async def check(shown, answers, call):
+    async def check(shown, answers, call, exchange=None):
         seen.append(answers)
         return approved
 
@@ -162,3 +162,26 @@ def test_a_text_never_shown_is_held_without_asking_about_a_yes(session, monkeypa
     seen = _judge_shown(monkeypatch, True)
     _say(session, dialogue_log.ASSISTANT, "Shall I send a second letter?", dialogue_log.SHOWN)
     assert run(session._unanswered_question_reason("email_send", ARGS)) and not seen
+
+
+def test_the_judge_sees_the_question_the_owner_answered(session, monkeypatch):
+    """2026-12-17: "Send from <number>" answered her own question, which the judge was not shown."""
+    seen = []
+
+    async def fake(name, module, agent_input):
+        seen.append(agent_input)
+        return {"status": "ok", "output": {"decision": "yes", "words": "Send from 222", "changes": ""}}
+
+    monkeypatch.setattr(voice_api, "_run_local_microagent", fake)
+    _say(session, dialogue_log.USER, "write to him")
+    _say(session, dialogue_log.ASSISTANT, "> Hello", dialogue_log.SHOWN)
+    _say(session, dialogue_log.USER, "Yes, from 111 if possible")
+    _say(session, dialogue_log.ASSISTANT, "111 is not connected. Or send from 222?", dialogue_log.SHOWN)
+    _say(session, dialogue_log.ASSISTANT, "hidden thought", dialogue_log.WITHHELD)
+    _say(session, dialogue_log.USER, "Send from 222")
+    entries = dialogue_log.read_entries(session.workspace_dir, "2")
+    assert run(session._said_yes_to_shown(entries, "companion_sms_send", {"to": "333", "text": "Hello", "fromNumber": "222"}))
+    assert seen[0]["exchange"] == ["USER: Yes, from 111 if possible", "ASSISTANT: 111 is not connected. Or send from 222?",
+                                   "USER: Send from 222"]
+    assert seen[0]["answers"] == ["Yes, from 111 if possible", "Send from 222"]
+    assert "Or send from 222?" in sa.prompt_shown(seen[0], None)
