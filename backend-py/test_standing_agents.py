@@ -15,7 +15,6 @@ import pytest
 
 from app import agent_claims, permission_policy, pseudo_tab, standing_agents
 from app import workspace_dir as ws
-from app.plugins import scheduler_plugin
 
 
 class FakeSession:
@@ -55,7 +54,6 @@ class Target:
 @pytest.fixture
 def env(tmp_path, monkeypatch):
     monkeypatch.setattr(ws, "WORKSPACE_DIR", str(tmp_path))
-    monkeypatch.setattr(scheduler_plugin, "WORKSPACE_DIR", str(tmp_path))
     created: list[FakeSession] = []
 
     async def fake_start(real_tab_id, pseudo_id, get_target_session):
@@ -66,8 +64,6 @@ def env(tmp_path, monkeypatch):
     monkeypatch.setattr(pseudo_tab, "_start_pseudo_session", fake_start)
     monkeypatch.setattr(pseudo_tab, "sync_pseudo_tab_engine", lambda *a: None)
     monkeypatch.setattr(pseudo_tab, "clear_tab_session_id", lambda *a, **k: None)
-    monkeypatch.setattr(pseudo_tab, "_mark_awaiting_retry", lambda *a: None)
-    monkeypatch.setattr(pseudo_tab, "_remember_last_report", lambda *a: None)
     from app import memory_turns
     monkeypatch.setattr(memory_turns, "start_service_turn", lambda *a: None)
     target = Target()
@@ -224,51 +220,6 @@ def write_reminder(rid, due):
                                        "priority": "priority", "cron": "0 0 * * * *", "eventType": "user", "tabId": "1"}])
 
 
-@pytest.mark.parametrize("case", ["running", "waiting_on_cap", "restart_after"])
-def test_stop_everything_cuts_agents_and_reminders_and_starts_nothing(env, case):
-    async def run():
-        a = standing_agents.create("Task", "t")
-        await tick_until_round(a["id"], env["sessions"])
-        write_reminder("rem1", datetime.now().astimezone())
-        pseudo_tab.get_or_create_pseudo_session_sync("1", "rem1", lambda _t: None)
-        await settle()
-        rem = pseudo_tab._pseudo_sessions[pseudo_tab.pseudo_tab_id("1", "rem1")]
-        rem.inject_proactive("reminder turn")
-        if case == "waiting_on_cap":
-            for s in env["sessions"]:
-                s.one_shot_followup_timer = object()
-        counted = sum(len(s.turns) for s in env["sessions"]), len(env["sessions"])
-        killed = standing_agents.stop_everything()
-        assert killed == {"agents": 1, "reminders": 1}
-        assert all(s.stopped and s.disposed for s in env["sessions"])
-        if case == "restart_after":
-            restart()
-        for _ in range(3):
-            await standing_agents.tick()
-            await settle()
-        assert pseudo_tab.get_or_create_pseudo_session_sync("1", "rem1", lambda _t: None) is None   # the due check gets nothing
-        assert (sum(len(s.turns) for s in env["sessions"]), len(env["sessions"])) == counted
-        assert standing_agents.load(a["id"]) is not None                                         # nothing deleted
-        assert [r for r in scheduler_plugin._load_reminders() if r["id"] == "rem1"][0].get("awaitingRetry")
-        standing_agents.resume_everything()
-        await tick_until_round(a["id"], env["sessions"])
-        assert "go on from the point" in env["sessions"][-1].turns[-1]
-    asyncio.run(run())
-
-
-def test_cancel_reminder_cuts_its_running_firing(env):
-    async def run():
-        write_reminder("rem2", datetime.now().astimezone())
-        pseudo_tab.get_or_create_pseudo_session_sync("1", "rem2", lambda _t: None)
-        await settle()
-        session = pseudo_tab._pseudo_sessions[pseudo_tab.pseudo_tab_id("1", "rem2")]
-        session.api_retry_timer = object()                    # waiting out the cap with its 90 s retry
-        await scheduler_plugin.cancel_reminder({"id": "rem2"}, None)
-        assert session.stopped and session.disposed and session.api_retry_timer is None
-        assert pseudo_tab.get_or_create_pseudo_session_sync("1", "rem2", lambda _t: None) is None
-    asyncio.run(run())
-
-
 def test_a_finished_agent_and_its_children_are_removed(env):
     async def run():
         a = standing_agents.create("Do it once", "once")
@@ -290,19 +241,6 @@ def test_a_correction_reaches_the_agent_in_a_round_of_its_own_and_stays_in_its_b
         assert "correction: pause until Monday" in turn and "pause until Monday" in turn.split("CORRECTIONS")[1]
         assert standing_agents.load(a["id"])["corrections"][0]["text"] == "pause until Monday"
         assert standing_agents.load(a["id"])["pendingWake"] == []
-    asyncio.run(run())
-
-
-def test_the_list_shows_every_agent_and_reminder_with_its_spend(env):
-    async def run():
-        a = standing_agents.create("Task", "t")
-        standing_agents.create("Sub", "sub", parent=a["id"])
-        write_reminder("rem3", datetime.now().astimezone() + timedelta(hours=1))
-        await tick_until_round(a["id"], env["sessions"])
-        await result(a["id"], cost=0.5)
-        text = standing_agents.overview()
-        assert f"agent {a['id']}" in text and "  - agent" in text and "reminder rem3" in text
-        assert "1 rounds, 800 PIA ($0.50)" in text                # 0.5 USD x 1.6 x 1000
     asyncio.run(run())
 
 

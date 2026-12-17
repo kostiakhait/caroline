@@ -6,7 +6,6 @@ Kinds -- the source, and what "changed" means:
   file    one file: size and modification time
   folder  a folder tree: names, sizes and modification times
   git     a repository, local path or URL: the commit the branch (default HEAD) is at
-  mail    a mailbox (the address, with its saved credentials; extra.query narrows it): the highest message uid
 
 Nothing secret is kept in a watch: a mailbox's password is filled in again from Caroline's saved credentials at
 every poll (as the reply watch does)."""
@@ -22,7 +21,7 @@ from typing import Any
 
 from app.logging_setup import log_event
 
-KINDS = ("url", "file", "folder", "git", "mail")
+KINDS = ("url", "file", "folder", "git")
 URL_MAX_BYTES = 2_000_000
 FOLDER_MAX_ENTRIES = 20000
 POLL_TIMEOUT_S = 30
@@ -84,15 +83,6 @@ async def _digest_git(target: str, extra: dict[str, Any]) -> str:
     return out.decode("utf-8", "replace").split()[0] if out.strip() else ""
 
 
-async def _digest_mail(target: str, extra: dict[str, Any]) -> str:
-    from app.plugins import email_credentials
-    from app.plugins.email_plugin import email_latest_uid
-    creds = await email_credentials.fill({"address": target})
-    uid = await email_latest_uid(creds["address"], creds["password"], creds.get("imapHost"), query=extra.get("query") or None,
-                                 creds=creds)
-    return str(uid)
-
-
 async def digest(kind: str, target: str, extra: dict[str, Any]) -> str:
     if kind == "url":
         return await _digest_url(target, extra)
@@ -102,8 +92,6 @@ async def digest(kind: str, target: str, extra: dict[str, Any]) -> str:
         return await asyncio.to_thread(_digest_folder, target, extra)
     if kind == "git":
         return await _digest_git(target, extra)
-    if kind == "mail":
-        return await _digest_mail(target, extra)
     raise ValueError(f"unknown watch kind {kind}")
 
 

@@ -24,7 +24,7 @@ import shutil
 import threading
 import time
 import uuid
-from datetime import datetime, timezone
+from datetime import datetime
 from pathlib import Path
 from typing import Any, Callable
 
@@ -237,11 +237,11 @@ def set_run(agent_id: str, mode: str, *, cron: str | None = None, wake_at_iso: s
         run = rec["run"]
         run["mode"] = mode
         if mode == "cron":
-            from app.plugins.scheduler_plugin import _Cron  # local: the scheduler's own 6-field cron
+            from app.cron import Cron
             if not cron:
                 raise ValueError("cron mode needs a cron expression (6 fields: second minute hour day month weekday)")
             run["cron"] = cron
-            run["nextDueIso"] = _iso(_Cron(cron).next_after(_now()))
+            run["nextDueIso"] = _iso(Cron(cron).next_after(_now()))
         else:
             run["cron"] = None
             run["nextDueIso"] = None
@@ -287,27 +287,16 @@ def remove_watch(agent_id: str, watch_id: str) -> bool:
 
 # ---------------------------------------------------------------- the gate and the stop
 
-def _is_reminder(activity_id: str) -> bool:
-    try:
-        from app.plugins.scheduler_plugin import _load_reminders
-        return any(r.get("id") == activity_id for r in _load_reminders())
-    except Exception:  # noqa: BLE001
-        return False
-
-
 def blocked(activity_id: str) -> bool:
     """True when this activity must not run now. Installed as pseudo_tab's gate, so it covers every start and every
     late event. Other background activities (a sub-agent's report, the shutdown backup) are not its concern."""
     if is_agent_activity(activity_id):
         return stopped() or load(activity_id) is None
-    from app.reminder_tombstones import cancelled_ids
-    if activity_id in cancelled_ids(str(_ws.WORKSPACE_DIR)):
-        return True
-    return stopped() and _is_reminder(activity_id)
+    return False
 
 
 def kill_activity(activity_id: str) -> int:
-    """Cuts off what an agent or a reminder is running right now (see pseudo_tab.kill_activity)."""
+    """Cuts off what an agent is running right now (see pseudo_tab.kill_activity)."""
     if is_agent_activity(activity_id):
         _running.pop(activity_id, None)
     return pseudo_tab.kill_activity(activity_id)
@@ -330,47 +319,21 @@ def delete(agent_id: str) -> list[str]:
     for aid in ids:
         kill_activity(aid)
         agent_claims.release_all(aid)
-        _cancel_reminders_of(aid)
         _lost_ticks.pop(aid, None)
         shutil.rmtree(_dir(aid), ignore_errors=True)
     log_event("engine", "standing_agents_deleted", ids=ids)
     return ids
 
 
-def _cancel_reminders_of(agent_id: str) -> None:
-    """Reminders an agent scheduled itself carry its pseudo tab id as their tab."""
-    try:
-        from app.plugins import scheduler_plugin
-        from app.reminder_tombstones import mark_cancelled
-        reminders = scheduler_plugin._load_reminders()
-        mine = [r for r in reminders if f"{pseudo_tab._PSEUDO_MARKER}{agent_id}" in str(r.get("tabId"))]
-        if mine:
-            scheduler_plugin._save_reminders([r for r in reminders if r not in mine])
-            for r in mine:
-                mark_cancelled(str(scheduler_plugin.WORKSPACE_DIR), r["id"])
-                pseudo_tab.kill_activity(r["id"])
-    except Exception as exc:  # noqa: BLE001
-        log_event("engine", "standing_agent_reminder_cancel_failed", agent_id=agent_id, error=str(exc)[:200])
-
-
 def stop_everything() -> dict[str, int]:
-    """Stop everything: every running agent round and reminder is cut off now and nothing starts until
-    resume_everything. Nothing is deleted. An agent's record keeps where it was (resumed from there); an interrupted
-    reminder is marked to run once more when everything goes on."""
+    """Stop everything: every running agent round is cut off now and nothing starts until resume_everything. Nothing is
+    deleted. An agent's record keeps where it was (resumed from there)."""
     _set_stopped(True)
-    killed = {"agents": 0, "reminders": 0}
+    killed = {"agents": 0}
     for activity_id in pseudo_tab.live_activity_ids():
         if is_agent_activity(activity_id):
             kill_activity(activity_id)
             killed["agents"] += 1
-        elif _is_reminder(activity_id):
-            try:
-                from app.plugins.scheduler_plugin import set_reminder_awaiting_retry
-                set_reminder_awaiting_retry(activity_id, True)
-            except Exception as exc:  # noqa: BLE001
-                log_event("engine", "stop_everything_mark_failed", activity_id=activity_id, error=str(exc)[:200])
-            kill_activity(activity_id)
-            killed["reminders"] += 1
     _running.clear()
     log_event("engine", "stop_everything", **killed)
     return killed
@@ -460,7 +423,7 @@ def note_charge(tab_id: str | None, cost_usd: float, amount_pia: float) -> None:
     if not tab_id or not pseudo_tab.is_pseudo_tab_id(tab_id):
         return
     activity_id = pseudo_tab.activity_id_from_pseudo(tab_id)
-    if is_agent_activity(activity_id) or _is_reminder(activity_id):
+    if is_agent_activity(activity_id):
         _add_spend(activity_id, usd=cost_usd, pia=amount_pia)
 
 
@@ -532,8 +495,8 @@ def _start_round(rec: dict[str, Any], reasons: list[str], resume: bool) -> bool:
         rec["progress"]["startedAtIso"] = _iso()
         rec["pendingWake"] = []
         if rec["run"]["mode"] == "cron" and rec["run"].get("cron"):
-            from app.plugins.scheduler_plugin import _Cron
-            rec["run"]["nextDueIso"] = _iso(_Cron(rec["run"]["cron"]).next_after(_now()))
+            from app.cron import Cron
+            rec["run"]["nextDueIso"] = _iso(Cron(rec["run"]["cron"]).next_after(_now()))
         save(rec)
     memory_turns.start_service_turn(pseudo.tab_id)
     pseudo_tab.set_pseudo_turn_task(pseudo.tab_id, f"standing agent \"{rec['title']}\": {rec['brief'][:300]}")
@@ -548,8 +511,6 @@ def on_round_result(activity_id: str, message: dict[str, Any]) -> None:
     """A round's turn ended (pseudo_tab calls this after the reply was relayed): spend, the record, a failed round
     reported once, the finish carried out."""
     if not is_agent_activity(activity_id):
-        if _is_reminder(activity_id):
-            note_round(activity_id, message.get("total_cost_usd"))
         return
     rec = load(activity_id)
     note_round(activity_id, message.get("total_cost_usd"))
@@ -725,16 +686,7 @@ def overview() -> str:
     for parent in by_parent:  # an agent whose creator is gone is still listed
         if parent is not None and parent not in roots:
             walk(parent, 0)
-    try:
-        from app.plugins.scheduler_plugin import _load_reminders
-        for r in _load_reminders():
-            if r.get("fired") or r.get("kind") == "vault-backup-hourly":
-                continue
-            when = f"cron {r['cron']}, next {r['dueAtIso']}" if r.get("cron") else f"once at {r['dueAtIso']}"
-            lines.append(f"- reminder {r['id']}: {when}; spent {spend(r['id'])}; {str(r.get('note'))[:100]}")
-    except Exception as exc:  # noqa: BLE001
-        log_event("engine", "overview_reminders_failed", error=str(exc)[:200])
-    return "\n".join(lines) if lines else "No standing agents and no reminders."
+    return "\n".join(lines) if lines else "No standing agents."
 
 
 def overview_rows() -> dict[str, Any]:
@@ -774,31 +726,5 @@ def overview_rows() -> dict[str, Any]:
             "mode": run["mode"], "cron": run.get("cron"), "next": run.get("nextDueIso"), "pausedUntil": run.get("pausedUntilIso"),
             "round": a["progress"]["round"], "step": a["progress"].get("step") or "", "spend": spend(a["id"]),
         })
-    try:
-        from app.plugins.scheduler_plugin import _load_reminders
-        for r in _load_reminders():
-            if r.get("fired") or r.get("kind") == "vault-backup-hourly":
-                continue
-            rows.append({"kind": "reminder", "id": r["id"], "title": str(r.get("note") or "")[:120], "depth": 0,
-                         "mode": "cron" if r.get("cron") else "once", "cron": r.get("cron"), "next": r.get("dueAtIso"),
-                         "state": "round" if pseudo_tab.has_activity_session(r["id"]) else "waiting", "spend": spend(r["id"])})
-    except Exception as exc:  # noqa: BLE001
-        log_event("engine", "overview_rows_reminders_failed", error=str(exc)[:200])
     total = {"pia": round(sum(r["spend"]["pia"] for r in rows), 2), "usd": round(sum(r["spend"]["usd"] for r in rows), 4)}
     return {"stopped": stopped(), "rows": rows, "total": total}
-
-
-def cancel_reminder_now(reminder_id: str) -> bool:
-    """Delete for a reminder from the interface: the same path as the cancel_reminder tool."""
-    from app.event_memory import forget_event_by_reminder_id
-    from app.plugins import scheduler_plugin
-    from app.reminder_tombstones import mark_cancelled
-    before = scheduler_plugin._load_reminders()
-    after = [r for r in before if r.get("id") != reminder_id]
-    mark_cancelled(str(scheduler_plugin.WORKSPACE_DIR), reminder_id)
-    scheduler_plugin._save_reminders(after)
-    pseudo_tab.kill_activity(reminder_id)
-    if len(after) < len(before):
-        forget_event_by_reminder_id(str(scheduler_plugin.WORKSPACE_DIR), reminder_id)
-        return True
-    return False

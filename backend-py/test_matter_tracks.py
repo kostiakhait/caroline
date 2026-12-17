@@ -192,36 +192,6 @@ class _StopTab:
         self.tab = t
 
 
-def test_the_owners_stop_leaves_nothing_to_start_again_by_itself(tmp_path, monkeypatch):
-    """2026-12-01, owner: "Нажатие кнопки STOP означает СТОП, повторный запуск этих же задач возможен только с указания
-    владельца"."""
-    import time as _time
-
-    from app.plugins import scheduler_plugin as sp
-
-    ws, tab = str(tmp_path), "s1"
-    monkeypatch.setattr(sp, "_schedule_path", lambda: tmp_path / "schedule.json")
-    monkeypatch.setattr(sp, "WORKSPACE_DIR", ws, raising=False)
-    started = _time.time() * 1000 - 60_000
-    from datetime import datetime, timedelta
-    now = datetime.now().astimezone()
-    sp._save_reminders([
-        {"id": "own", "tabId": tab, "createdAtIso": now.isoformat(), "dueAtIso": (now + timedelta(hours=1)).isoformat(), "note": "check again"},
-        {"id": "older", "tabId": tab, "createdAtIso": (now - timedelta(days=1)).isoformat(), "dueAtIso": (now + timedelta(hours=1)).isoformat(), "note": "owner asked"},
-        {"id": "daily", "tabId": tab, "createdAtIso": now.isoformat(), "cron": "0 0 9 * * *", "note": "mail sweep"},
-    ])
-    durability.save_pending_turn(ws, tab, "the stopped task", [])
-    (tmp_path / f"pending-operations-{tab}.json").write_text("{}", encoding="utf-8")
-    memory_advisor._split_parts[tab] = [{"text": "second task"}]
-    t = _StopTab(ws, tab, turn_pending=True, turn_started_ms=started).tab
-    monkeypatch.setattr(t, "_force_stop_client", lambda: None, raising=False)
-    t.stop()
-    assert durability.peek_pending_turn(ws, tab) is None
-    assert not (tmp_path / f"pending-operations-{tab}.json").exists()
-    assert t.funds_blocked_queued_turns == [] and not memory_advisor.take_split_parts(tab)
-    assert [r["id"] for r in sp._load_reminders()] == ["older", "daily"]
-
-
 def test_carolines_own_stop_keeps_the_turn_to_start_again(tmp_path):
     ws, tab = str(tmp_path), "s2"
     durability.save_pending_turn(ws, tab, "a task stopped for the memory service", [])

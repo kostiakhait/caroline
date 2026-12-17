@@ -26,7 +26,6 @@ from app.chat_session_mixins import (
     StatusConnMixin,
     RetryReconnectMixin,
     DialogueTranscriptMixin,
-    ReplyWatchMixin,
     WatchdogMixin,
     CompactionMixin,
     # edition:cut claude model ladder
@@ -49,7 +48,6 @@ class ChatSession(
     StatusConnMixin,
     RetryReconnectMixin,
     DialogueTranscriptMixin,
-    ReplyWatchMixin,
     WatchdogMixin,
     CompactionMixin,
     # edition:cut claude model ladder

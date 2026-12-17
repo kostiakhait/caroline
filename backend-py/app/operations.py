@@ -38,7 +38,7 @@ from app.durability import clear_pending_operation, save_pending_operation
 from app.logging_setup import log_event
 from app.file_facts import file_transfers_in
 from app.session_context import (check_file_transfer, check_send_action, get_action_closer, get_inject_proactive, get_permission_block,
-                                 get_reply_watch, get_tab_id, has_permission_block, note_send_identity, send_was_own)
+                                 get_tab_id, has_permission_block, note_send_identity, send_was_own)
 from app.workspace_dir import WORKSPACE_DIR
 
 # How long dispatch() waits before giving up on returning a "done" result
@@ -187,23 +187,6 @@ def cap_internal_text(text: str, workspace_dir: str | None = None) -> str:
             + f"\n[... {len(stripped) - INTERNAL_TEXT_MAX_CHARS} more characters cut: an internal note is at most "
             f"{INTERNAL_TEXT_MAX_CHARS} characters.{note}]")
 
-# Per explicit instruction (2026-10-12): every tool whose successful
-# completion means "Caroline just sent a message on a channel" -- the hook
-# point for the reply-expected auto-checker (see session_context.py's
-# register_reply_watch and chat_session.py's _on_outbound_message_sent).
-# Named here, the one place both engines' tool calls already funnel
-# through, rather than threading a call into each plugin's own send
-# handler individually.
-REPLY_WATCH_CHANNEL_BY_TOOL = {
-    "email_send": "email",
-    "email_send_reply": "email",
-    "discord_send_message": "discord",
-    "delta_send_message": "delta",
-    "signal_send_message": "signal",
-    "slack_send_message": "slack",
-    "telegram_send_message": "telegram",
-    "whatsapp_send_message": "whatsapp",
-}
 
 ReportProgress = Callable[[Any], None]
 ToolHandler = Callable[[dict[str, Any], ReportProgress], Awaitable[dict[str, Any]]]
@@ -449,16 +432,11 @@ async def dispatch(
             result = await handler(args, report_progress)
             op.status = "done"
             op.result = result
-            channel = REPLY_WATCH_CHANNEL_BY_TOOL.get(tool_name)
-            if channel:
-                watch = get_reply_watch(tab_id)
-                if watch:
-                    watch(channel, args, result)
             # Per explicit instruction (2026-10-18), the action-boundary
             # tracking system's point 2: the operation an earlier
             # register_send_action_guard call (_check_action_before_send)
             # stashed closes the moment its own real handler succeeds --
-            # same success path REPLY_WATCH_CHANNEL_BY_TOOL fires from just
+            # same success path the send tools fires from just
             # above. A no-op whenever this call had no action tied to it
             # (get_action_closer's own callee reads and clears its own
             # stashed state, so this is safe to call unconditionally after
@@ -466,8 +444,6 @@ async def dispatch(
             closer = get_action_closer(tab_id)
             if closer:
                 closer()
-            if channel:
-                _record_finished_send(tab_id, tool_name, args)
             return result
         except asyncio.CancelledError:
             op.status = "cancelled"

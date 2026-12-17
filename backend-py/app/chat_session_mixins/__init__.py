@@ -11,7 +11,6 @@ from app.chat_session_mixins.memory_replay import MemoryReplayMixin
 from app.chat_session_mixins.status_conn import StatusConnMixin
 from app.chat_session_mixins.retry_reconnect import RetryReconnectMixin
 from app.chat_session_mixins.dialogue_transcript import DialogueTranscriptMixin
-from app.chat_session_mixins.reply_watch import ReplyWatchMixin
 from app.chat_session_mixins.watchdog import WatchdogMixin
 from app.chat_session_mixins.compaction import CompactionMixin
 # edition:cut claude model ladder
@@ -32,7 +31,6 @@ __all__ = [
     'StatusConnMixin',
     'RetryReconnectMixin',
     'DialogueTranscriptMixin',
-    'ReplyWatchMixin',
     'WatchdogMixin',
     'CompactionMixin',
     # edition:cut claude model ladder

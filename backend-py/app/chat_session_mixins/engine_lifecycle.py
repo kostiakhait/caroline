@@ -639,8 +639,6 @@ class EngineLifecycleMixin:
         register_file_transfer_guard(self.tab_id, self._check_file_transfer)
         register_action_closer(self.tab_id, self._on_action_send_completed)
         register_send_for_tab(self.tab_id, self.send)
-        register_reply_watch(self.tab_id, self._on_outbound_message_sent)
-        self._restore_reply_watches()
         register_recent_real_user_directives(self.tab_id, self.recent_real_user_directives_text)
         # edition:cut claude cli pid
         set_cli_pid_sink(self._on_cli_process_spawned)

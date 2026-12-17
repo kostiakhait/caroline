@@ -9,7 +9,6 @@ from app import action_ledger as al
 from app import operations
 from app import small_model_engine as sme
 from app.microagents import delivery_completeness, question_already_answered
-from app.plugins import email_plugin
 
 
 def run(coro):
@@ -76,52 +75,6 @@ def test_a_failed_send_is_not_recorded(tmp_path, monkeypatch):
 
 ORIGINAL = {"subject": "Миша, терапия", "from": "Оксана <khait.oksan@gmail.com>", "to": "me@x.org, other@x.org",
             "cc": "third@x.org", "messageId": "<abc@mail>", "references": ["<root@mail>"]}
-
-
-def test_reply_fields_take_subject_addressee_and_thread_from_the_original():
-    f = email_plugin.reply_fields(ORIGINAL, "me@x.org", reply_all=False)
-    assert f["to"] == ["khait.oksan@gmail.com"] and f["subject"] == "Re: Миша, терапия"
-    assert f["inReplyTo"] == "<abc@mail>" and f["references"] == ["<root@mail>", "<abc@mail>"] and "cc" not in f
-    f = email_plugin.reply_fields({**ORIGINAL, "subject": "Re: already"}, "me@x.org", reply_all=True)
-    assert f["subject"] == "Re: already" and sorted(f["cc"]) == ["other@x.org", "third@x.org"]
-    assert email_plugin.reply_fields({"subject": "x", "from": "a@x.org"}, "", False).get("inReplyTo") is None
-
-
-def test_email_send_refuses_a_bare_re_subject(monkeypatch):
-    async def fill(args):
-        return args
-
-    monkeypatch.setattr(email_plugin.email_credentials, "fill", fill)
-    with pytest.raises(ValueError, match="email_send_reply"):
-        run(email_plugin.email_send({"to": ["a@x.org"], "subject": "Re: Обучение Матвея", "text": "x"}, None))
-
-
-def test_email_send_reply_reads_the_original_then_sends_in_its_thread(monkeypatch):
-    sent = []
-
-    async def fake_fetch(args, rp):
-        assert args["folder"] == "INBOX" and args["uid"] == 7
-        return dict(ORIGINAL)
-
-    async def fake_send(args, rp):
-        sent.append(args)
-        return {"text": "Sent"}
-
-    monkeypatch.setattr(email_plugin, "_fetch_original", fake_fetch)
-    monkeypatch.setattr(email_plugin, "email_send", fake_send)
-    call = {"address": "me@x.org", "folder": "INBOX", "uid": 7, "text": "Answer"}
-    result = run(email_plugin.email_send_reply(call, None))
-    assert result == {"text": "Sent"}
-    assert sent[0]["to"] == ["khait.oksan@gmail.com"] and sent[0]["subject"] == "Re: Миша, терапия"
-    assert sent[0]["inReplyTo"] == "<abc@mail>" and sent[0]["_reply_ok"] and "uid" not in sent[0]
-    assert call["to"] == ["khait.oksan@gmail.com"] and call["subject"] == "Re: Миша, терапия"   # what dispatch() records
-    with pytest.raises(ValueError):
-        run(email_plugin.email_send_reply({"address": "me@x.org", "text": "x"}, None))
-
-
-def test_the_reply_tool_is_registered_as_a_guarded_send():
-    assert "email_send_reply" in [t.name for t in email_plugin.PLUGIN.tools]
-    assert "send" in "email_send_reply" and operations.REPLY_WATCH_CHANNEL_BY_TOOL["email_send_reply"] == "email"
 
 
 # --- the checks that fought each other ----------------------------------------------

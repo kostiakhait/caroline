@@ -32,38 +32,8 @@ class StopControlMixin:
                         stopped_background += 1
         except Exception as exc:  # noqa: BLE001 -- the tab itself is stopped either way
             log_event("engine", "owner_stop_background_failed", tab_id=tab, error=str(exc)[:200])
-        cancelled_followups = self._cancel_followups_of_stopped_turn()
         log_event("engine", "owner_stop_forgot_work", tab_id=tab, funds_queued=dropped_funds, split_parts=dropped_parts,
-                  background_sessions=stopped_background, followups=cancelled_followups)
-
-    def _cancel_followups_of_stopped_turn(self) -> list[str]:
-        """One-off reminders that THIS tab scheduled while the stopped turn ran: the stopped work's own way back."""
-        started_ms = getattr(self, "last_real_user_turn_started_at_ms", None)
-        if not self.turn_pending or not started_ms:
-            return []
-        try:
-            from datetime import datetime
-
-            from app.plugins import scheduler_plugin as sp
-
-            ours = []
-            for r in sp._load_reminders():
-                if r.get("cron") or r.get("fired") or str(r.get("tabId") or "") != self.tab_id:
-                    continue
-                try:
-                    created_ms = datetime.fromisoformat(str(r.get("createdAtIso"))).timestamp() * 1000
-                except ValueError:
-                    continue
-                if created_ms >= started_ms:
-                    ours.append(r["id"])
-            for reminder_id in ours:
-                sp.mark_cancelled(self.workspace_dir, reminder_id)
-            if ours:
-                sp._save_reminders([r for r in sp._load_reminders() if r.get("id") not in ours])
-            return ours
-        except Exception as exc:  # noqa: BLE001
-            log_event("engine", "owner_stop_followups_failed", tab_id=self.tab_id, error=str(exc)[:200])
-            return []
+                  background_sessions=stopped_background)
 
     def stop(self, by_owner: bool = True) -> None:
         """by_owner=False: Caroline's own stop of a turn (the memory service out of money, the permission guard), which

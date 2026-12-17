@@ -51,7 +51,7 @@ from app.openai_mode import get_own_openai_api_key, openai_available, set_own_op
 from app.history import read_archived_entries, read_recent_history_for_session
 from urllib.parse import quote
 
-from app import closed_tabs, closing_flush, file_download, memory_nudge, transcript_journal, wizard
+from app import closed_tabs, closing_flush, file_download, memory_nudge, transcript_journal
 from app.operations import REGISTRY
 from app.login_api import (
     clear_credentials,
@@ -636,64 +636,6 @@ async def post_openai_cancel() -> JSONResponse:
 
 
 # edition:end
-# --- the start-up wizard (app/wizard.py; page app/assets/wizard.html) -----------
-# The owner's calendar page (/calendar) and its API (2026-12-09): app/user_calendar_api.py.
-
-
-# Served by the backend itself so the page and its API share one origin -- the shells only open
-# http://127.0.0.1:<port>/wizard in a window of their own.
-
-_WIZARD_PAGE = Path(__file__).parent / "assets" / "wizard.html"
-
-
-@app.get("/wizard")
-async def get_wizard_page() -> Response:
-    try:
-        html = _WIZARD_PAGE.read_text(encoding="utf-8")
-    except OSError:
-        return Response("wizard page missing", status_code=404, media_type="text/plain")
-    return Response(html, media_type="text/html; charset=utf-8", headers={"Cache-Control": "no-store"})
-
-
-@app.get("/api/wizard/state")
-async def get_wizard_state() -> JSONResponse:
-    return JSONResponse(await wizard.get_state(WORKSPACE_DIR))
-
-
-class WizardLoginBody(BaseModel):
-    email: str
-    password: str
-    isRegister: bool = False
-
-
-@app.post("/api/wizard/login")
-async def post_wizard_login(body: WizardLoginBody) -> JSONResponse:
-    return JSONResponse(await wizard.login(WORKSPACE_DIR, body.email, body.password, body.isRegister))
-
-
-# edition:cut claude-openai answer source (rest)
-@app.post("/api/wizard/claude-login")
-async def post_wizard_claude_login() -> JSONResponse:
-    return JSONResponse(await wizard.start_claude_login(WORKSPACE_DIR))
-
-
-@app.post("/api/wizard/openai-login")
-async def post_wizard_openai_login() -> JSONResponse:
-    return await _control_json("openai_login", PRIMARY_TAB_ID, {"method": "chatgpt"})
-
-
-
-class WizardAnswerBody(BaseModel):
-    field: str
-    value: Any = None
-
-
-@app.post("/api/wizard/answer")
-async def post_wizard_answer(body: WizardAnswerBody) -> JSONResponse:
-    return JSONResponse(wizard.answer(WORKSPACE_DIR, body.field, body.value))
-
-
-
 class ControlBody(BaseModel):
     op: str | None = None
     requestId: str | None = None
@@ -852,10 +794,7 @@ async def _handle_control_request_inner(
         try:
             if op == "agent_delete":
                 target = str(parsed.get("id") or "")
-                if standing_agents.is_agent_activity(target):
-                    standing_agents.delete(target)
-                else:
-                    standing_agents.cancel_reminder_now(target)
+                standing_agents.delete(target)
             elif op == "agent_correct":
                 standing_agents.correct(str(parsed.get("id") or ""), str(parsed.get("instruction") or ""))
             elif op == "stop_everything":

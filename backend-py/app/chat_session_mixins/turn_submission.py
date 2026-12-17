@@ -233,15 +233,10 @@ class TurnSubmissionMixin:
             # _check_action_sanction's own early return) whenever nothing is
             # open.
             asyncio.ensure_future(self._check_action_sanction(text))
-            # Owner's order (2026-11-20): significant dated things he says are set as reminders at once, with one
-            # line of notice (app/auto_reminders.py).
-            from app import auto_reminders
-            auto_reminders.consider_in_background(text, "a message from the owner to the secretary", self.tab_id,
-                                                  owners_message=True)
             # Per explicit special order (2026-10-19; reworked 2026-10-24): every
             # real user message is also scored for an emotional reaction, and the
             # score goes to the evolution as the reaction to the previous turn --
-            # same fire-and-forget shape as the two checks just above. The
+            # same fire-and-forget shape as the checks just above. The
             # previous turn's id is taken here, while it is still the one this
             # message's turn replaced. Kept: the start-rung advice of this message reads the
             # score when it is ready in time (chat_session_mixins/ladder.py, app/rung_advice.py).
@@ -340,21 +335,9 @@ class TurnSubmissionMixin:
         self._start_fast_lane_ahead()
     async def _capture_instructions(self, text: str) -> None:
         """Stored silently: the user is not told about their rules unless they ask (Settings lists them)."""
-        from app import instruction_capture, instruction_memory
+        from app import instruction_capture
 
-        before = {i.id for i in instruction_memory.load_instructions(self.workspace_dir)}
-        kept, _pushed_out, _gone = await instruction_capture.capture(self.workspace_dir, self.tab_id, text)
-        new = [rule for rule in kept if rule.id not in before]  # a rule said again was checked when it was new
-        if new:
-            await self.check_reminders_against(new)
-
-    async def check_reminders_against(self, rules: list[Any]) -> None:
-        """A recurring reminder that says otherwise is put to the user (app/reminder_rule_check.py)."""
-        from app import reminder_rule_check
-
-        note = await reminder_rule_check.check([r.text for r in rules])
-        if note and not getattr(self, "headless", False):
-            self.inject_proactive(note)
+        await instruction_capture.capture(self.workspace_dir, self.tab_id, text)
 
     def _with_interim_notes(self, text: str) -> str:
         """`text` as submit() hands it on: led by the narration remarks of the previous
@@ -551,10 +534,6 @@ class TurnSubmissionMixin:
         text = capped
         log_event("engine", "proactive_inject", tab_id=self.tab_id, text_len=len(text), attachment_count=len(attachments))
         asyncio.create_task(self.send({"type": "proactive_turn_queued"}))
-        if text.startswith("[New "):   # an incoming messenger note: a date in it may deserve a reminder (2026-11-20)
-            from app import auto_reminders
-            auto_reminders.consider_in_background(
-                auto_reminders.correspondence_of_note(text), "an incoming message from a correspondent", self.tab_id)
         # Per explicit instruction (2026-10-11): a proactive note is often exactly
         # the thing that says whose account/identity a reply would go out under
         # (e.g. "your own Telegram account" vs "the owner's own correspondence,
