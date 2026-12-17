@@ -48,7 +48,6 @@ from app.login_api import clear_credentials, is_logged_in, logged_in_email, open
 from app.logging_setup import log_event
 from app.origin_guard import is_cross_origin_browser_request, is_foreign_host
 from app.mail_api import router as mail_router
-from app import mail_caroline
 from app.persona import get_persona, get_persona_edit_state, get_persona_gender, reset_profile, save_custom_persona, save_profile_override, set_profile_key
 from app.plugins.files_plugin import open_file_with_default_app
 from app.plugins.notes_api import load_credentials
@@ -241,7 +240,6 @@ async def _websocket_rejection(websocket: WebSocket) -> str | None:
 
 
 sessions: dict[str, ChatSession] = {}
-mail_caroline.SESSIONS = sessions          # "Ask Caroline" of RoCat's mail page
 
 
 class _WsLink:

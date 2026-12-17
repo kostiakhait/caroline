@@ -12,7 +12,6 @@ from typing import Any
 
 from fastapi import Request
 
-from app import mail_reports
 from app.logging_setup import log_event
 from app.mail_api import _creds, _letter_id, _refresh_in_background, _server, _state, _who, router, FRESH_S
 from app.plugins import email_plugin
@@ -78,12 +77,6 @@ async def look(address: str, data: dict[str, Any], before: dict[str, Any] | None
     if not fresh or chosen["notify"] == "off" or address in chosen["muted"] \
             or quiet(time.strftime("%H:%M"), chosen["quietFrom"], chosen["quietTo"]):
         return
-    if chosen["notify"] == "important":
-        try:
-            await mail_reports.annotate(WORKSPACE_DIR, address, inbox, fresh)
-        except Exception as exc:  # noqa: BLE001 -- what cannot be judged is told
-            log_event("engine", "mail_news_judge_failed", error=str(exc)[:200])
-        fresh = [m for m in fresh if m.get("important", True)]
     for m in reversed(fresh):
         _pending.append({"id": _letter_id(address, inbox, m.get("uid")), "from": _who(m.get("from")),
                          "subject": m.get("subject") or "", "preview": m.get("preview") or ""})
@@ -94,9 +87,6 @@ async def news() -> Any:
     """What has come since the last time this was asked."""
     if not _state["at"] or time.monotonic() - _state["at"] > FRESH_S:
         _refresh_in_background()
-    from app import mail_extra
-
-    _pending.extend(mail_extra.woken())
     taken = _pending[:]
     del _pending[:len(taken)]
     return {"news": taken}

@@ -342,30 +342,27 @@ async def spam(request: Request) -> Any:
     return {"ok": True}
 
 
-# ---- snooze ----------------------------------------------------------------------------------------------------------
-
-def snoozed(now: float | None = None) -> set[str]:
-    """The letters put off until later."""
-    return {k for k, v in _read("mail-page-snooze.json", {}).items() if v.get("until", 0) > (now or time.time())}
-
-
-def woken(now: float | None = None) -> list[dict[str, Any]]:
-    """The letters whose time has come, each once; they are told like new ones."""
-    values = _read("mail-page-snooze.json", {})
-    due = {k: v for k, v in values.items() if v.get("until", 0) <= (now or time.time())}
-    if due:
-        _write("mail-page-snooze.json", {k: v for k, v in values.items() if k not in due})
-        _state["version"] += 1
-    return [{"id": k, "from": v.get("from") or "", "subject": v.get("subject") or "", "preview": ""} for k, v in due.items()]
-
+# ---- remind later ----------------------------------------------------------------------------------------------------
 
 @router.post("/snooze")
 async def snooze(request: Request) -> Any:
-    body = await request.json()
-    values = _read("mail-page-snooze.json", {})
-    values[body["letter"]] = {"until": float(body["until"]), "from": body.get("from"), "subject": body.get("subject")}
-    _write("mail-page-snooze.json", values)
-    _state["version"] += 1
+    """{"letter", "until", "from", "subject"}: a reminder in Caroline's own calendar, made by code (no model): when its time
+    comes she tells the owner as she does for any reminder. The letter stays where it is."""
+    from datetime import datetime
+
+    from app import user_calendar
+
+    try:
+        body = await request.json()
+        account, folder, uid = _parts(body["letter"])
+        start = datetime.fromtimestamp(float(body["until"])).astimezone()
+        user_calendar.add(WORKSPACE_DIR, {
+            "title": f"Letter: {body.get('from') or '?'} - {body.get('subject') or ''}".strip(" -"), "start": start.isoformat(),
+            "end": start.isoformat(), "allDay": False, "alarms": [0], "source": "letter", "mailbox": account,
+            "description": f"Mailbox {account}, folder \"{folder}\", uid {uid}. Read it with email_get_message.",
+        })
+    except Exception as exc:  # noqa: BLE001
+        return _fail(exc)
     return {"ok": True}
 
 

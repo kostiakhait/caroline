@@ -238,8 +238,6 @@ async def letters(request: Request) -> Any:
                 })
 
         await asyncio.gather(*(one(*p) for p in places))
-        later = mail_extra.snoozed()
-        found[:] = [m for m in found if m["id"] not in later]
         if errors and not found:
             raise errors[0]
     except Exception as exc:  # noqa: BLE001

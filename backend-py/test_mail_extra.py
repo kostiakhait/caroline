@@ -82,11 +82,15 @@ def test_spam_learns(page):
     assert client.post("/api/mail/spam", json={"letter": LETTER, "spam": True}).json() == {"ok": True}
 
 
-def test_snooze(page):
-    client, _, _ = page
-    client.post("/api/mail/snooze", json={"letter": LETTER, "until": time.time() + 3600, "from": "Anna", "subject": "s"})
-    assert LETTER in mail_extra.snoozed() and mail_extra.woken() == []
-    assert [m["id"] for m in mail_extra.woken(time.time() + 7200)] == [LETTER] and not mail_extra.snoozed()
+def test_remind_later_is_a_calendar_reminder(page):
+    from app import user_calendar
+
+    client, _, folder = page
+    until = time.time() + 3600
+    assert client.post("/api/mail/snooze", json={"letter": LETTER, "until": until, "from": "Anna", "subject": "Lunch"}).json() == {"ok": True}
+    events = user_calendar.all_events(str(folder))
+    assert len(events) == 1 and events[0]["alarms"] == [0] and "uid 5" in events[0]["description"]
+    assert events[0]["title"] == "Letter: Anna - Lunch"
 
 
 def test_import_export(page):
