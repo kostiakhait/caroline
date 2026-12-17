@@ -288,6 +288,8 @@ async def letters(request: Request) -> Any:
                 extra["query"] = str(query["words"]).strip()
             if cursor.get(account):
                 extra["beforeUid"] = cursor[account]
+            if (query.get("newer") or {}).get(account):     # only the letters that came after the newest one the page has
+                extra["afterUid"] = query["newer"][account]
             try:
                 creds = await _creds(account)
                 page = await _server("email:listMessages", creds, **extra)

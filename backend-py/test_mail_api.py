@@ -190,3 +190,38 @@ def test_dates_as_they_come_in_the_wild_are_all_read():
         assert abs(_epoch(text) - base) < 1, text
     assert _epoch("") == 0 and _epoch(None) == 0 and _epoch("nonsense") == 0
     assert _uid_of('["a", "INBOX", "12"]') == 12 and _uid_of("x") == 0
+
+
+def test_bulk_acts_on_many_letters_with_one_command_per_folder(page, monkeypatch, tmp_path):
+    client, made = page
+    monkeypatch.setattr(mail_api, "WORKSPACE_DIR", str(tmp_path))
+    client.get("/api/mail/folders")
+    mail_api._state["counts"]["a@x.org"]["folders"].append("Kept")
+    ids = ['["a@x.org", "INBOX", "7"]', '["a@x.org", "INBOX", "8"]', '["a@x.org", "Other", "3"]']
+    mail_api._state["counts"]["a@x.org"]["address"] = "a@x.org"
+    assert client.post("/api/mail/bulk", json={"letters": ids, "action": "trash"}).json() == {"ok": True, "done": 3}
+    deletes = [p for c, p in made if c == "email:deleteMessage"]
+    assert [d.get("uids") or [d.get("uid")] for d in deletes] == [[7, 8], [3]]
+    made.clear()
+    assert client.post("/api/mail/bulk", json={"letters": ids[:2], "action": "seen"}).json()["done"] == 2
+    flag = [p for c, p in made if c == "email:markFlag"][0]
+    assert flag["uids"] == [7, 8] and flag["flag"] == "\\Seen" and flag["set"] is True
+    made.clear()
+    import time
+
+    time.sleep(0.2)      # the counts of the touched mailbox are read again behind the answers: let that finish, then name the folder
+    mail_api._state["counts"]["a@x.org"]["folders"].append("Kept")
+    answer = client.post("/api/mail/bulk", json={"letters": ids[:2], "action": "move", "to": "Kept"}).json()
+    assert answer.get("done") == 2, answer
+    moved = [p for c, p in made if c == "email:moveMessage"][0]
+    assert moved["uids"] == [7, 8] and moved["destFolder"] == "Kept"
+    assert client.post("/api/mail/bulk", json={"letters": ids[:1], "action": "move", "to": "Nope"}).status_code == 502
+    assert client.post("/api/mail/bulk", json={"letters": ids[:1], "action": "burn"}).status_code == 502
+
+
+def test_only_the_news_are_asked_for_when_the_page_has_the_rest(page):
+    client, made = page
+    client.get("/api/mail/folders")
+    client.post("/api/mail/letters", json={"query": {"account": "a@x.org", "folder": "INBOX", "newer": {"a@x.org": 7}}})
+    asked = [p for c, p in made if c == "email:listMessages"][-1]
+    assert asked["afterUid"] == 7

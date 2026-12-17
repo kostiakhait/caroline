@@ -486,6 +486,75 @@ async def move(request: Request) -> Any:
     return {"ok": True}
 
 
+async def _target_folder(creds: dict[str, Any], to: str) -> str:
+    """The folder of this mailbox a letter goes to: junk and archive by their role (the archive is made when there is none)."""
+    data = _state["counts"].get(str(creds.get("address") or "").lower()) or await _server("email:listFolders", creds)
+    names = data.get("folders") or []
+    if to == "junk":
+        target = data.get("spam")
+    elif to == "archive":
+        target = next((n for n in names if n.lower().split(".")[-1].split("/")[-1] in ("archive", "archives")), None)
+        if not target:
+            await _server("email:createFolder", creds, path="Archive")
+            target = "Archive"
+    else:
+        target = to if to in names else None
+    if not target:
+        raise ValueError("this mailbox has no such folder")
+    return target
+
+
+@router.post("/bulk")
+async def bulk(request: Request) -> Any:
+    """{"letters": [id, ...], "action": seen|unseen|trash|archive|junk|move|transfer, "to"?, "account"?, "folder"?}: one action on
+    many letters. The letters of one folder go to the server together (one command each); only the mailboxes they touch are
+    read again afterwards. "move": to a folder of their own mailbox; "transfer": into a folder of any mailbox."""
+    try:
+        body = await request.json()
+        action, letters = str(body["action"]), [json.loads(x) for x in body["letters"]]
+        if not letters:
+            return {"ok": True, "done": 0}
+        groups: dict[tuple[str, str], list[Any]] = {}
+        for account, folder, uid in letters:
+            groups.setdefault((account, folder), []).append(int(uid) if str(uid).isdigit() else uid)
+        touched = {a for a, _ in groups}
+        if action == "transfer":
+            dest_account, dest_folder = str(body["account"]).lower(), str(body["folder"])
+            touched.add(dest_account)
+            for account, folder, uid in letters:
+                if account == dest_account:
+                    continue
+                known = (_state["counts"].get(dest_account) or {}).get("folders") or []
+                if dest_folder not in known:
+                    raise ValueError("this mailbox has no such folder")
+                from app.mail_extra import _raw
+
+                raw = await _raw(json.dumps([account, folder, str(uid)]))
+                await _server("email:upload", await _creds(dest_account), folder=dest_folder, content=base64.b64encode(raw).decode("ascii"))
+                await _server("email:deleteMessage", await _creds(account), folder=folder, uid=int(uid) if str(uid).isdigit() else uid)
+        for (account, folder), uids in groups.items():
+            if action == "transfer" and account != dest_account:
+                continue
+            creds = await _creds(account)
+            target = {"uid": uids[0]} if len(uids) == 1 else {"uids": uids}
+            if action in ("seen", "unseen"):
+                if not email_plugin._is_pop3(creds):
+                    await _server("email:markFlag", creds, folder=folder, **target, flag="\\Seen", set=action == "seen")
+            elif action == "trash":
+                await _server("email:deleteMessage", creds, folder=folder, **target)
+            elif action in ("archive", "junk", "move", "transfer"):
+                to = {"move": str(body.get("to") or ""), "transfer": dest_folder if action == "transfer" else ""}.get(action, action)
+                dest = await _target_folder(creds, to)
+                if dest != folder:
+                    await _server("email:moveMessage", creds, folder=folder, **target, destFolder=dest)
+            else:
+                raise ValueError("unknown action")
+        _refresh_behind(*touched)
+    except Exception as exc:  # noqa: BLE001
+        return _fail(exc)
+    return {"ok": True, "done": len(letters)}
+
+
 @router.post("/transfer")
 async def transfer(request: Request) -> Any:
     """{"letter", "account", "folder"}: the letter into that folder of that mailbox -- in the same mailbox it is moved, into
