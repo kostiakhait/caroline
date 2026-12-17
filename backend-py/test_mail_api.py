@@ -121,9 +121,6 @@ def test_new_letters_are_told_once(tmp_path, monkeypatch):
     monkeypatch.setattr(mail_news, "WORKSPACE_DIR", str(tmp_path))
     monkeypatch.setattr(mail_news, "_server", server)
     monkeypatch.setattr(mail_news, "_creds", creds)
-    from app import mail_extra
-    monkeypatch.setattr(mail_extra, "_creds", creds)
-    monkeypatch.setattr(mail_extra, "WORKSPACE_DIR", str(tmp_path))
     mail_news._pending.clear()
     look = lambda n: asyncio.run(mail_news.look("a@x.org", {"inbox": "INBOX", "counts": {"INBOX": n}}, {"counts": {"INBOX": n - 1}}))
     look(1)

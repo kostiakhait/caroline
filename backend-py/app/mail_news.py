@@ -72,10 +72,6 @@ async def look(address: str, data: dict[str, Any], before: dict[str, Any] | None
     newest = max((int(u) for u in known if u.isdigit()), default=0)
     fresh = [m for m in letters if str(m.get("uid")) not in known and "\\Seen" not in (m.get("flags") or [])
              and (pop or int(m.get("uid") or 0) > newest)]
-    if fresh:          # rules and spam act whatever the notifications are set to
-        from app import mail_extra
-
-        fresh = await mail_extra.sort_new(address, inbox, fresh, data)
     chosen = settings()
     if not fresh or chosen["notify"] == "off" or address in chosen["muted"] \
             or quiet(time.strftime("%H:%M"), chosen["quietFrom"], chosen["quietTo"]):

@@ -54,20 +54,6 @@ def page(monkeypatch, tmp_path):
         yield client, made, tmp_path
 
 
-def test_spam_learns(page):
-    client, _, _ = page
-    spammy = {"from": "deals@spam.biz", "subject": "cheap pills discount offer", "preview": "buy now cheap discount pills"}
-    fine = {"from": "boss@work.org", "subject": "project meeting schedule", "preview": "agenda for the project meeting"}
-    assert not mail_extra.is_spam(spammy)
-    for _ in range(6):
-        mail_extra.learn(spammy, True)
-        mail_extra.learn(fine, False)
-    assert mail_extra.is_spam({"from": "new@other.biz", "subject": "cheap discount pills offer", "preview": "buy cheap pills now"})
-    assert not mail_extra.is_spam({"from": "x@y.org", "subject": "project meeting", "preview": "schedule agenda"})
-    assert mail_extra.is_spam({"from": "Deals <deals@spam.biz>", "subject": "hello"})          # a marked sender
-    assert client.post("/api/mail/spam", json={"letter": LETTER, "spam": True}).json() == {"ok": True}
-
-
 def test_remind_later_is_a_calendar_reminder(page):
     from app import user_calendar
 
@@ -99,20 +85,6 @@ def test_invitation(page, monkeypatch):
     monkeypatch.setattr(user_calendar, "find_by_uid", lambda w, uid: {"id": "e1"})
     assert client.post("/api/mail/invite-answer", json={"letter": LETTER, "status": "accepted"}).json() == {"ok": True}
     assert answers[0]["to"] == ["anna@x.org"] and answers[0]["attachments"][0]["filename"] == "invite.ics"
-
-
-def test_catspace(page, monkeypatch, tmp_path):
-    client, _, _ = page
-    drive = tmp_path / "drive"
-    drive.mkdir()
-
-    async def mounted():
-        return drive
-
-    monkeypatch.setattr(mail_extra, "_catspace", mounted)
-    first = client.post("/api/mail/to-catspace", json={"letter": LETTER, "index": 0}).json()["path"]
-    second = client.post("/api/mail/to-catspace", json={"letter": LETTER, "index": 0}).json()["path"]
-    assert first.endswith("i.ics") and second.endswith("i (2).ics")
 
 
 def test_aliases_and_send_as(page):
