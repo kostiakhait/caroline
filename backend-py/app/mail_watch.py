@@ -49,7 +49,7 @@ def mailboxes(workspace_dir: str) -> list[tuple[str, str, dict[str, Any]]]:
     out = []
     for address, role in send_identity.email_roles(workspace_dir).items():
         creds = email_credentials.load_local(address)
-        if role in ("owner", "caroline") and creds and all(creds.get(k) for k in email_credentials.REQUIRED):
+        if role in ("owner", "caroline") and email_credentials.complete(creds):
             out.append((address, role, {**creds, "address": address}))
     return out
 
@@ -84,8 +84,12 @@ async def tick(workspace_dir: str, deliver: Callable[[str], None], list_messages
     state = _load(workspace_dir)
     for address, role, creds in mailboxes(workspace_dir):
         last = state.get(address)
+        if not creds.get("imapHost"):
+            await _read_pop3(workspace_dir, state, address, role, creds, deliver, list_messages, calendar_parts)
+            continue
         try:
-            newest = await latest_uid(address, creds["password"], creds["imapHost"], FOLDER)
+            extra = {"creds": creds} if creds.get("imapPort") not in (None, 993) or creds.get("user") or creds.get("imapSecurity") else {}
+            newest = await latest_uid(address, creds["password"], creds["imapHost"], FOLDER, **extra)
         except Exception as exc:  # noqa: BLE001
             log_event("engine", "mail_watch_read_failed", address=address, error=f"{type(exc).__name__}: {exc}"[:200])
             continue
@@ -107,19 +111,46 @@ async def tick(workspace_dir: str, deliver: Callable[[str], None], list_messages
             log_event("engine", "mail_watch_initialized", address=address, newest_uid=state[address])
             continue
         fresh = [m for m in letters if str(m.get("uid", "")).isdigit() and int(m["uid"]) > int(last)]
-        if role == "owner":   # invitations and answers reach his calendar whether or not the letter is important
-            for letter in fresh:
-                try:
-                    await calendar_parts({**creds, "folder": FOLDER, "uid": int(letter["uid"])}, None)
-                except Exception as exc:  # noqa: BLE001
-                    log_event("engine", "mail_watch_calendar_failed", address=address, error=f"{type(exc).__name__}: {exc}"[:200])
-        told = [m for m in sorted(fresh, key=lambda m: int(m["uid"])) if m.get("important") and m.get("reportCode") == "new"]
-        for letter in told:
-            deliver(note_for(address, role, letter))
-        if told:
-            mail_reports.record_reported(workspace_dir, address, FOLDER, [{"uid": m["uid"]} for m in told])
-            log_event("engine", "mail_watch_told", address=address, count=len(told))
+        await _tell(workspace_dir, address, role, creds, sorted(fresh, key=lambda m: int(m["uid"])), deliver, calendar_parts)
     _save(workspace_dir, state)
+
+
+async def _read_pop3(workspace_dir: str, state: dict[str, Any], address: str, role: str, creds: dict[str, Any],
+                     deliver: Callable[[str], None], list_messages: Any, calendar_parts: Any) -> None:
+    """A POP3 mailbox: its letters are named by strings in no order, so the names already seen are kept."""
+    try:
+        reply = await list_messages({**creds, "folder": FOLDER, "limit": FIRST_LIST}, None)
+        letters = [m for m in json.loads(reply["text"]) if isinstance(m, dict) and not m.get("awaitingReaction")]
+    except Exception as exc:  # noqa: BLE001
+        log_event("engine", "mail_watch_read_failed", address=address, error=f"{type(exc).__name__}: {exc}"[:200])
+        return
+    seen = state.get(address) if isinstance(state.get(address), list) else None
+    names = [str(m.get("uid")) for m in letters]
+    state[address] = [*names, *[u for u in seen or [] if u not in names]][:500]
+    if seen is None:
+        log_event("engine", "mail_watch_initialized", address=address, newest_uid=len(names))
+        return
+    fresh = [m for m in letters if str(m.get("uid")) not in seen]
+    await _tell(workspace_dir, address, role, creds, fresh[::-1], deliver, calendar_parts)
+
+
+async def _tell(workspace_dir: str, address: str, role: str, creds: dict[str, Any], fresh: list[dict[str, Any]],
+                deliver: Callable[[str], None], calendar_parts: Any) -> None:
+    from app import mail_reports
+
+    if role == "owner":   # invitations and answers reach his calendar whether or not the letter is important
+        for letter in fresh:
+            try:
+                uid = str(letter["uid"])
+                await calendar_parts({**creds, "folder": FOLDER, "uid": int(uid) if uid.isdigit() else uid}, None)
+            except Exception as exc:  # noqa: BLE001
+                log_event("engine", "mail_watch_calendar_failed", address=address, error=f"{type(exc).__name__}: {exc}"[:200])
+    told = [m for m in fresh if m.get("important") and m.get("reportCode") == "new"]
+    for letter in told:
+        deliver(note_for(address, role, letter))
+    if told:
+        mail_reports.record_reported(workspace_dir, address, FOLDER, [{"uid": m["uid"]} for m in told])
+        log_event("engine", "mail_watch_told", address=address, count=len(told))
 
 
 def start_mail_watch(workspace_dir: str, deliver: Callable[[str], None],

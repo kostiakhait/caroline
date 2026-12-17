@@ -88,7 +88,8 @@ async def _digest_mail(target: str, extra: dict[str, Any]) -> str:
     from app.plugins import email_credentials
     from app.plugins.email_plugin import email_latest_uid
     creds = await email_credentials.fill({"address": target})
-    uid = await email_latest_uid(creds["address"], creds["password"], creds["imapHost"], query=extra.get("query") or None)
+    uid = await email_latest_uid(creds["address"], creds["password"], creds.get("imapHost"), query=extra.get("query") or None,
+                                 creds=creds)
     return str(uid)
 
 

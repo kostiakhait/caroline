@@ -79,7 +79,7 @@ class ReplyWatchMixin:
     async def _reply_watch_latest_uid(self, creds: dict[str, Any], person: str) -> int | None:
         from app.plugins.email_plugin import email_latest_uid
 
-        return await email_latest_uid(creds["address"], creds["password"], creds["imapHost"], query=person)
+        return await email_latest_uid(creds["address"], creds["password"], creds.get("imapHost"), query=person, creds=creds)
     def _reply_watch_schedule(self) -> list[tuple[float, int]]:
         """(interval in seconds, how many checks), phase after phase: the owner's setting mail.reply_watch."""
         from app import owner_settings

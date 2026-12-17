@@ -1,0 +1,138 @@
+"""The mail page's requests (app/mail_api.py) over the server's mail commands."""
+import pytest
+from fastapi import FastAPI
+from fastapi.testclient import TestClient
+
+from app import mail_api
+from app.plugins import email_credentials, email_plugin
+
+CREDS = {"a@x.org": {"address": "a@x.org", "password": "p", "imapHost": "imap.x.org"},
+         "b@x.org": {"address": "b@x.org", "password": "p", "popHost": "pop.x.org"}}
+
+
+@pytest.fixture
+def page(monkeypatch):
+    made = []
+
+    async def call_v2(command, **params):
+        made.append((command, params))
+        pop = params.get("protocol") == "pop3"
+        if command == "email:listFolders":
+            return {"folders": ["INBOX"], "inbox": "INBOX", "names": {"INBOX": "INBOX"},
+                    "counts": {"INBOX": {"messages": 3, "unseen": None if pop else 2}}}
+        if command == "email:listMessages":
+            date = "Tue, 15 Dec 2026 10:00:00 +0000" if pop else "Wed, 16 Dec 2026 10:00:00 +0000"
+            return {"messages": [{"uid": "u1" if pop else "7", "from": "Boss <boss@x.org>", "subject": "s", "date": date,
+                                  "flags": [], "preview": "hi"}], "nextBeforeUid": None if pop else 7}
+        if command == "email:getMessage":
+            return {"from": "Boss <boss@x.org>", "to": "a@x.org", "subject": "s", "text": "body", "attachments": []}
+        return {}
+
+    async def with_session(work):
+        return await work("s")
+
+    async def addresses():
+        return sorted(CREDS)
+
+    async def fill(args):
+        return dict(CREDS[args["address"]])
+
+    monkeypatch.setattr(email_plugin, "call_v2", call_v2)
+    monkeypatch.setattr(email_plugin._sessions, "with_session", with_session)
+    monkeypatch.setattr(mail_api, "_addresses", addresses)
+    monkeypatch.setattr(email_credentials, "fill", fill)
+    monkeypatch.setattr(email_credentials, "remember_after_success", lambda args: None)
+    mail_api._state.update(at=0.0, version=0, accounts=[], counts={}, problems={})
+    app = FastAPI()
+    app.include_router(mail_api.router)
+    with TestClient(app) as client:
+        yield client, made
+
+
+def test_the_page(page):
+    client, made = page
+    assert [a["id"] for a in client.get("/api/mail/accounts").json()["accounts"]] == ["a@x.org", "b@x.org"]
+    assert client.get("/api/mail/status").json()["unread"] == 2
+    assert client.get("/api/mail/folders").json()["folders"][0]["role"] == "inbox"
+    listed = client.post("/api/mail/letters", json={"query": {"account": "", "words": "x"}}).json()
+    assert [m["from"] for m in listed["letters"]] == ["Boss", "Boss"] and listed["cursor"] == {"a@x.org": 7}
+    assert [m["seen"] for m in listed["letters"]] == [False, True]          # newest first; POP3 has no unread
+    one = client.post("/api/mail/letter", json={"letter": listed["letters"][0]["id"]}).json()
+    assert one["text"] == "body" and one["address"] == "boss@x.org"
+    client.post("/api/mail/mark", json={"letter": one["id"], "flag": "seen", "on": True})
+    client.post("/api/mail/mark", json={"letter": listed["letters"][1]["id"], "flag": "seen", "on": True})
+    marks = [p for c, p in made if c == "email:markFlag"]
+    assert len(marks) == 1 and marks[0]["uid"] == 7 and marks[0]["flag"] == "\\Seen"
+
+
+def test_the_next_page_asks_only_mailboxes_that_have_more(page):
+    client, made = page
+    client.post("/api/mail/letters", json={"query": {"account": "", "cursor": {"a@x.org": 7}}})
+    listed = [p for c, p in made if c == "email:listMessages" and p["limit"] != 10]          # not the notices' look
+    assert len(listed) == 1 and listed[0]["beforeUid"] == 7
+
+
+def test_removing_a_mailbox_keeps_its_note(tmp_path, monkeypatch):
+    import asyncio
+
+    from app import wizard
+
+    async def notes():
+        return ["a@x.org", "b@x.org"]
+
+    async def forget(address):
+        raise AssertionError("the vault note must stay")
+
+    monkeypatch.setattr(mail_api, "WORKSPACE_DIR", str(tmp_path))
+    monkeypatch.setattr(wizard, "_vault_mailboxes", notes)
+    monkeypatch.setattr(email_credentials, "forget", forget)
+    mail_api._set_hidden("A@x.org", True)
+    assert asyncio.run(mail_api._addresses()) == ["b@x.org"]
+    mail_api._set_hidden("a@x.org", False)
+    assert asyncio.run(mail_api._addresses()) == ["a@x.org", "b@x.org"]
+
+
+def test_a_mailbox_added_in_the_page_is_watched_as_the_owners(tmp_path, monkeypatch):
+    from app import send_identity, wizard
+
+    monkeypatch.setattr(mail_api, "WORKSPACE_DIR", str(tmp_path))
+    wizard.save(str(tmp_path), {"emailRoles": {"car@x.org": "caroline"}})
+    mail_api._watch("a@x.org", True)
+    mail_api._watch("car@x.org", True)
+    assert send_identity.email_roles(str(tmp_path)) == {"car@x.org": "caroline", "a@x.org": "owner"}
+    mail_api._watch("a@x.org", False)
+    mail_api._watch("car@x.org", False)
+    assert send_identity.email_roles(str(tmp_path)) == {"car@x.org": "caroline"}
+
+
+def test_new_letters_are_told_once(tmp_path, monkeypatch):
+    import asyncio
+
+    from app import mail_news
+
+    inbox = [{"uid": "5", "from": "Boss <b@x.org>", "subject": "old", "flags": []}]
+
+    async def server(command, creds, **extra):
+        return {"messages": list(inbox)}
+
+    async def creds(address):
+        return {"address": address, "password": "p", "imapHost": "h"}
+
+    monkeypatch.setattr(mail_news, "WORKSPACE_DIR", str(tmp_path))
+    monkeypatch.setattr(mail_news, "_server", server)
+    monkeypatch.setattr(mail_news, "_creds", creds)
+    from app import mail_extra
+    monkeypatch.setattr(mail_extra, "_creds", creds)
+    monkeypatch.setattr(mail_extra, "WORKSPACE_DIR", str(tmp_path))
+    mail_news._pending.clear()
+    look = lambda n: asyncio.run(mail_news.look("a@x.org", {"inbox": "INBOX", "counts": {"INBOX": n}}, {"counts": {"INBOX": n - 1}}))
+    look(1)
+    assert not mail_news._pending                      # the first look only records
+    inbox[:0] = [{"uid": "7", "from": "Boss <b@x.org>", "subject": "new", "flags": []},
+                 {"uid": "6", "from": "x@x.org", "subject": "read elsewhere", "flags": ["\\Seen"]}]
+    inbox.append({"uid": "2", "from": "x@x.org", "subject": "older, now in view", "flags": []})
+    look(2)
+    look(3)
+    assert [m["subject"] for m in mail_news._pending] == ["new"]
+    assert mail_news.quiet("23:30", "22:00", "07:00") and not mail_news.quiet("12:00", "22:00", "07:00")
+    mail_news._pending.clear()
