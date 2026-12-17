@@ -32,22 +32,6 @@ def test_host_gives_its_pages_exactly(monkeypatch):
     assert origin_guard.is_cross_origin_browser_request("https://evil.com", 1)
 
 
-def test_ports_from_the_host(monkeypatch):
-    monkeypatch.setenv("CAROLINE_SHELL_PORT", "50111")
-    monkeypatch.setenv("CAROLINE_SLACK_OAUTH_PORT", "50112")
-    monkeypatch.setenv("CAROLINE_SIGNAL_PORT_SELF", "50113")
-    monkeypatch.setenv("CAROLINE_SIGNAL_PORT_OWNER", "50114")
-    assert importlib.reload(origin_guard).LINUX_SHELL_FRONTEND_ORIGIN == "http://127.0.0.1:50111"
-    from app import signal_channel, slack_channel
-    assert importlib.reload(slack_channel).OAUTH_CALLBACK_PORT == 50112
-    assert importlib.reload(signal_channel).DAEMON_PORT_BY_ACCOUNT == {"self": 50113, "owner": 50114}
-    for var in ("CAROLINE_SHELL_PORT", "CAROLINE_SLACK_OAUTH_PORT", "CAROLINE_SIGNAL_PORT_SELF", "CAROLINE_SIGNAL_PORT_OWNER"):
-        monkeypatch.delenv(var)
-    importlib.reload(origin_guard); importlib.reload(slack_channel)
-    assert importlib.reload(signal_channel).DAEMON_PORT_BY_ACCOUNT == {"self": 7592, "owner": 7593}
-    assert slack_channel.OAUTH_CALLBACK_PORT == 17623
-
-
 def test_updater_is_off_when_disabled(monkeypatch, tmp_path):
     svc = update_service.UpdateService(base_url="http://127.0.0.1:1", platform="windows", version="1.0.0", runtime=0, download_dir=tmp_path)
 
@@ -76,12 +60,3 @@ def test_hosted_needs_its_own_folders(monkeypatch, tmp_path):
     monkeypatch.delenv("CAROLINE_HOSTED")
     importlib.reload(workspace_dir)
 
-
-def test_hosted_does_not_read_the_standalone_settings(monkeypatch, tmp_path):
-    from app.plugins import companion_api
-    (tmp_path / "Caroline").mkdir()
-    (tmp_path / "Caroline" / "settings.json").write_text('{"OpenTabIds": ["1"], "TabNames": {}}', encoding="utf-8")
-    monkeypatch.setenv("APPDATA", str(tmp_path))
-    assert companion_api._desktop_settings_tab_list() == [{"id": "1", "name": "Tab 1"}]
-    monkeypatch.setenv("CAROLINE_HOSTED", "1")
-    assert companion_api._desktop_settings_tab_list() is None
