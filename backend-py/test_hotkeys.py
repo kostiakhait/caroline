@@ -24,13 +24,3 @@ def test_values_are_stored_in_the_workspace_and_checked(tmp_path):
         with pytest.raises((ValueError, TypeError)):
             owner_settings.set_value(ws, key, bad)
     assert owner_settings.get(ws, "hotkeys.modifiers") == 6
-
-
-def test_routes_and_page_are_wired():
-    here = Path(__file__).parent
-    main = (here / "app" / "main.py").read_text(encoding="utf-8")      # main.py needs fastapi: read as text
-    assert '@app.get("/api/settings/hotkeys")' in main and '@app.post("/api/settings/hotkeys")' in main
-    assert '"/api/settings/hotkeys")' in main and "hosted()" in main
-    js = (here.parent / "Windows" / "Caroline" / "wwwroot" / "chat.js").read_bytes().decode("latin-1")
-    html = (here.parent / "Windows" / "Caroline" / "wwwroot" / "chat.html").read_text(encoding="utf-8")
-    assert 'type: "hotkeys_changed"' in js and "/api/settings/hotkeys" in js and 'id="hotkeysSection"' in html

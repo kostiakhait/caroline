@@ -16,27 +16,6 @@ def entry(age_s, role, text, kind=dialogue_log.SHOWN):
     return {"ms": ms, "ts": "t", "role": role, "kind": kind, "text": text}
 
 
-def test_reminder_gets_the_owners_decisions(monkeypatch):
-    entries = [
-        entry(30 * 3600, "user", "too old"),
-        entry(6 * 3600, "user", "По Motion to Dismiss ничего не делаем"),
-        entry(4 * 3600, "user", "Неинтересно, проехали"),
-        entry(4 * 3600, "assistant", "hidden", kind=dialogue_log.WITHHELD),
-    ]
-    monkeypatch.setattr(dialogue_log, "read_entries", lambda ws, tab: list(entries))
-    text = main._owner_dialogue_for_reminder("1")
-    assert "ничего не делаем" in text and "проехали" in text
-    assert "too old" not in text and "hidden" not in text
-    assert "never ask again" in text
-
-
-def test_reminder_without_dialogue_or_on_failure(monkeypatch):
-    monkeypatch.setattr(dialogue_log, "read_entries", lambda ws, tab: [])
-    assert main._owner_dialogue_for_reminder("1") == ""
-    monkeypatch.setattr(dialogue_log, "read_entries", lambda ws, tab: 1 / 0)
-    assert main._owner_dialogue_for_reminder("1") == ""
-
-
 # The live reply of 2026-11-19: Russian text, the closing "---" and the template translated into Russian.
 LEAKED = (
     "Отметила прочитанными 11 писем.\n---\n\nОтветьте одним значением JSON и ничего более. Оно должно "

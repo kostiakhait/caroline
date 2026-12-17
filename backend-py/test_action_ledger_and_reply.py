@@ -37,40 +37,6 @@ def test_append_recent_and_flush_addendum(tmp_path):
     assert al.recent(ws) == []
 
 
-def test_a_finished_send_is_recorded_and_saved_by_code(tmp_path, monkeypatch):
-    monkeypatch.setattr(operations, "WORKSPACE_DIR", str(tmp_path))
-    saved = []
-
-    async def fake_save(text, tab_id):
-        saved.append((text, tab_id))
-        return True
-
-    monkeypatch.setattr("app.plugins.memory_plugin.save_fact_from_code", fake_save)
-
-    async def handler(args, report_progress):
-        return {"text": "Sent"}
-
-    async def go():
-        env = await operations.dispatch("email", "email_send", handler, {"to": ["oksana@x.org"], "subject": "Hi", "text": "Body"})
-        await asyncio.sleep(0.05)
-        return env
-
-    env = run(go())
-    assert env["status"] == "done"
-    assert [e["to"] for e in al.recent(str(tmp_path))] == ["oksana@x.org"]
-    assert saved and "oksana@x.org" in saved[0][0]
-
-
-def test_a_failed_send_is_not_recorded(tmp_path, monkeypatch):
-    monkeypatch.setattr(operations, "WORKSPACE_DIR", str(tmp_path))
-
-    async def handler(args, report_progress):
-        raise RuntimeError("smtp down")
-
-    run(operations.dispatch("email", "email_send", handler, {"to": ["a@x.org"], "subject": "Hi"}))
-    assert al.recent(str(tmp_path)) == []
-
-
 # --- the threaded reply -------------------------------------------------------------
 
 ORIGINAL = {"subject": "Миша, терапия", "from": "Оксана <khait.oksan@gmail.com>", "to": "me@x.org, other@x.org",

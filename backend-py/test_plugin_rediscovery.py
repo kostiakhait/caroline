@@ -13,8 +13,7 @@ from app.plugins import sw_api
 
 # Modules that import the sw_api exceptions by name: loaded before sw_api in discovery order, after it, and outside the
 # plugins package (never discovered at all).
-IMPORTERS = ["memory_plugin", "speech_plugin", "companion_api", "calendar_plugin", "contacts_plugin",
-             "visual_models_plugin", "wikipedia_plugin"]
+IMPORTERS = ["memory_plugin", "speech_plugin", "wikipedia_plugin"]
 
 
 @pytest.fixture

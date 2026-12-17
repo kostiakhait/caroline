@@ -37,7 +37,7 @@ def test_no_profile_changes_nothing():
     assert not library_advisor.enabled("a") and tab_profile.state_dir("/w", "a") == "/w"
     assert loader.excluded_plugin_names("a") == set() and loader.only_plugin_names("a") is None and loader.excluded_tool_names("a") == set()
     names = {p.name for p in loader.discover_plugins("a")}
-    assert "ferret-editor" not in names and "email" in names and "skills" in names
+    assert "ferret-editor" not in names and "skills" in names
 
 
 def test_process_variable_still_makes_every_tab_the_constructor(monkeypatch):
@@ -70,7 +70,7 @@ def test_plugins_of_a_builder_tab_and_a_secretary_tab():
     builder = {p.name for p in loader.discover_plugins("builder")}
     secretary = {p.name for p in loader.discover_plugins("secretary")}
     assert "ferret-editor" in builder and "ferret-editor" not in secretary
-    assert {"email", "telegram", "messenger"} <= secretary and not ({"email", "telegram", "messenger"} & builder)
+    assert not ({"email", "telegram", "messenger", "calendar", "scheduler", "contacts"} & (builder | secretary))     # not in this Caroline at all
     assert builder - {"ferret-editor"} == secretary - tab_profile.CONSTRUCTOR_EXCLUDED_PLUGINS       # nothing else of hers is cut
     tools = {t.name for p in loader.discover_plugins("builder") for t in p.tools}
     assert "project_write" in tools and "use_skill" in tools and "import_skill" not in tools and "list_skills" not in tools

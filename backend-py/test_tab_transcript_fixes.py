@@ -156,48 +156,6 @@ def test_remarks_put_before_a_message_are_not_the_users_words():
 
 # --- the watch for an answer ----------------------------------------------------
 
-def test_a_send_is_watched_and_the_answer_is_reported(session, monkeypatch):
-    uid = {"value": 5}
-
-    async def creds(address, args=None):
-        return {"address": address, "password": "secret", "imapHost": "imap.x.org"}
-
-    async def latest(_creds, person):
-        return uid["value"]
-
-    monkeypatch.setattr(session, "_reply_watch_credentials", creds)
-    monkeypatch.setattr(session, "_reply_watch_latest_uid", latest)
-    key = "me@x.org|oksana@y.org"
-
-    async def scenario():
-        # What a model's send looks like: the mailbox's address, no password.
-        await session._arm_reply_watch({"address": "me@x.org", "to": "Oksana <oksana@y.org>", "subject": "s", "text": "t"})
-        assert session._reply_watches()[key]["baseline_uid"] == 5
-        assert "secret" not in session._reply_watch_file().read_text(encoding="utf-8")
-        await session._reply_watch_tick(key)
-        assert session.notes == []
-        for timer in session._reply_watch_timers().values():
-            timer.cancel()
-        session._reply_watch_map, session._reply_watch_timer_map = {}, {}
-        session._restore_reply_watches()                       # as after a restart of the app
-        assert key in session._reply_watches()
-        uid["value"] = 6
-        await session._reply_watch_tick(key)
-        # The correspondence goes on (2026-11-27: Oksana's second letter, 40 minutes after her first, was never reported):
-        # the watch stays, its baseline is the letter just reported, and the next letter is reported too.
-        assert session._reply_watches()[key]["baseline_uid"] == 6
-        await session._reply_watch_tick(key)
-        assert len(session.notes) == 1
-        uid["value"] = 7
-        await session._reply_watch_tick(key)
-        for timer in session._reply_watch_timers().values():
-            timer.cancel()
-
-    run(scenario())
-    assert len(session.notes) == 2 and all("oksana@y.org" in n and "email_get_thread" in n for n in session.notes)
-    assert session._reply_watches()[key]["baseline_uid"] == 7
-
-
 # --- drafts with blanks, and a bare go-ahead ------------------------------------
 
 def test_a_draft_with_a_blank_is_neither_finished_nor_sendable():
