@@ -363,20 +363,18 @@ def test_stall_by_failures():
     assert "4 tool calls failed" in turn.stall_reason()
 
 
-def test_stall_by_the_same_tool_over_time():
+def test_one_tool_called_many_times_is_not_a_stall():
     turn = cl.LadderTurn(user_text="x")
-    for n in range(8):
-        call(turn, n)                                   # eight restarts that all went well
-    assert turn.stall_reason(now=turn.began_at + 100) == ""          # quick: a loop, but not for long
-    assert "viewer_restart called 8 times" in turn.stall_reason(now=turn.began_at + 300)
+    for n in range(20):
+        call(turn, n, name="project_edit")               # twenty edits that all went well
+    assert turn.stall_reason(now=turn.began_at + 3000) == ""
 
 
-def test_stall_by_a_long_turn_needs_failures_or_a_loop():
+def test_stall_by_a_long_turn_needs_failures():
     turn = cl.LadderTurn(user_text="x")
     for n in range(30):
-        turn.observe(tool_wire(f"w{n}"))                # 30 calls (all "Bash")
+        turn.observe(tool_wire(f"w{n}"))                # 30 calls
         turn.observe(result_wire(f"w{n}", "fine"))
-    turn.tool_counts = {f"t{i}": 1 for i in range(30)}  # thirty different tools: no loop, no failure
     assert turn.stall_reason(now=turn.began_at + 3000) == ""
     turn.failures = 1
     assert "calls in" in turn.stall_reason(now=turn.began_at + 3000)

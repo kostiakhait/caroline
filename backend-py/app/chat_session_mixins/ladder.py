@@ -222,7 +222,7 @@ class LadderMixin:
             turn.observe(wire)
 
     async def _ladder_stall_check(self) -> None:
-        """After each message of the turn: a turn that fails again and again, repeats the same tool, or has run very long (the
+        """After each message of the turn: a turn that fails again and again, or has run very long with failures (the
         limits in app/claude_ladder.py) is moved up to the top model at once, in the middle of the turn -- the session is the
         same, the next call is made by the stronger model. The end-of-turn verifier never sees such a turn in time: it is only
         asked when the turn ends."""

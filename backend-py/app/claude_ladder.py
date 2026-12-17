@@ -33,13 +33,11 @@ NO_UPDATE_SENTINEL = "[[NO_UPDATE]]"
 CACHE_TTL_S = 300
 # Calls made on the raised rungs after which going back down pays for the rewrite (a turn is ~12 calls).
 DESCEND_MIN_CALLS = 6
-# A turn that is going round in circles is handed to the top rung without waiting for its end (2026-11-28: a turn on a
-# simple matter -- grass showing through asphalt -- made 39 calls and 8 restarts of the game in 14.7 minutes on Sonnet,
-# one failed tool call, and no verdict was ever asked because the turn had not ended). Any one of these raises it:
+# A turn whose model does not cope is handed to the top rung without waiting for its end. The sign is calls that fail.
+# Calling one tool many times is not one (2026-12-17, the Ferret programmer: edit, restart the game, look, again is how a game
+# is made; the repeat rule raised 17 turns in 4 days, three to four minutes in). Either of these raises it:
 STALL_FAILURES = 4                 # tool calls that came back as failures
-STALL_REPEATS = 6                  # the same tool called this many times (an attempt-and-check loop) ...
-STALL_REPEAT_AFTER_S = 240         # ... after at least this long
-STALL_LONG_S = 480                 # a turn this long, with at least STALL_LONG_CALLS calls, and a failure or a loop in it
+STALL_LONG_S = 480                 # a turn this long, with at least STALL_LONG_CALLS calls, and a failure in it
 STALL_LONG_CALLS = 25
 # What a tool result that did not work looks like (its first lines only).
 _FAILED_RESULT = re.compile(
@@ -74,10 +72,9 @@ class LadderTurn:
     escalations: list[str] = field(default_factory=list)
     # Model calls made in this turn (all rungs), for may_descend.
     calls: int = 0
-    # The turn's progress, for stall_reason: when it began, how many tool calls failed, how often each tool was called.
+    # The turn's progress, for stall_reason: when it began and how many tool calls failed.
     began_at: float = field(default_factory=time.monotonic)
     failures: int = 0
-    tool_counts: dict[str, int] = field(default_factory=dict)
     # Tools this rung looked up (describe_tool) and tools it really called, for unused_lookup.
     described: set[str] = field(default_factory=set)
     called: set[str] = field(default_factory=set)
@@ -115,7 +112,6 @@ class LadderTurn:
                 else:
                     self.called.add(wanted if short == "call_tool" else short)
                 self.open_calls[str(block.get("id"))] = (str(block.get("name")), args[:600])
-                self.tool_counts[str(block.get("name"))] = self.tool_counts.get(str(block.get("name")), 0) + 1
             elif block.get("type") == "tool_result" and wire.get("type") == "user":
                 name, args = self.open_calls.pop(str(block.get("tool_use_id")), ("?", "{}"))
                 if result_failed(block):
@@ -141,20 +137,14 @@ class LadderTurn:
         return bool(visible_text(wire))
 
     def stall_reason(self, now: float | None = None) -> str:
-        """Why this turn counts as going round in circles ("" when it does not, or when it cannot be raised any more): too
-        many failed tool calls, the same tool called again and again for a while (the edit-restart-look loop), or a long turn
-        that has failures or such a loop in it."""
+        """Why the model of this turn counts as not coping ("" when it does not, or when it cannot be raised any more): too
+        many failed tool calls, or a long turn of many calls that has failures."""
         if self.is_top or self.stalled or not self.active:
             return ""
         elapsed = (time.monotonic() if now is None else now) - self.began_at
-        repeats = max(self.tool_counts.values(), default=0)
-        looping = repeats >= STALL_REPEATS
         if self.failures >= STALL_FAILURES:
             return f"{self.failures} tool calls failed in {elapsed / 60:.0f} min"
-        if looping and elapsed >= STALL_REPEAT_AFTER_S:
-            tool = max(self.tool_counts, key=lambda k: self.tool_counts[k])
-            return f"{tool} called {repeats} times in {elapsed / 60:.0f} min without the task finishing"
-        if elapsed >= STALL_LONG_S and self.calls >= STALL_LONG_CALLS and (self.failures or looping):
+        if elapsed >= STALL_LONG_S and self.calls >= STALL_LONG_CALLS and self.failures:
             return f"{self.calls} calls in {elapsed / 60:.0f} min with {self.failures} failures"
         return ""
 
