@@ -586,6 +586,7 @@ class PermissionGuardMixin:
 
         from app import send_identity
 
+        self._approved_sends = []          # only this call's yes counts for its files
         try:
             # A background session (a sub-agent, a reminder) sends on the strength of what was shown in the owner's tab.
             entries = dialogue_log.read_entries(self.workspace_dir, self.approval_bridge_tab_id or self.tab_id)
@@ -606,6 +607,9 @@ class PermissionGuardMixin:
                         shown.get("text") or "", answers[-gate.ANSWERS_JUDGED:], gate.call_text(tool_name, args),
                     )
                 reason = gate.missing_reason(body, shown, answers, approved)
+                if approved and reason is None:
+                    # Kept for the file check of this same call (_check_file_transfer): what the owner said yes to.
+                    self.__dict__.setdefault("_approved_sends", []).append((tool_name, gate.normalize(body), shown.get("text") or ""))
                 log_event("engine", "final_text_gate", tab_id=self.tab_id, tool=tool_name, shown=bool(shown),
                           answers_after=len(answers), approved=approved, allowed=reason is None)
                 if reason:
@@ -625,9 +629,16 @@ class PermissionGuardMixin:
         from app.file_facts import file_transfers_in, path_facts
         from app.plugins.voice_api import judge_file_transfer_locally, tool_call_for_model
 
+        approved_sends = self.__dict__.pop("_approved_sends", [])
         started_by = ("the owner, in this conversation" if self.pending_is_real_user
                       else "not the owner: an incoming message or a background event (see TASK)")
         for direction, path in file_transfers_in(tool_name, args):
+            # The owner's yes to the shown draft covers the file the draft names (2026-12-17: "архив во вложении",
+            # akinakes_illustrations_png.zip, "Да" -- and the file check, which does not see that yes, asked again).
+            if direction == "send" and _named_in_approved_draft(tool_name, args, path, approved_sends):
+                log_event("engine", "file_transfer_decided", tab_id=self.tab_id, tool=tool_name, direction=direction,
+                          path=path, decision="allow", reason="the owner said yes to the shown draft that names this file")
+                continue
             try:
                 verdict = await judge_file_transfer_locally(
                     direction, path_facts(path), started_by, tool_call_for_model(tool_name, args),
@@ -747,3 +758,14 @@ class PermissionGuardMixin:
         # Sent on its own: the score is returned as soon as it is known (the start-rung advice waits for it).
         asyncio.ensure_future(apply())
         return score
+
+
+def _named_in_approved_draft(tool_name: str, args: dict[str, Any], path: str, approved: list[tuple[str, str, str]]) -> bool:
+    """Whether this call's text is one the owner said yes to after it was shown (_final_text_gate, the same call), and the
+    shown draft names this file."""
+    import os
+
+    from app import own_identity_gate as gate
+
+    body, name = gate.normalize(gate.body_of(args)), os.path.basename(str(path)).lower()
+    return bool(name) and any(t == tool_name and b == body and name in shown.lower() for t, b, shown in approved)

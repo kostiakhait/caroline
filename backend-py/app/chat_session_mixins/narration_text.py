@@ -63,7 +63,13 @@ class TextNarrationMixin:
         if not running_calls and not running_agents and not finished:
             return None
         lines: list[str] = ["The actions of this task, in the order they happened (the LAST lines are what is happening now):"]
-        for name, args_preview, is_error, result_preview in finished:
+        # A failed call that was made again since (it runs now, or a later one worked) is over: told to the user it
+        # reads as a stop the work is still at (2026-12-17: "the send is blocked, confirm" after the letter had gone).
+        later = [entry[0] for entry in finished] + [n for n, _ in running_calls] + [op.tool_name for op in running_agents]
+        retried = {i for i, entry in enumerate(finished) if entry[2] and entry[0] in later[i + 1:]}
+        for i, (name, args_preview, is_error, result_preview) in enumerate(finished):
+            if i in retried:
+                continue
             result = "ERROR: " + result_preview if is_error else result_preview
             lines.append(f"Tool call {name} (arguments: {args_preview}); result: {result}")
         for name, args_preview in running_calls:
