@@ -66,6 +66,7 @@ from app.origin_guard import is_cross_origin_browser_request, is_foreign_host
 from app.persona import (
     get_persona,
     get_persona_edit_state,
+    get_persona_gender,
     reset_profile,
     save_custom_persona,
     save_profile_override,
@@ -77,6 +78,7 @@ from app.plugins.memory_plugin import start_save_drain_loop, start_topic_prefetc
 from app.plugins.sw_api import get_session_user, mint_v2_session
 from app.plugins.office_editor import finish_office_edit_session
 from app.plugins.viewer_plugin import take_viewer_request
+from app.plugins.voice_api import clean_text_for_speech, speech_needs_cleanup, synthesize_speech, voice_for_gender
 from app.update_service import UpdateService
 # edition:cut claude-openai answer source
 from app.subscription_mode import (
@@ -806,6 +808,50 @@ async def _handle_control_request_inner(
             return {"type": "control_response", "op": op, "ok": False, "stderr": str(exc), "requestId": request_id}
         log_event("engine", "agents_control", op=op, id=parsed.get("id"))
         return {"type": "control_response", "op": op, "ok": True, "stdout": json.dumps(standing_agents.overview_rows(), ensure_ascii=False), "requestId": request_id}
+    if op == "tts":
+        text = parsed.get("text")
+        if not text:
+            return {"type": "control_response", "op": op, "ok": False, "stderr": "tts requires text", "requestId": request_id}
+        log_event("engine", "tts_requested", request_id=request_id, text_len=len(text))
+        # Made ahead while the reply was still being checked (speech_ahead.py)? A head start
+        # must never cost the speech itself: any trouble with it and the piece is made here.
+        ahead = None
+        try:
+            from app import speech_ahead
+
+            ahead = speech_ahead.take(text)
+        except Exception as exc:  # noqa: BLE001
+            log_event("engine", "tts_ahead_failed", request_id=request_id, error=str(exc)[:200])
+        if ahead is not None:
+            try:
+                audio_b64 = await ahead
+                log_event("engine", "tts_ahead_used", request_id=request_id, ready=True, audio_bytes=len(audio_b64))
+                return {"type": "control_response", "op": op, "ok": True, "stdout": audio_b64, "requestId": request_id}
+            except Exception as exc:  # noqa: BLE001 -- made again below, as if never made ahead
+                log_event("engine", "tts_ahead_failed", request_id=request_id, error=str(exc)[:200])
+        try:
+            # The session bills the model call that cleans the text, and the Camerlengo
+            # fallback. Minting it is a login round trip (0.5-0.8s, measured 2026-10-11) that
+            # came before every request; most have nothing to clean (voice replies spell
+            # their numbers out), so it is minted only when one of the two needs it.
+            sw_session = await _sw_session_or_none() if speech_needs_cleanup(text) else None
+            cleaned_text = await clean_text_for_speech(text, sw_session)
+            gender = get_persona_gender(WORKSPACE_DIR)
+            # The voice follows the language of the pieces (2026-10-24, explicit instruction): the
+            # language of the tab's last spoken piece is tried, the tab's own for its first, and
+            # ai:detectLanguage is asked only when that voice fails.
+            from app.plugins.voice_api import language_code_for_name
+
+            audio_b64 = await synthesize_speech(
+                cleaned_text, voice_for_gender(gender), sw_session, session_provider=_sw_session_or_none,
+                tab_id=session.tab_id if session is not None else None,
+                tab_language=language_code_for_name(current_language_name(session.tab_id)) if session is not None else None,
+            )
+        except Exception as exc:
+            log_event("engine", "tts_failed", request_id=request_id, error=str(exc))
+            return {"type": "control_response", "op": op, "ok": False, "stderr": str(exc), "requestId": request_id}
+        log_event("engine", "tts_done", request_id=request_id, audio_bytes=len(audio_b64))
+        return {"type": "control_response", "op": op, "ok": True, "stdout": audio_b64, "requestId": request_id}
     if op == "ferret_tool_result":
         # The Ferret browser editor's page answering a tool call of plugins/ferret_editor_plugin.py. Only a constructor tab (the
         # whole backend with CAROLINE_FERRET_EDITOR=1, or a tab with the constructor profile, app/tab_profile.py) ever sends the call, so on any
