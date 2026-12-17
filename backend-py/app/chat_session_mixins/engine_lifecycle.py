@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+from app import ferret_project
 from app.chat_session_shared import *  # noqa: F401,F403 -- see that module's own header
 from app import action_ledger, product_role, skills, tab_profile
 
@@ -851,9 +852,12 @@ class EngineLifecycleMixin:
                 # that, including across a full restart (cached to disk).
                 dynamic_disallowed_tools = load_discovered_foreign_tool_overlap(self.workspace_dir)
                 self._system_prompt_language = current_language_name(self.tab_id)
+                # The builder's Caroline on the person's computer: the project's folder, for the CLI's own tools (app/ferret_project.py).
+                project = await asyncio.to_thread(ferret_project.project_dir, self.tab_id)
                 system_prompt_parts = [
                     persona_system_prompt_append(get_persona(self.workspace_dir)),
                     product_role.role_clause(self.tab_id),  # opt-in: CAROLINE_PRODUCT_ROLE_FILE, set only by a host of one product (app/product_role.py)
+                    ferret_project.clause(project) if project else None,
                     owner_profile_system_prompt_clause(get_owner_profile(self.workspace_dir)),
                     self._remember_instructions_in_prompt(),
                     working_memory_system_prompt_clause(load_working_memory(tab_profile.state_dir(self.workspace_dir, self.tab_id))),
@@ -912,7 +916,7 @@ class EngineLifecycleMixin:
                     # CAROLINE_NO_NATIVE_TOOLS=1 (a hosted deployment with a fixed tool set, the Ferret editor): the Claude CLI's own
                     # tools for shell and files are switched off; its web tools (WebSearch, WebFetch) stay -- the owner, 2026-11-10: the editor's
                     # Caroline in Claude mode must reach the internet. Unset: nothing changes.
-                    "extra_args": {"strict-mcp-config": None, **({"tools": "WebSearch,WebFetch"} if tab_profile.no_native_tools(self.tab_id) else {})},
+                    "extra_args": {"strict-mcp-config": None, **({"tools": "WebSearch,WebFetch"} if tab_profile.no_native_tools(self.tab_id) and not project else {})},
                     # Caroline's own definition of the default agent -- carries her rules, which a subagent does
                     # NOT inherit from --append-system-prompt. See agent_definitions.py.
                     "agents": caroline_agents(self.workspace_dir),
@@ -948,6 +952,8 @@ class EngineLifecycleMixin:
                     # this line is ever removed, so pin an explicit value.
                     "max_buffer_size": 50 * 1024 * 1024,
                 }
+                if project:
+                    options_kwargs["add_dirs"] = [d for d in (project, ferret_project.release_dir()) if d]
                 if anthropic_env:
                     options_kwargs["env"] = anthropic_env
                 if resume_session_id:
