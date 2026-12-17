@@ -133,3 +133,15 @@ def test_new_letters_are_told_once(tmp_path, monkeypatch):
     assert [m["subject"] for m in mail_news._pending] == ["new"]
     assert mail_news.quiet("23:30", "22:00", "07:00") and not mail_news.quiet("12:00", "22:00", "07:00")
     mail_news._pending.clear()
+
+
+def test_folders_are_renamed_and_deleted_but_the_mailboxes_own_stay(page):
+    client, made = page
+    client.get("/api/mail/folders")
+    mail_api._state["counts"]["a@x.org"]["folders"].append("Old")
+    assert client.post("/api/mail/folder-delete", json={"account": "a@x.org", "folder": "INBOX"}).status_code == 502
+    assert client.post("/api/mail/folder-delete", json={"account": "a@x.org", "folder": "Nope"}).status_code == 502
+    assert client.post("/api/mail/folder-rename", json={"account": "a@x.org", "folder": "Old", "to": "New"}).json() == {"ok": True}
+    assert client.post("/api/mail/folder-delete", json={"account": "a@x.org", "folder": "Old"}).json() == {"ok": True}
+    sent = [(c, p.get("path"), p.get("newPath")) for c, p in made if c in ("email:renameFolder", "email:deleteFolder")]
+    assert sent == [("email:renameFolder", "Old", "New"), ("email:deleteFolder", "Old", None)]

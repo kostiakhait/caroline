@@ -363,6 +363,46 @@ async def remove(request: Request) -> Any:
     return {"ok": True}
 
 
+async def _own_folder(body: dict[str, Any]) -> tuple[str, str]:
+    """(address, folder) of a folder the person may change: the special ones (inbox, sent, drafts, trash, junk) stay."""
+    address, folder = str(body["account"]).lower(), str(body["folder"])
+    data = _state["counts"].get(address) or {}
+    special = {data.get(key) for key, _ in ROLES if data.get(key)} | {"INBOX"}
+    if folder in special:
+        raise ValueError("This folder is one of the mailbox's own and stays")
+    if folder not in (data.get("folders") or []):
+        raise ValueError("No such folder")
+    return address, folder
+
+
+@router.post("/folder-delete")
+async def folder_delete(request: Request) -> Any:
+    """{account, folder}: deletes the folder on the server with the letters in it."""
+    try:
+        address, folder = await _own_folder(await request.json())
+        await _server("email:deleteFolder", await _creds(address), path=folder)
+        _state["at"] = 0.0
+    except Exception as exc:  # noqa: BLE001
+        return _fail(exc)
+    return {"ok": True}
+
+
+@router.post("/folder-rename")
+async def folder_rename(request: Request) -> Any:
+    """{account, folder, to}: renames the folder on the server."""
+    try:
+        body = await request.json()
+        address, folder = await _own_folder(body)
+        new = str(body["to"]).strip()
+        if not new or new == folder:
+            raise ValueError("The new name is empty or the same")
+        await _server("email:renameFolder", await _creds(address), path=folder, newPath=new)
+        _state["at"] = 0.0
+    except Exception as exc:  # noqa: BLE001
+        return _fail(exc)
+    return {"ok": True}
+
+
 from app import mail_compose  # noqa: E402 -- its routes join this router
 
 
