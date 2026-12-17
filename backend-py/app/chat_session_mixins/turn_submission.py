@@ -3,6 +3,14 @@ from __future__ import annotations
 from app.chat_session_shared import *  # noqa: F401,F403 -- see that module's own header
 
 
+def _loop_running() -> bool:
+    try:
+        asyncio.get_running_loop()
+        return True
+    except RuntimeError:   # called outside the server's loop (a test, a start-up step): nothing to wait on, the turn goes as before
+        return False
+
+
 def _is_pseudo(tab_id: str) -> bool:
     from app import pseudo_tab   # late: pseudo_tab imports the session lazily too
     return pseudo_tab.is_pseudo_tab_id(tab_id)
@@ -18,6 +26,16 @@ class TurnSubmissionMixin:
         # every replay -- confirmed live tonight this had NO logging of
         # its own at all, unlike inject_proactive.
         attachments = attachments or []
+        # The piastre balance comes first (owner, 2026-12-17): no turn of any engine starts on an empty one. A known positive
+        # balance lets the turn through at once; otherwise it is read (and a top-up asked for) before the turn goes on.
+        from app import topup_gate
+        if self._topup_pass:
+            self._topup_pass = False
+        elif not topup_gate.known_positive() and _loop_running():
+            asyncio.create_task(self._topup_then_submit(dict(
+                text=text, attachments=attachments, is_real_user=is_real_user, is_voice=is_voice, pending_text=pending_text,
+                suppress_narration=suppress_narration, request_text=request_text, relay=relay, advice_for=advice_for)))
+            return
         # Per explicit instruction (2026-10-15): queue BEFORE anything else
         # below (the stop-note handling, memory_turns.start_turn, chat-mode
         # routing) -- see funds_blocked_queued_turns' own __init__ comment
@@ -294,6 +312,35 @@ class TurnSubmissionMixin:
         # _SYNTHETIC_TURN_MARKER's own docstring.
         wire_text = text if is_real_user else f"{_SYNTHETIC_TURN_MARKER}{text}"
         self._push_message(wire_text, attachments, is_voice, memory_advice_for=text if is_real_user else advice_for)
+    _topup_pass: bool = False
+    _topup_waiting: int = 0
+    _topup_refused_at: float = 0.0
+    _topup_lock: "asyncio.Lock | None" = None
+
+    async def _topup_then_submit(self, kw: dict[str, Any]) -> None:
+        """The balance is read; an empty one is shown to the person as the top-up window (a request of theirs waits for it) and
+        the turn goes on only when the balance is positive. Turns she makes herself are dropped on an empty balance."""
+        from app import topup_gate
+        if self._topup_lock is None:
+            self._topup_lock = asyncio.Lock()
+        async with self._topup_lock:   # one window at a time; the requests keep their order
+            go = await topup_gate.has_funds()
+            if not go and kw["is_real_user"]:
+                self._topup_waiting += 1
+                await self._publish_status()
+                try:
+                    go = await topup_gate.wait_for_topup()
+                finally:
+                    self._topup_waiting -= 1
+                if not go:
+                    self._topup_refused_at = time.monotonic()
+            log_event("engine", "topup_gate", tab_id=self.tab_id, is_real_user=kw["is_real_user"], goes_on=go)
+            if go:
+                self._topup_pass = True
+                self.submit(**kw)
+            else:
+                await self._publish_status()
+
     def submit_or_try_small_model(self, text: str, attachments: list[Any] | None = None, is_voice: bool = False, is_real_user: bool = True) -> None:
         """The entry point for what the USER sends (the chat window, the
         REST /api/message, the phone). In "sw" mode submit() itself routes

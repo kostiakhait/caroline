@@ -76,6 +76,12 @@ class StatusConnMixin:
         # not just a note riding along on ready/working -- the old
         # ready/working return below would otherwise claim the tab is fine
         # while it's actually refusing every new turn.
+        if getattr(self, "_topup_waiting", 0):
+            from app.topup_gate import WAITING_TEXT
+            return "recovering", WAITING_TEXT
+        if getattr(self, "_topup_refused_at", 0.0) and time.monotonic() - self._topup_refused_at < 30:
+            from app.topup_gate import REFUSED_TEXT
+            return "ready", REFUSED_TEXT
         funds_reason = get_funds_exhausted_reason()
         if funds_reason:
             queued_note = f" ({len(self.funds_blocked_queued_turns)} message(s) queued)" if self.funds_blocked_queued_turns else ""
