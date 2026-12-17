@@ -32,6 +32,7 @@ WEB_MAILS = {
     "me.com": "https://www.icloud.com/mail/", "mac.com": "https://www.icloud.com/mail/",
 }
 FRESH_S = 60
+ACCOUNT_WAIT_S = 25   # how long one mailbox may take to give its folders and counts
 
 _state: dict[str, Any] = {"at": 0.0, "version": 0, "accounts": [], "counts": {}, "problems": {}}
 _refreshing: asyncio.Task[None] | None = None
@@ -94,13 +95,22 @@ async def _server(command: str, creds: dict[str, Any], **extra: Any) -> dict[str
 async def _refresh() -> None:
     """Folders and counts of every mailbox; the version grows when something in them changed."""
     accounts, counts, problems = await _addresses(), {}, {}
+    _state["loading"] = {"done": 0, "total": len(accounts)}
 
     async def one(address: str) -> None:
+        started = time.monotonic()
         try:
-            counts[address] = await _server("email:listFolders", await _creds(address), counts=True)
+            # a slow mailbox must not hold the page back: it is shown with its trouble and tried again at the next look
+            counts[address] = await asyncio.wait_for(_server("email:listFolders", await _creds(address), counts=True), ACCOUNT_WAIT_S)
+        except asyncio.TimeoutError:
+            problems[address] = "The mail server did not answer in %d s" % ACCOUNT_WAIT_S
+            log_event("engine", "mail_page_refresh_slow", address=address, seconds=ACCOUNT_WAIT_S)
         except Exception as exc:  # noqa: BLE001 -- one mailbox's trouble is shown beside it
             problems[address] = str(exc)[:200]
             log_event("engine", "mail_page_refresh_failed", address=address, error=str(exc)[:200])
+        _state["loading"]["done"] += 1
+        if time.monotonic() - started > 5:
+            log_event("engine", "mail_page_refresh_took", address=address, seconds=round(time.monotonic() - started, 1))
 
     await asyncio.gather(*(one(a) for a in accounts))
 
@@ -113,7 +123,7 @@ async def _refresh() -> None:
     await asyncio.gather(*(news(a, d) for a, d in counts.items()))
     if (accounts, counts, problems) != (_state["accounts"], _state["counts"], _state["problems"]):
         _state["version"] += 1
-    _state.update(accounts=accounts, counts=counts, problems=problems, at=time.monotonic())
+    _state.update(accounts=accounts, counts=counts, problems=problems, at=time.monotonic(), loading=None)
 
 
 def _refresh_in_background() -> asyncio.Task[None]:
@@ -159,7 +169,7 @@ async def status() -> Any:
     mail_compose.ensure_worker()
     if not _state["at"] or time.monotonic() - _state["at"] > FRESH_S:
         _refresh_in_background()
-    return {"accounts": len(_state["accounts"]), "version": _state["version"],
+    return {"accounts": len(_state["accounts"]), "version": _state["version"], "loading": _state.get("loading"),
             "unread": sum(_inbox_unread(d) for d in _state["counts"].values()), **mail_compose.outbox_counts()}
 
 
