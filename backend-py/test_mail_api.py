@@ -297,3 +297,17 @@ def test_a_silent_server_is_tried_twice_not_for_minutes(monkeypatch):
     with pytest.raises(asyncio.TimeoutError):
         asyncio.run(mail_api.retrying(silent))
     assert calls["n"] == mail_api.TIMEOUT_TRIES
+
+
+def test_a_mailbox_without_credentials_is_not_listed_and_one_that_fails_stays(monkeypatch):
+    import asyncio
+
+    async def fill(args):
+        if args["address"] == "none@x.org":
+            raise ValueError('No saved credentials for none@x.org (none kept locally, no "vault:email:none@x.org" note in Notes).')
+        if args["address"] == "slow@x.org":
+            raise asyncio.TimeoutError()
+        return dict(args)
+
+    monkeypatch.setattr(email_credentials, "fill", fill)
+    assert asyncio.run(mail_api._with_credentials(["a@x.org", "none@x.org", "slow@x.org"])) == ["a@x.org", "slow@x.org"]

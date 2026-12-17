@@ -136,6 +136,23 @@ async def retrying(work: Any, what: str = "") -> Any:
             pause = min(pause * 1.6, 15.0)
 
 
+def _has_no_credentials(exc: BaseException) -> bool:
+    return isinstance(exc, ValueError) and "No saved credentials" in str(exc)
+
+
+async def _with_credentials(addresses: list[str]) -> list[str]:
+    """The addresses a password is saved for (kept here or in their vault note): the others are not mailboxes of the page."""
+    async def has(address: str) -> str | None:
+        try:
+            await _creds(address)
+        except Exception as exc:  # noqa: BLE001 -- only the missing password removes it; anything else is a mailbox with trouble
+            if _has_no_credentials(exc):
+                return None
+        return address
+
+    return [a for a in await asyncio.gather(*(has(a) for a in addresses)) if a]
+
+
 async def _creds(address: str) -> dict[str, Any]:
     return await email_credentials.fill({"address": address})
 
@@ -157,6 +174,7 @@ async def _server(command: str, creds: dict[str, Any], **extra: Any) -> dict[str
 async def _refresh() -> None:
     """Folders and counts of every mailbox; the version grows when something in them changed."""
     accounts, counts, problems = await _addresses(), {}, {}
+    accounts = await _with_credentials(accounts)
     _state["loading"] = {"done": 0, "total": len(accounts)}
 
     async def one(address: str) -> None:
