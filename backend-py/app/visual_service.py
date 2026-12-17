@@ -16,6 +16,7 @@ import json
 import os
 import re
 import shutil
+import subprocess
 import sys
 import time
 import uuid
@@ -70,8 +71,10 @@ class VisualService:
             self._ready.clear()
             env = dict(os.environ)
             env.setdefault("XCFA_CLIP_CACHE", str(_work_dir() / "cache"))
+            # The backend runs under pythonw: a console program started from it would get a console window of its own.
+            flags = {"creationflags": subprocess.CREATE_NO_WINDOW} if os.name == "nt" else {}
             self._proc = await asyncio.create_subprocess_exec(
-                *command, stdin=asyncio.subprocess.PIPE, stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.DEVNULL, env=env)
+                *command, stdin=asyncio.subprocess.PIPE, stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.DEVNULL, env=env, **flags)
             asyncio.create_task(self._read_events(self._proc))
         elif self._model == model_path and self._ready.is_set():
             return {"ok": True, "ready": True}
