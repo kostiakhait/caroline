@@ -797,7 +797,9 @@ def _mail_report_rules_instruction() -> str:
         "letter in any way (answers it, decides, says it is dealt with, not important, or to stop reminding) call "
         "email_feedback, which marks it read and ends the reminders; email_mark refuses to mark an important letter "
         "read before that. What counts as important is judged for you, by the owner's own rules (standing "
-        "instructions) first."
+        "instructions) first. In a report give the figures, dates, amounts and what they are for exactly as the letter "
+        "states them: a sum the letter names for one purpose (a month's top-up, say) is never called the sum for another "
+        "(renewal, say), and nothing is added to the letter that it does not say."
     )
 
 

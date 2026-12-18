@@ -36,7 +36,10 @@ _PROMPT = (
     "The owner's OWN RULES about importance come first; where one applies, follow it over the default above. A rule "
     "not to report some sender or kind of letter makes every such letter NOT important, whatever it says; a rule to "
     "report something makes it important:\n"
-    "{rules}\n\nLETTERS:\n{letters}\n\n"
+    "{rules}\n\n"
+    "WHAT THE OWNER ASKED AND WAS TOLD in the last half hour (a letter that only CONFIRMS what the owner has just done or "
+    "asked for -- a payment he made, a password or code he requested, a reply he sent -- asks nothing of him and is NOT "
+    "important):\n{recent}\n\nLETTERS:\n{letters}\n\n"
     'Reply with JSON: {{"important": []}} with the numbers of the important letters'
 )
 
@@ -46,7 +49,8 @@ def prompt_importance(input: Any, context: Any) -> str:
     letters = "\n".join(
         f"[{i}] from: {m.get('from', '')} | subject: {m.get('subject', '')} | text: {str(m.get('preview', ''))[:300]}"
         for i, m in enumerate(input["messages"], 1))
-    return _PROMPT.format(rules=rules, letters=letters)
+    recent = "\n".join(f"- {r}" for r in input.get("recent") or []) or "(nothing)"
+    return _PROMPT.format(rules=rules, recent=recent, letters=letters)
 
 
 def verify_importance(input: Any, output: Any) -> Optional[str]:
@@ -61,7 +65,7 @@ def llm_agents() -> List["M.Agent"]:
     return [
         M.Agent(
             IMPORTANCE, "1", "Decides which letters are important to the mailbox's owner.",
-            input_schema=_object({"rules": {"type": "array", "items": _STRING},
+            input_schema=_object({"rules": {"type": "array", "items": _STRING}, "recent": {"type": "array", "items": _STRING},
                                   "messages": {"type": "array", "items": _object({"from": _STRING, "subject": _STRING, "preview": _STRING})}}),
             output_schema=_object({"important": {"type": "array", "items": {"type": "integer"}}}),
             build_prompt=prompt_importance, verify=verify_importance,
@@ -69,12 +73,12 @@ def llm_agents() -> List["M.Agent"]:
     ]
 
 
-async def important_numbers(rules: list[str], messages: list[dict[str, str]]) -> set[int] | None:
+async def important_numbers(rules: list[str], messages: list[dict[str, str]], recent: list[str] | None = None) -> set[int] | None:
     """Numbers (from 1) of the important letters; None when it could not be judged."""
     from app.logging_setup import log_event
     from app.plugins.voice_api import _run_local_microagent
 
-    given = {"rules": rules, "messages": messages}
+    given = {"rules": rules, "recent": recent or [], "messages": messages}
     try:
         result = await _run_local_microagent(IMPORTANCE, "app.microagents.mail_importance", given)
     except Exception as exc:  # noqa: BLE001

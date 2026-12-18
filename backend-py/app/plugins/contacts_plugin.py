@@ -311,10 +311,38 @@ async def contact_search(args: dict[str, Any], _rp: Any) -> dict[str, Any]:
     reply = await _address_book("contact:find", "Searching the address book", query=query)
     if reply.get("is_error"):
         return reply
-    if reply.get("status") == "empty":
-        return {"text": f'No contact in the address book fits "{args["query"]}".'}
-    contacts = (reply.get("output") or {}).get("contacts") or []
-    return {"text": json.dumps([_summarize(contact) for contact in contacts], indent=2, ensure_ascii=False)}
+    contacts = (reply.get("output") or {}).get("contacts") or [] if reply.get("status") != "empty" else []
+    if contacts:
+        return {"text": json.dumps([_summarize(contact) for contact in contacts], indent=2, ensure_ascii=False)}
+    # Not in the address book is not "no number": the owner's phones hold contacts and text messages too (2026-12-17: a
+    # number written in a text exchange earlier the same day was reported as unknown until the owner insisted).
+    elsewhere = _phone_traces(str(args["query"]).strip())
+    if elsewhere:
+        return {"text": f'No contact in the address book fits "{args["query"]}", but it appears on the owner\'s phones:\n'
+                        + json.dumps(elsewhere, indent=2, ensure_ascii=False)}
+    return {"text": f'No contact in the address book fits "{args["query"]}", and nothing in the contacts or text messages '
+                    "kept from the owner's phones. Look in the dialogue and in memory before saying there is no number."}
+
+
+def _phone_traces(query: str) -> dict[str, Any]:
+    """Contacts of the owner's phones and the numbers of their text messages that mention the query."""
+    from app.workspace_dir import WORKSPACE_DIR
+    from app.plugins import companion_contacts_store, companion_sms_store
+
+    found: dict[str, Any] = {}
+    try:
+        contacts = companion_contacts_store.search_contacts(companion_contacts_store.load_store(WORKSPACE_DIR), query)
+        if contacts:
+            found["phoneContacts"] = contacts[:10]
+        messages = companion_sms_store.search_messages(companion_sms_store.load_store(WORKSPACE_DIR), query=query, limit=10)
+        if messages:
+            numbers = sorted({str(m.get("from")) for m in messages if m.get("from")})
+            found["textMessages"] = {"numbersInThemSeenWithThisName": numbers,
+                                     "latest": [{"number": m.get("from"), "date": m.get("date"), "type": m.get("type"),
+                                                 "body": str(m.get("body") or "")[:160]} for m in messages[:3]]}
+    except Exception as exc:  # noqa: BLE001 -- a trace that cannot be read is simply not offered
+        log_event("plugin", "contact_search_phone_traces_failed", error=f"{type(exc).__name__}: {exc}"[:200])
+    return found
 
 
 async def contact_get(args: dict[str, Any], _rp: Any) -> dict[str, Any]:

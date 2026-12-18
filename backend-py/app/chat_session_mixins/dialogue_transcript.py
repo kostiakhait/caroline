@@ -1,6 +1,8 @@
 from __future__ import annotations
 
 from app.chat_session_shared import *  # noqa: F401,F403 -- see that module's own header
+import re
+
 from app import tab_profile
 
 DELIVERY_CORRECTION_COOLDOWN_S = 300.0
@@ -604,7 +606,11 @@ class DialogueTranscriptMixin:
         from app.plugins.voice_api import check_background_relay_worth, translate_text
 
         if reminder:
-            text = f"⏰ Reminder: {text}" if text else f"⏰ Reminder: {reminder}"
+            body = text or reminder
+            # The note of a reminder often starts with "Reminder:" itself: one label, not "Reminder: Reminder:".
+            text = body if re.match(r"\s*(?:⏰\s*)?(?:reminder|напоминание)\s*:", body, re.IGNORECASE) else f"⏰ Reminder: {body}"
+            if not text.startswith("⏰"):
+                text = f"⏰ {text.lstrip()}"
         # `always` goes past BOTH filters (2026-11-27, live: a reminder's result and a scheduled mail report with a new
         # letter in it were dropped here as "repeats", and the owner never saw either).
         if not always and self._recent_repeat_of(text):

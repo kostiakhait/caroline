@@ -44,7 +44,15 @@ async def _run_batch(items: list[dict[str, Any]], label_fn: Callable[[dict[str, 
     semaphore = asyncio.Semaphore(BATCH_CONCURRENCY)
 
     async def run_one(index: int, item: dict[str, Any]) -> dict[str, Any]:
-        label = label_fn(item)
+        # An entry of the wrong shape (a bare string where an object belongs) is that entry's own failure, named, not an
+        # exception that takes the whole call down with "'str' object has no attribute 'get'" (2026-12-15 and 2026-12-18).
+        if not isinstance(item, dict):
+            return {"index": index, "label": str(item)[:80], "ok": False,
+                    "error": f"each entry must be an object, got {type(item).__name__} {str(item)[:80]!r}"}
+        try:
+            label = label_fn(item)
+        except Exception as exc:  # noqa: BLE001 -- a label that cannot be made is not a reason to stop the batch
+            label = f"{type(exc).__name__}: {exc}"
         last_error = ""
         async with semaphore:
             for attempt in range(1, BATCH_RETRY_ATTEMPTS + 1):
@@ -71,11 +79,33 @@ def _account_label(account: dict[str, Any]) -> str:
     return str(account.get("label") or account.get("address") or "?")
 
 
+def _as_account(entry: Any) -> dict[str, Any] | None:
+    """An account entry as an object. The model often names a mailbox by its address alone: that is an account whose
+    credentials are filled in from the saved ones (email_credentials.fill), so a string is {"address": it}. None for
+    anything else."""
+    if isinstance(entry, dict):
+        return entry
+    if isinstance(entry, str) and entry.strip():
+        return {"address": entry.strip()}
+    return None
+
+
 async def email_list_messages_batch(args: dict[str, Any], _rp: Any) -> dict[str, Any]:
     accounts = args.get("accounts")
+    if isinstance(accounts, (str, dict)):
+        accounts = [accounts]
     if not isinstance(accounts, list) or not accounts:
-        return {"text": "accounts must be a non-empty list.", "is_error": True}
+        return {"text": "accounts must be a non-empty list of objects {address, ...} (an address string is also taken).",
+                "is_error": True}
+    converted = [_as_account(entry) for entry in accounts]
+    bad = [entry for entry, account in zip(accounts, converted) if account is None]
+    if bad:
+        return {"text": f"accounts entries must be objects {{address, ...}} or address strings; not understood: {bad!r}",
+                "is_error": True}
+    accounts = converted
     folders = args.get("folders") or ["INBOX"]
+    if isinstance(folders, str):
+        folders = [folders]
     shared = {k: args[k] for k in ("unseenOnly", "limit", "query", "sinceIso") if args.get(k) is not None}
 
     work_items = [{"account": acc, "folder": folder} for acc in accounts for folder in folders]

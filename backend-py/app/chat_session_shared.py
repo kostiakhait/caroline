@@ -1640,9 +1640,24 @@ def current_language_name(tab_id: str) -> str:
     hit = _language_guess_cache.get(tab_id)
     if hit is not None and hit[0] == stamp:
         return hit[1]
-    guess = _language_from_recent_user_messages(tab_id) or "English"
+    guess = _language_from_recent_user_messages(tab_id) or _last_language_of_any_tab() or "English"
     _language_guess_cache[tab_id] = (stamp, guess)
     return guess
+
+
+def _last_language_of_any_tab() -> str | None:
+    """The language the owner was last resolved to write in, on whichever tab. A tab with no language of its own yet and no
+    message of the owner in its record (a restart or an import swapped the workspace; 2026-12-17: her reminders and her
+    "I am back" greeting came out in English for half an hour) speaks the owner's language, not "English"."""
+    try:
+        files = sorted(Path(WORKSPACE_DIR).glob("last-language-*.json"), key=lambda f: f.stat().st_mtime, reverse=True)
+        for f in files:
+            lang = json.loads(f.read_text(encoding="utf-8")).get("lang")
+            if isinstance(lang, str) and lang.strip():
+                return lang.strip()
+    except Exception:  # noqa: BLE001
+        pass
+    return None
 
 
 def _dialogue_stamp(tab_id: str) -> tuple[str, int]:

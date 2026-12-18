@@ -197,7 +197,13 @@ class TextNarrationMixin:
         # as before (a service-type reminder stays silent via its own
         # [[NO_UPDATE]] instruction; a user-type one still reports the
         # outcome) -- only this cosmetic mid-task aside is suppressed.
-        if self.current_turn_suppress_narration:
+        # A turn the owner did not start, about a letter or message that arrived: its steps ("I check", "I read the
+        # letter") are chatter nobody asked for; the one report at the end is what he reads (2026-12-18: three remarks
+        # in 40 s about a payment letter he had caused himself).
+        from app import dialogue_log
+
+        incoming_turn = not self.pending_is_real_user and dialogue_log.current_matter(self.tab_id)[0].startswith("incoming:")
+        if self.current_turn_suppress_narration or incoming_turn:
             # Once per turn: this gate used to return without a trace, and a stuck flag looked like a dead narrator.
             if getattr(self, "_suppress_logged_for", False) != self.turn_pending_since:
                 self._suppress_logged_for = self.turn_pending_since

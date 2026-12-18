@@ -254,6 +254,15 @@ def test_a_reminder_is_never_dropped_as_a_repeat_and_is_marked(session, monkeypa
     assert len(texts) == 2 and texts[1].startswith("⏰") and "Michelle" in texts[1]
 
 
+def test_a_reminder_note_that_starts_with_reminder_gets_one_label_only(session, monkeypatch):
+    """2026-12-17: the note was already "Reminder: ..." and the label was added again: "Reminder: Reminder: ..."."""
+    _stub_the_pipeline(session, monkeypatch)
+    for note in ("Reminder: call Anna", "Напоминание: позвонить Ане", "call Bob"):
+        run(session.deliver_relayed_reply("", task="x", always=True, reminder=note))
+    texts = [e["message"]["message"]["content"][0]["text"] for e in session.sent if e.get("type") == "sdk_message"]
+    assert texts == ["⏰ Reminder: call Anna", "⏰ Напоминание: позвонить Ане", "⏰ Reminder: call Bob"]
+
+
 def test_with_continuous_dialogue_on_a_report_or_reminder_is_spoken(session, monkeypatch):
     """Owner, 2026-12-02: in continuous dialogue Caroline speaks her reminders and reports too, not only her answers to
     his voice."""

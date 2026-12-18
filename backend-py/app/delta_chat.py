@@ -6,6 +6,7 @@ names to her. Everything else written to her or to him is information."""
 
 from __future__ import annotations
 
+import asyncio
 import json
 import os
 from pathlib import Path
@@ -26,13 +27,29 @@ def available() -> bool:
     return bool(os.environ.get("CAROLINE_ROCAT_CONTROL") and os.environ.get("CAROLINE_ROCAT_CONTROL_TOKEN"))
 
 
+_client: httpx.AsyncClient | None = None
+_client_loop: asyncio.AbstractEventLoop | None = None
+
+
+def _shared_client() -> httpx.AsyncClient:
+    """One client for every call. A new client builds a new SSL context (loads the Windows certificate store), which held
+    the event loop for 12-39 s at a time when the watch loop asked every few seconds (797 of 810 blocks, 2026-12-17/18).
+    The address is the browser's own local one, plain http: nothing here needs certificates."""
+    global _client, _client_loop
+    loop = asyncio.get_running_loop()
+    if _client is None or _client_loop is not loop or _client.is_closed:
+        _client = httpx.AsyncClient(timeout=60.0, trust_env=False, verify=False)
+        _client_loop = loop
+    return _client
+
+
 async def ask(account: str, path: str, body: dict[str, Any] | None = None) -> dict[str, Any]:
     if not available():
         raise DeltaError("Delta Chat is reached through the RoCat browser, which is not hosting this Caroline")
     url = f"http://{os.environ['CAROLINE_ROCAT_CONTROL']}/{PREFIX[account]}/{path}"
     headers = {"X-RoCat-Token": os.environ["CAROLINE_ROCAT_CONTROL_TOKEN"]}
-    async with httpx.AsyncClient(timeout=60.0, trust_env=False) as client:
-        res = await (client.get(url, headers=headers) if body is None else client.post(url, headers=headers, json=body))
+    client = _shared_client()
+    res = await (client.get(url, headers=headers) if body is None else client.post(url, headers=headers, json=body))
     try:
         data = res.json()
     except ValueError:

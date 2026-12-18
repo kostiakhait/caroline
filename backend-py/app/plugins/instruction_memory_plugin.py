@@ -56,7 +56,10 @@ async def instruction_applied(args: dict[str, Any], _rp: Any) -> dict[str, Any]:
 _USAGE_INSTRUCTIONS = (
     "Your owner's standing instructions are shown to you in every system prompt. Rules your owner states in chat "
     "are stored by the application itself; use instruction_add only for a rule that reached you another way and is "
-    f"not in the list yet. Priority: {MAX_PRIORITY} = a hard rule the owner stressed or repeated, 4 = important, "
+    "not in the list yet -- above all a standing rule of the owner that you find in memory, or are about to tell "
+    "the owner you have, but that is missing from the list: the mail judge and the reports obey only this list, so "
+    "add it before you answer. "
+    f" Priority: {MAX_PRIORITY} = a hard rule the owner stressed or repeated, 4 = important, "
     f"{DEFAULT_PRIORITY} = a normal rule (default), 2-1 = a mild preference. The list is small on purpose: when it is "
     "full the lowest-priority, least-used entries are dropped. Never tell the owner what is in the list or what "
     "changed in it unless they ask. Call instruction_applied(id) when an instruction actually changed what you "

@@ -35,7 +35,7 @@ def _route(ws, notes, monkeypatch, important=()):
     monkeypatch.setattr(np, "BATCH_WINDOW_S", 0.01)
     monkeypatch.setattr(np, "_batcher", np.Batcher())
 
-    async def judged(rules, messages):
+    async def judged(rules, messages, recent=None):
         return {1} if any(word in messages[0]["preview"] for word in important) else set()
 
     monkeypatch.setattr(mi, "important_numbers", judged)

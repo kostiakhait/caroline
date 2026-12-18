@@ -66,3 +66,37 @@ def test_only_the_owners_addresses_instruct_her(monkeypatch, tmp_path):
     delta_chat.set_readable(7, True)
     said, news = _handle("owner", event)
     assert not said and "information" in news[0]
+
+
+def test_ask_shares_one_client(monkeypatch):
+    """A new client per call built an SSL context every time and blocked the event loop for seconds."""
+    import asyncio
+
+    made = []
+
+    class FakeResponse:
+        status_code = 200
+
+        def json(self):
+            return {}
+
+    class FakeClient:
+        is_closed = False
+
+        def __init__(self, **kwargs):
+            made.append(kwargs)
+
+        async def get(self, url, headers=None):
+            return FakeResponse()
+
+    monkeypatch.setenv("CAROLINE_ROCAT_CONTROL", "127.0.0.1:1")
+    monkeypatch.setenv("CAROLINE_ROCAT_CONTROL_TOKEN", "t")
+    monkeypatch.setattr(delta_chat.httpx, "AsyncClient", FakeClient)
+    monkeypatch.setattr(delta_chat, "_client", None)
+
+    async def go():
+        for _ in range(3):
+            await delta_chat.ask("self", "events")
+
+    asyncio.run(go())
+    assert len(made) == 1

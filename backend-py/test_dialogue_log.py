@@ -210,3 +210,13 @@ def test_the_reply_of_a_new_tab_is_not_translated_into_english(workspace, monkey
     english = {"type": "assistant", "message": {"content": [{"type": "text", "text": "The sign-in page is open."}]}}
     asyncio.run(session._translate_wire_visible_text(english))
     assert asked == ["Russian"]
+
+
+def test_a_tab_without_a_language_or_user_messages_speaks_the_language_resolved_elsewhere(workspace):
+    """2026-12-17: after the workspace was swapped, a tab with no message of the owner answered reminders in English."""
+    shared, ws = workspace
+    assert shared.current_language_name("1") == "English"                      # nothing known anywhere
+    shared._save_persisted_language("2", "Russian")
+    shared._language_guess_cache.clear()
+    assert shared.current_language_name("1") == "Russian"                      # the owner's language, not the default
+
