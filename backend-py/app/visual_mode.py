@@ -230,8 +230,10 @@ def missing_builtin_models(workspace_dir: str) -> list[str]:
     return [name for name in _builtin_names_for_profile(workspace_dir) if not (base / f"{name}{MODEL_EXT}").exists()]
 
 
-# A model is fetched only when the disk has this many times what is still to be downloaded (2026-12-02), on every platform.
-DISK_ROOM_FACTOR = 2
+# The models and RoCat's cache of the sites share one tenth of the room the disk has for them (its free room plus what they
+# hold themselves). RoCat knows both and answers (GET /models/room on its control port); outside RoCat the models alone are
+# held to the same tenth. A model is fetched only when it fits; otherwise it waits for the next start (2026-12-18).
+MODELS_SHARE = 10
 
 
 def _remote_size(url: str) -> int:
@@ -247,6 +249,25 @@ def _free_bytes() -> int:
     return shutil.disk_usage(folder).free
 
 
+def _models_held() -> int:
+    base = Path(models_dir())
+    return sum(f.stat().st_size for f in base.glob("*") if f.is_file()) if base.is_dir() else 0
+
+
+def _rocat_room(need: int) -> dict | None:
+    """RoCat's answer {ok, free, models, cache, budget, need}, or None when this is not RoCat (or it does not answer)."""
+    control, token = os.environ.get("CAROLINE_ROCAT_CONTROL"), os.environ.get("CAROLINE_ROCAT_CONTROL_TOKEN")
+    if not (control and token):
+        return None
+    try:
+        request = urllib.request.Request(f"http://{control}/models/room?need={need}", headers={"X-RoCat-Token": token})
+        with urllib.request.urlopen(request, timeout=10) as response:
+            return json.loads(response.read())
+    except Exception as exc:  # noqa: BLE001 -- an older RoCat has no such route: the models alone are held to the tenth
+        log_event("engine", "visual_model_room_unavailable", error=str(exc)[:200])
+        return None
+
+
 def _space_problem(files: list[tuple[str, str]]) -> str | None:
     base = Path(models_dir())
     try:
@@ -254,15 +275,20 @@ def _space_problem(files: list[tuple[str, str]]) -> str | None:
         for name, url in files:
             partial = base / f"{name}{MODEL_EXT}.downloading"
             left += max(0, _remote_size(url) - (partial.stat().st_size if partial.exists() else 0))
-        free = _free_bytes()
+        room = _rocat_room(left)
+        if room is None:
+            free, held = _free_bytes(), _models_held()
+            budget = (free + held) // MODELS_SHARE
+            room = {"ok": left <= free and held + left <= budget, "free": free, "models": held, "cache": 0, "budget": budget}
     except Exception as exc:
         log_event("engine", "visual_model_space_check_failed", error=str(exc))
         return "The Visual Mode model was not downloaded: its size could not be checked."
-    if free >= left * DISK_ROOM_FACTOR:
+    if room.get("ok"):
         return None
     gb = 1_000_000_000
-    return (f"Visual Mode models were not downloaded: {left * DISK_ROOM_FACTOR / gb:.0f} GB of free disk space is needed "
-            f"(twice the download), {free / gb:.0f} GB is free.")
+    return (f"Visual Mode models were not downloaded: with {left / gb:.1f} GB more they and the cache of the sites would take "
+            f"{(room['models'] + room['cache'] + left) / gb:.1f} GB, and no more than a tenth of the disk room "
+            f"({room['budget'] / gb:.1f} GB) is given to them; {room['free'] / gb:.0f} GB is free.")
 
 
 async def space_problem(files: list[tuple[str, str]]) -> str | None:

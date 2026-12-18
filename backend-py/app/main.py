@@ -392,8 +392,10 @@ async def _start_background_model(send, name: str | None) -> None:
         return
     problem = await builtin_space_problem(missing_builtin_models(WORKSPACE_DIR) or [name])
     if problem:
+        # No room for it within the tenth the models and the cache share: nobody asked for it, so nothing is said to the
+        # person; the next start of the backend asks again (the cache may have shrunk, the disk may have room).
         background_downloads.stop()
-        await send(download_refused_message(problem))
+        log_event("engine", "visual_model_background_skipped", model_name=name, reason=problem)
         return
     log_event("engine", "visual_model_background_download_start", model_name=name, queued=list(background_downloads.queue))
     await send(builtin_download_message(name))

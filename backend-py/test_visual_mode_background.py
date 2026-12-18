@@ -88,14 +88,15 @@ def test_a_new_character_follows_the_download_under_way(ws, monkeypatch):
     assert idle.retarget(workspace) == "PeterA"
 
 
-@pytest.mark.parametrize("free, partial, refused", [(48, 0, False), (47, 0, True), (36, 6, False), (35, 6, True)])
-def test_twice_what_is_left_must_be_free(ws, monkeypatch, free, partial, refused):
+@pytest.mark.parametrize("free, partial, refused", [(240, 0, False), (239, 0, True), (234, 6, False), (233, 6, True)])
+def test_models_may_take_a_tenth_of_the_room(ws, monkeypatch, free, partial, refused):
     _, models = ws
     models.mkdir()
     if partial:
         (models / "CarolineA.fxa.downloading").write_bytes(b"x" * partial)
     monkeypatch.setattr(vm, "_remote_size", lambda _url: 12)
     monkeypatch.setattr(vm, "_free_bytes", lambda: free)
+    monkeypatch.delenv("CAROLINE_ROCAT_CONTROL", raising=False)
     problem = vm._space_problem([("CarolineA", "u1"), ("CarolineB", "u2")])
     assert (problem is not None) == refused
 
@@ -140,3 +141,23 @@ def test_enabling_is_a_separate_wish_that_a_download_never_sets(ws):
     vm.set_visual_mode_enabled(workspace, False)          # switching it off cancels the wish
     assert not vm.is_enable_when_ready(workspace)
     assert json.loads((vm._settings_path(workspace)).read_text())["enabled"] is False
+
+
+def test_models_and_cache_share_one_tenth_of_the_room(tmp_path, monkeypatch):
+    gb = 1_000_000_000
+    monkeypatch.setattr(vm, "models_dir", lambda: str(tmp_path))
+    monkeypatch.setattr(vm, "_remote_size", lambda url: 3 * gb)
+    monkeypatch.setenv("CAROLINE_ROCAT_CONTROL", "")
+    monkeypatch.setattr(vm, "_free_bytes", lambda: 100 * gb)
+    # outside RoCat: 3 GB of 100 GB free is within a tenth
+    assert vm._space_problem([("CarolineA", "u")]) is None
+    monkeypatch.setattr(vm, "_remote_size", lambda url: 11 * gb)
+    assert "a tenth" in vm._space_problem([("CarolineA", "u")])
+    # RoCat knows the cache too: it says no although the models alone would fit
+    monkeypatch.setenv("CAROLINE_ROCAT_CONTROL", "127.0.0.1:1")
+    monkeypatch.setenv("CAROLINE_ROCAT_CONTROL_TOKEN", "t")
+    monkeypatch.setattr(vm, "_remote_size", lambda url: 3 * gb)
+    monkeypatch.setattr(vm, "_rocat_room", lambda need: {"ok": False, "free": 50 * gb, "models": 0, "cache": 4 * gb, "budget": 5 * gb})
+    assert "5.0 GB" in vm._space_problem([("CarolineA", "u")])
+    monkeypatch.setattr(vm, "_rocat_room", lambda need: {"ok": True, "free": 50 * gb, "models": 0, "cache": 1 * gb, "budget": 5 * gb})
+    assert vm._space_problem([("CarolineA", "u")]) is None
