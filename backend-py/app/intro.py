@@ -15,6 +15,8 @@ from app.logging_setup import log_event
 
 AUDIO_DIR = Path(__file__).resolve().parent.parent / "intro_audio"
 FLAG = "intro-played.json"
+MODELS_FLAG = "models-arrived.json"        # the day the models arrived
+FERRET_FLAG = "intro-ferret-played.json"
 
 
 def interface_language() -> str:
@@ -49,9 +51,9 @@ def interface_language() -> str:
     return "en"
 
 
-def audio_for(language: str) -> Path | None:
+def audio_for(language: str, prefix: str = "") -> Path | None:
     for code in ("nb" if language in ("no", "nn") else language, "en"):
-        path = AUDIO_DIR / f"{code}.mp3"
+        path = AUDIO_DIR / f"{prefix}{code}.mp3"
         if path.is_file():
             return path
     return None
@@ -70,4 +72,37 @@ def message(workspace_dir: str, language: str | None = None) -> dict | None:
         return None
     (Path(workspace_dir) / FLAG).write_text(json.dumps({"language": path.stem}), encoding="utf-8")
     log_event("engine", "intro_played", language=path.stem)
+    return {"type": "play_speech", "text": "", "animated": True, "audioBase64": base64.b64encode(path.read_bytes()).decode()}
+
+
+def _today() -> str:
+    from datetime import date
+
+    return date.today().isoformat()
+
+
+def note_models_arrived(workspace_dir: str) -> None:
+    """Remembers the calendar day on which the models arrived (the first time only)."""
+    path = Path(workspace_dir) / MODELS_FLAG
+    if not path.exists():
+        path.write_text(json.dumps({"day": _today()}), encoding="utf-8")
+
+
+def ferret_message(workspace_dir: str, language: str | None = None) -> dict | None:
+    """The introduction of Ferret: on a calendar day after the one the models arrived on, at the first start of RoCat
+    (the first window of Caroline) that finds it so, once. None when it is not due."""
+    workspace = Path(workspace_dir)
+    if (workspace / FERRET_FLAG).exists():
+        return None
+    try:
+        arrived = json.loads((workspace / MODELS_FLAG).read_text(encoding="utf-8"))["day"]
+    except (OSError, ValueError, KeyError):
+        return None
+    if _today() <= arrived:
+        return None
+    path = audio_for(language or interface_language(), "ferret-")
+    if path is None:
+        return None
+    (workspace / FERRET_FLAG).write_text(json.dumps({"language": path.stem, "day": _today()}), encoding="utf-8")
+    log_event("engine", "intro_ferret_played", language=path.stem)
     return {"type": "play_speech", "text": "", "animated": True, "audioBase64": base64.b64encode(path.read_bytes()).decode()}

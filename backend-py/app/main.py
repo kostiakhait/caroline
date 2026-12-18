@@ -2151,6 +2151,7 @@ async def _handle_control_request_inner(
             # The models of her animation are all here: she introduces herself, once.
             from app import intro
 
+            intro.note_models_arrived(WORKSPACE_DIR)
             if (intro_event := intro.message(WORKSPACE_DIR)) is not None:
                 await send(intro_event)
         if model_name in BUILTIN_MODEL_NAMES:
@@ -2853,6 +2854,11 @@ async def ws_endpoint(websocket: WebSocket) -> None:
 
         # Downloads wait for a real window; asking the server for sizes must not hold up the connection.
         _spawn_model_downloads(_start_model_downloads(websocket.send_json))
+        # The day after the models arrived (or the first start after that day) she tells about Ferret, once.
+        from app import intro
+
+        if (ferret_event := intro.ferret_message(WORKSPACE_DIR)) is not None:
+            await websocket.send_json(ferret_event)
 
     # Per explicit instruction: Caroline must never come back up silently.
     # Fires once per backend-process lifetime, tied to the primary tab.
