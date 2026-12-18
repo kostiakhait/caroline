@@ -16,6 +16,7 @@ import asyncio
 import itertools
 import json
 import os
+import time
 import urllib.parse
 from pathlib import Path
 from typing import Any
@@ -63,14 +64,55 @@ def _remember(label: str, entry: dict[str, str] | None) -> None:
     tmp.replace(_TABS_FILE)
 
 
+FAIL_MEMORY_S = 10.0   # a connect that failed is not tried again at once: the same wait of 15 s again and again helps nobody
+CONNECT_TIMEOUT_MS = 45000   # right after RoCat starts its restored tabs are still loading and answer slowly
+_failed: tuple[float, str] | None = None
+
+
+async def _hung_tabs() -> list[str]:
+    """Titles of the tabs that do not answer DevTools at all (a hung renderer): Playwright waits for every tab it meets."""
+    import aiohttp  # noqa: PLC0415 -- only on the failure path
+
+    port, headers = os.environ["CAROLINE_ROCAT_CDP_PORT"], {"x-rocat-token": os.environ["CAROLINE_ROCAT_CDP_TOKEN"]}
+    out: list[str] = []
+    try:
+        async with aiohttp.ClientSession(headers=headers) as http:
+            async with http.get(f"http://127.0.0.1:{port}/json/list", timeout=aiohttp.ClientTimeout(total=5)) as resp:
+                targets = await resp.json()
+
+            async def alive(target: dict[str, Any]) -> None:
+                try:
+                    async with http.ws_connect(target["webSocketDebuggerUrl"], timeout=3) as ws:
+                        await ws.send_json({"id": 1, "method": "Runtime.evaluate", "params": {"expression": "1"}})
+                        await asyncio.wait_for(ws.receive(), 3)
+                except Exception:  # noqa: BLE001 -- no answer
+                    out.append(f"{target.get('title') or target.get('url')} ({target.get('url', '')[:80]})")
+
+            await asyncio.gather(*(alive(t) for t in targets if t.get("type") == "page" and t.get("webSocketDebuggerUrl")))
+    except Exception:  # noqa: BLE001 -- the list itself is not there: nothing more to say
+        pass
+    return out
+
+
 async def browser(playwright: Any) -> Any:
-    global _browser, _browser_session
+    global _browser, _browser_session, _failed
     async with _lock:
         if _browser is None or not _browser.is_connected():
+            if _failed and time.monotonic() - _failed[0] < FAIL_MEMORY_S:
+                raise RuntimeError(_failed[1])
             # no_defaults: nothing of Playwright's (downloads, emulation) is put on the person's own tabs.
-            _browser = await playwright.chromium.connect_over_cdp(
-                f"http://127.0.0.1:{os.environ['CAROLINE_ROCAT_CDP_PORT']}",
-                headers={"x-rocat-token": os.environ["CAROLINE_ROCAT_CDP_TOKEN"]}, no_defaults=True, timeout=15000)
+            try:
+                _browser = await playwright.chromium.connect_over_cdp(
+                    f"http://127.0.0.1:{os.environ['CAROLINE_ROCAT_CDP_PORT']}",
+                    headers={"x-rocat-token": os.environ["CAROLINE_ROCAT_CDP_TOKEN"]}, no_defaults=True, timeout=CONNECT_TIMEOUT_MS)
+            except Exception as exc:
+                hung = await _hung_tabs()
+                why = ("RoCat is busy: these tabs did not answer in time (still loading or hung), so I cannot attach to the browser yet: "
+                       + "; ".join(hung)) if hung else f"RoCat did not let me attach: {exc}"
+                _failed = (time.monotonic(), why)
+                log_event("plugin:appbrowser", "rocat_attach_failed", hung=hung)
+                raise RuntimeError(why) from exc
+            _failed = None
             _browser_session = await _browser.new_browser_cdp_session()
             _awake.clear()
         return _browser
