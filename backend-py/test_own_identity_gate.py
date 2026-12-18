@@ -119,3 +119,29 @@ def test_quoted_draft_is_split_out_so_it_is_never_translated():
     # shown verbatim, the English body matches what email_send carries
     log = [entry("assistant", text, 10)]
     assert g.shown_entry(log, "Hi Krunal,\nThanks for reaching out.") is not None
+
+
+def test_the_text_the_owner_typed_himself_is_shown_and_his_later_yes_is_enough():
+    # 2026-12-17: he wrote the letter, she showed a rendering in his language, the gate found no showing: a second yes.
+    mine = "Метни Ольге:\n\n" + BODY
+    log = [entry("user", mine, 5), entry("assistant", "Готовлю письмо на русском, отправить?", 10), entry("user", "да", 20)]
+    shown, answers = g.approval_window(log, BODY)
+    assert shown is not None and shown["role"] == "user"
+    assert answers == ["да", ][-1:] or answers == ["да"]
+    assert g.missing_reason(BODY, shown, answers, True) is None
+
+
+def test_his_own_order_alone_is_not_the_yes():
+    log = [entry("user", "Отправь:\n\n" + BODY, 5)]
+    shown, answers = g.approval_window(log, BODY)
+    assert shown is not None and answers == []
+    assert "has not answered" in g.missing_reason(BODY, shown, answers, False)
+
+
+def test_an_incoming_message_is_not_the_owners_showing():
+    log = [{"role": "user", "text": BODY, "ms": 5, "kind": "shown", "track": "incoming:mail"}]
+    assert g.shown_entry(log, BODY) is None
+
+
+def test_chat_escapes_do_not_hide_the_text():
+    assert g.normalize("1\\. **Privacy:** minimal data") == g.normalize("1. Privacy: minimal data")
