@@ -2147,6 +2147,12 @@ async def _handle_control_request_inner(
         if ok and model_name and drop_legacy_model_safely(model_name) and send is not None and is_visual_mode_enabled(WORKSPACE_DIR):
             # The old .xcfa was the file in use: point the host at the .fxa that replaced it.
             await send({"type": "visual_mode_config", "enabled": True, "modelPath": (resolve_visual_model(WORKSPACE_DIR) or {}).get("modelPath")})
+        if ok and model_name in BUILTIN_MODEL_NAMES and send is not None and not missing_builtin_models(WORKSPACE_DIR):
+            # The models of her animation are all here: she introduces herself, once.
+            from app import intro
+
+            if (intro_event := intro.message(WORKSPACE_DIR)) is not None:
+                await send(intro_event)
         if model_name in BUILTIN_MODEL_NAMES:
             # The Settings-toggle-triggered download (visual_mode_set above),
             # not a purchased model -- tracked in its own pending list, and
