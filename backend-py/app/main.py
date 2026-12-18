@@ -1855,6 +1855,9 @@ async def _handle_control_request_inner(
         # narration, see ChatSession.on_client_speech_state. No reply payload needed.
         if session is not None:
             session.on_client_speech_state(bool(parsed.get("speaking")))
+            from app import speech_volume
+
+            await speech_volume.speech_state(str(getattr(session, "tab_id", "") or ""), bool(parsed.get("speaking")))
         return {"type": "control_response", "op": op, "ok": True, "requestId": request_id}
     if op == "visible_transcript_set":
         entries = parsed.get("entries")
