@@ -292,6 +292,14 @@ class LadderMixin:
             self._ladder_last_result_at = time.monotonic()
         if turn is None or not turn.active or fake:
             return False
+        if self.user_stop_requested or self._stop_killed_idle_engine:
+            # The result of a turn the owner had just stopped: the engine finished it before the kill reached it. Nothing of
+            # it is shown, judged or continued on a higher rung -- Stop is final (2026-12-18, live: "the stop button does
+            # not take her the first time": the stopped turn's answer still arrived, and a rejected attempt queued the next
+            # rung).
+            turn.active, turn.held = False, []
+            log_event("engine", "claude_ladder_result_dropped_after_stop", tab_id=self.tab_id)
+            return True
         if turn.restart_note:
             # The stall guard stopped this Codex turn: nothing of it is shown, the top model goes on in the same thread.
             note, turn.restart_note = turn.restart_note, ""

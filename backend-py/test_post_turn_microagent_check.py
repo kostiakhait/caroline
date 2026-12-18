@@ -23,6 +23,12 @@ class Tab(WatchdogMixin):
     def _ladder_recent_dialogue(self):
         return ""
 
+    def _recent_repeat_of(self, text):
+        return False
+
+    def _owe_content(self):
+        pass
+
 
 def verdict(monkeypatch, answer):
     async def fake(*args):
@@ -106,3 +112,31 @@ def test_announced_next_steps_are_unfinished_work_for_the_verifier():
         recent_dialogue="x",
     )
     assert "NOT finished" in prompt and "next I will" in prompt
+
+
+def test_a_reply_that_only_repeats_what_was_just_shown_is_not_checked_again(monkeypatch):
+    """2026-12-18: the check's own continuation restated "the form opened"; the checker took its empty trace for "claimed
+    without doing" and asked again, round after round."""
+    tab = Tab()
+    asked = []
+
+    async def fake_verdict(*args):
+        asked.append(args)
+
+    monkeypatch.setattr(tab, "_post_turn_microagent_verdict", fake_verdict, raising=False)
+    tab._post_turn_check_rounds = 0
+    tab._turn_last_visible_text = "The form opened in the built-in browser."
+    tab.turn_tool_outcomes, tab._turn_tool_call_count = {}, 0
+    tab._turn_outcomes_summary = lambda: ""
+    tab._recent_repeat_of = lambda text: True
+
+    async def go():
+        tab._fire_post_turn_completion_check()
+        await asyncio.sleep(0)
+
+    asyncio.run(go())
+    assert asked == []
+    tab._recent_repeat_of = lambda text: False
+    tab._post_turn_check_rounds = 0
+    asyncio.run(go())
+    assert len(asked) == 1
