@@ -45,6 +45,7 @@ class Session(LadderMixin):
         self.pending_is_real_user = True
         self.hang_interrupt_result_pending = self.ignore_next_result_recovery = False
         self.forced_compaction_result_pending = self.clear_tab_result_pending = False
+        self.user_stop_requested = self._stop_killed_idle_engine = False
         self.real_user_turn_answered = False
         self.turn_saw_any_visible_text = False
         self.consecutive_narration_count = 0
@@ -450,3 +451,20 @@ def test_a_direct_call_counts_and_the_owners_own_turn_is_left_to_the_checker():
     asked = cl.LadderTurn(user_text="what does the tool take?", real_user=True)
     asked.observe(_call("mcp__caroline-tools__describe_tool", name="email_list_messages"))
     assert asked.unused_lookup() == ""
+
+
+def test_the_result_of_a_stopped_turn_shows_nothing_and_climbs_nowhere(monkeypatch):
+    """Stop is final: the engine can still deliver the stopped turn's result before the kill reaches it (2026-12-18)."""
+    s = Session()
+    calls = verdicts(monkeypatch, ("up", "not finished"))
+
+    async def go():
+        await s._ladder_before_yield(user_item())
+        s._ladder_observe(text_wire("draft"))
+        assert s._ladder_hold(text_wire("draft"))
+        s.user_stop_requested = True
+        return await s._ladder_on_result(result_msg("draft"))
+
+    assert run(go()) is True
+    assert s.sent == [] and s.queue == [] and calls == []          # nothing shown, nothing queued, nobody asked
+    assert not s._ladder.active

@@ -314,8 +314,16 @@ class WatchdogMixin:
             # A shown draft or question waits for the owner: nothing is unfinished, and asking showed it a second time.
             log_event("engine", "post_turn_completion_check_skipped_awaits_user", tab_id=self.tab_id)
             return
+        shown = self._turn_last_visible_text or ""
+        if shown and self._recent_repeat_of(shown):
+            # A reply that only says again what the owner was shown a moment ago (the check's own continuation restating an
+            # answer already given) has nothing new to be checked: the checker took its empty trace for "claimed without
+            # doing" and asked again, up to five rounds of the same sentence (2026-12-18, live: "the form opened" four
+            # times in three minutes).
+            log_event("engine", "post_turn_completion_check_skipped_repeat", tab_id=self.tab_id)
+            return
         asyncio.ensure_future(self._post_turn_microagent_verdict(
-            nudge, (self.last_real_user_question or "").strip(), self._turn_last_visible_text or "", trace,
+            nudge, (self.last_real_user_question or "").strip(), shown, trace,
         ))
     async def _post_turn_microagent_verdict(self, nudge: str, task: str, reply: str, trace: list[str]) -> None:
         try:
