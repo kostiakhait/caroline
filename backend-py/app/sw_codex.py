@@ -15,13 +15,18 @@ from __future__ import annotations
 ON = True
 
 RUNGS: tuple[str, ...] = (
-    "deepseek/deepseek-v4.1-flash",    # cheapest
-    "z-ai/glm-5.3",                    # main
+    "deepseek/deepseek-v4.1-flash-1017",   # cheapest (2026-12-18: cheaper per call than the plain V4.1 Flash, 36/36 as the verifier)
     "deepseek/deepseek-v4-pro-0813",   # strong (2026-12-18: a third of the price of the top one on a mail check)
     "moonshotai/kimi-k3.1-pro",        # strongest
 )
+# What each rung is for, as the start-rung advice reads it (one line per rung, in the same order).
+GOOD_FOR: tuple[str, ...] = (
+    "fast and cheap; small talk, lookups, routine errands and routine multi-step tool work",
+    "strong; reading documents and correspondence, careful answers, work the cheap rung did not finish",
+    "strongest; high-stakes judgement, long documents, legal/medical/financial reasoning",
+)
 VERIFIER = "deepseek/deepseek-v4.1-flash-1017"
-# The narrator of SW on Codex (the owner's choice, 2026-12-18: the cheapest model of his list).
+# The narrator of SW on Codex, the spoken one and the one in the chat (the owner's choice, 2026-12-18: the cheapest model of his list).
 NARRATOR = "z-ai/glm-5.3-flash"
 
 BASE_URL = "https://www.squirrelwisdom.com/v1"

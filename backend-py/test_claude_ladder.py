@@ -486,3 +486,8 @@ def test_without_stall_step_the_guard_goes_to_the_top():
     turn = cl.LadderTurn(user_text="t", rungs=("a", "b", "c", "d"))
     turn.raise_after_stall("looping")
     assert turn.model == "d" and turn.stalled
+
+
+def test_sw_rungs_each_have_their_role():
+    from app import sw_codex
+    assert len(sw_codex.GOOD_FOR) == len(sw_codex.RUNGS) and "z-ai/glm-5.3" not in sw_codex.RUNGS

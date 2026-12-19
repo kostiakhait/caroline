@@ -1960,9 +1960,10 @@ def _progress_comment_prompt(
 async def generate_progress_comment(
     recent_dialogue: str, language: str, session: str | None = None, timeout: float = 30.0, gender: str | None = None,
     activity: str | None = None, addressee_gender: str | None = None, task: str | None = None,
-    already_said: list[str] | None = None, retries: int = 3,
+    already_said: list[str] | None = None, retries: int = 3, model: str = "SMALL",
 ) -> str | None:
-    """`retries` (2026-10-15): forwarded to _post_json's own `retries` --
+    """`model`: Camerlengo's model class or a model id (SW on Codex has its narrator, app/sw_codex.py).
+    `retries` (2026-10-15): forwarded to _post_json's own `retries` --
     narration passes 1; see _post_json's own doc comment for the real
     incident (hidden 3x multiplication of an already-short timeout) this
     fixes.
@@ -2196,7 +2197,7 @@ async def generate_progress_comment(
         f"STATUS (what is happening right now):\n---\n{activity}\n---\n\n"
         "Reply now, wrapped in the tag."
     )
-    body: dict[str, Any] = {"command": "ai:resolve", "key": CAROLINE_SW_KEY, "question": prompt, "model": "SMALL"}
+    body: dict[str, Any] = {"command": "ai:resolve", "key": CAROLINE_SW_KEY, "question": prompt, "model": model}
     if not session:
         session = await get_cached_v2_session()
     if session:

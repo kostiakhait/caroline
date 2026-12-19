@@ -4,6 +4,7 @@ import asyncio
 import re
 
 from app.chat_session_shared import *  # noqa: F401,F403 -- see that module's own header
+from app import sw_codex
 from app.operations import WAITS_FOR
 from app.plugins.voice_api import _ASKS_USER
 
@@ -341,6 +342,7 @@ class TextNarrationMixin:
                     gender=get_persona_gender(self.workspace_dir), activity=activity_for_model, task=task,
                     addressee_gender=get_owner_profile(self.workspace_dir).gender,
                     already_said=list(self.turn_narration_remarks), retries=1,
+                    **({"model": sw_codex.NARRATOR} if getattr(self, "engine_sw", False) else {}),
                 )
             except Exception as exc:
                 log_event("engine", "progress_narration_failed", tab_id=self.tab_id, attempt=attempt, error=str(exc))

@@ -92,7 +92,7 @@ class LadderMixin:
             return None, ""
         engine = "codex" if self._ladder_provider() == "openai" else "claude"
         if getattr(self, "engine_sw", False):
-            ladder = rung_advice.sw_ladder(list(rungs))   # four roles, cheapest to strongest
+            ladder = list(zip(rungs, sw_codex.GOOD_FOR))   # the SW rungs' own roles, cheapest to strongest
         else:
             ladder = codex_rungs.ladder(rungs) if engine == "codex" else rung_advice.CLAUDE_LADDER
         return await rung_advice.advise(
@@ -347,7 +347,7 @@ class LadderMixin:
         if turn.real_user:
             codex = self._ladder_provider() == "openai"
             rung_advice.record(self.workspace_dir, self.tab_id, "codex" if codex else "claude", turn.user_text,
-                               (rung_advice.sw_ladder(list(turn.rungs)) if getattr(self, "engine_sw", False)
+                               (list(zip(turn.rungs, sw_codex.GOOD_FOR)) if getattr(self, "engine_sw", False)
                                 else codex_rungs.ladder(turn.rungs) if codex else rung_advice.CLAUDE_LADDER),
                                turn.start_rung, turn.rung, turn.escalations)
         await self._ladder_flush(turn)
