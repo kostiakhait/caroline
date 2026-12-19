@@ -310,6 +310,14 @@ async def contact_get(args: dict[str, Any], _rp: Any) -> dict[str, Any]:
     return {"text": json.dumps(contact, indent=2, ensure_ascii=False)}
 
 
+async def directory_search(args: dict[str, Any], _rp: Any) -> dict[str, Any]:
+    """The PUBLIC directory: profiles that people filled in themselves and chose to show. Not the notebook. The service chat
+    address that comes with a result is the way messages are carried, never something to show or say, so it is left out."""
+    found = await _sessions.with_session(lambda s: call_v2("directory:search", session=s, query=str(args.get("query") or ""), limit=20))
+    people = [{k: v for k, v in p.items() if k != "chat" and v} for p in (found or {}).get("results") or []]
+    return {"text": json.dumps(people, indent=2, ensure_ascii=False) if people else "Nobody found in the public directory."}
+
+
 _CONTACT_FIELDS = ("name", "emails", "phones", "addresses", "company", "title", "birthday", "notes", "tags")
 
 
@@ -414,6 +422,13 @@ PLUGIN = Plugin(
             "you would ask a person. Optional \"tag\" narrows it. Check here BEFORE asking the user for "
             "someone's contact info. Costs a little, like memory.",
             {"query": str, "tag": str | None}, contact_search,
+        ),
+        PluginTool(
+            "directory_search",
+            "Searches the PUBLIC directory of people (profiles they filled in themselves and chose to show: nickname and, "
+            "if allowed, name, phone, e-mail, country). It is not the address book. Use it to find someone who is not in "
+            "the address book yet; to keep them, add them with contact_create. An empty query lists people.",
+            {"query": str}, directory_search,
         ),
         PluginTool(
             "contact_get",
