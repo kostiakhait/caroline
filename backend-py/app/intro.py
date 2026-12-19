@@ -13,7 +13,7 @@ from pathlib import Path
 
 from app.logging_setup import log_event
 
-AUDIO_DIR = Path(__file__).resolve().parent.parent / "intro_audio"
+AUDIO_DIR = Path(__file__).resolve().parent / "intro_audio"   # inside app/: a package copies app/ whole
 FLAG = "intro-played.json"
 MODELS_FLAG = "models-arrived.json"        # the day the models arrived
 FERRET_FLAG = "intro-ferret-played.json"

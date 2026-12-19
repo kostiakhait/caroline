@@ -35,7 +35,7 @@ async def speak_text(args: dict[str, Any], _report_progress: Any) -> dict[str, A
 
 
 SIGNALS = ("beep", "chime", "alarm")
-SIGNAL_DIR = Path(__file__).resolve().parent.parent.parent / "signal_audio"
+SIGNAL_DIR = Path(__file__).resolve().parent.parent / "signal_audio"   # app/signal_audio: a package copies app/ whole
 
 
 async def sound_signal(args: dict[str, Any], _report_progress: Any) -> dict[str, Any]:
