@@ -509,3 +509,15 @@ def test_sw_codex_replaces_the_coding_agent_instructions(tmp_path):
     assert (tmp_path / "caroline-sw-instructions.md").read_text(encoding="utf-8") == sw_codex.BASE_INSTRUCTIONS
     assert "include_permissions_instructions=false" in overrides
     assert len(sw_codex.BASE_INSTRUCTIONS) < 600       # was 21 thousand characters of a coding agent's manual
+
+
+def test_a_sw_thread_is_kept_apart_from_the_codex_thread(tmp_path):
+    # 2026-12-19: SW on Codex resumed the person's ChatGPT thread and Codex refused the DeepSeek model it was asked for.
+    from app import durability as d
+    ws = str(tmp_path)
+    d.save_tab_session_id(ws, "1", "chatgpt-thread", "openai")
+    assert d.load_tab_session_id(ws, "1", "sw") is None
+    d.save_tab_session_id(ws, "1", "sw-thread", "sw")
+    assert d.load_tab_session_id(ws, "1", "openai") == "chatgpt-thread" and d.load_tab_session_id(ws, "1", "sw") == "sw-thread"
+    d.clear_tab_session_id(ws, "1", "sw")
+    assert d.load_tab_session_id(ws, "1", "sw") is None and d.load_tab_session_id(ws, "1", "openai") == "chatgpt-thread"

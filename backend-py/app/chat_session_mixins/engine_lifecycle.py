@@ -340,8 +340,12 @@ class EngineLifecycleMixin:
             pass  # already gone -- not an error for a caller whose whole point is "make sure it's dead"
         except Exception as exc:
             log_event("engine", "force_kill_cli_process_failed", tab_id=self.tab_id, error=str(exc))
+    def _session_key(self) -> str:
+        """Where this engine keeps the tab's session/thread id: SW on Codex has its own (a thread keeps its provider)."""
+        return "sw" if self.engine_kind == "openai" and getattr(self, "engine_sw", False) else self.engine_kind
+
     def _resolve_resume_session_id(self) -> str | None:
-        stored = load_tab_session_id(self.workspace_dir, self.tab_id, self.engine_kind)
+        stored = load_tab_session_id(self.workspace_dir, self.tab_id, self._session_key())
         if stored:
             return stored
         if self.engine_kind != "claude":
@@ -677,7 +681,7 @@ class EngineLifecycleMixin:
         # migration fallback, not needed here) still re-sets it the same way
         # moments later, this is strictly an earlier, narrower first read.
         if self.last_saved_session_id is None:
-            self.last_saved_session_id = load_tab_session_id(self.workspace_dir, self.tab_id, self.engine_kind)
+            self.last_saved_session_id = load_tab_session_id(self.workspace_dir, self.tab_id, self._session_key())
         # edition:cut claude-openai session loop
         await self._default_to_sw_without_claude()
         while not self.ended:
@@ -1296,7 +1300,7 @@ class EngineLifecycleMixin:
                     sid = getattr(message, "session_id", None)
                     if sid and sid != self.last_saved_session_id and not self.restart_for_unrecoverable_session:
                         self.last_saved_session_id = sid
-                        save_tab_session_id(self.workspace_dir, self.tab_id, sid, self.engine_kind)
+                        save_tab_session_id(self.workspace_dir, self.tab_id, sid, self._session_key())
 
                     if isinstance(message, ResultMessage):
                         # Bug fix (2026-09-11): confirmed live -- a

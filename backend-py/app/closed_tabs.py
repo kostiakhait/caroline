@@ -91,9 +91,10 @@ def _session_files(workspace_dir: str, tab_id: str) -> list[tuple[Path, str]]:
         out.append((claude_project_dir(workspace_dir) / f"{session_id}.jsonl", f"session-{session_id}.jsonl"))
         out.append((Path(workspace_dir) / "sw-history" / session_id, f"sw-history-{session_id}"))
     # edition:cut openai transcripts
-    thread_id = load_tab_session_id(workspace_dir, tab_id, "openai")
-    if thread_id:
-        out.append((openai_transcripts_dir(workspace_dir) / f"{thread_id}.jsonl", f"openai-{thread_id}.jsonl"))
+    for kind in ("openai", "sw"):
+        thread_id = load_tab_session_id(workspace_dir, tab_id, kind)
+        if thread_id:
+            out.append((openai_transcripts_dir(workspace_dir) / f"{thread_id}.jsonl", f"openai-{thread_id}.jsonl"))
     # edition:end
     continuity = load_tab_continuity_archive(workspace_dir, tab_id)
     if continuity:

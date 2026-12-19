@@ -1409,7 +1409,7 @@ def _gather_recent_usable_lines(session_id: str | None, tab_id: str, workspace_d
     start blind."""
     lines: list[str] = []
     # edition:cut openai transcripts
-    session_ids = [session_id, *(load_tab_session_id(workspace_dir, tab_id, kind) for kind in ("claude", "openai"))]
+    session_ids = [session_id, *(load_tab_session_id(workspace_dir, tab_id, kind) for kind in ("claude", "openai", "sw"))]
     # edition:end
     #ic| session_ids = [session_id, *(load_tab_session_id(workspace_dir, tab_id, kind) for kind in ("claude",))]  # "claude" is the storage key of the tab's session pointer
     paths: list[Path] = []
@@ -1800,8 +1800,9 @@ def clear_tab_disk_state(workspace_dir: str, tab_id: str) -> None:
         except Exception as exc:
             log_event("engine", "clear_tab_delete_session_file_failed", tab_id=tab_id, error=str(exc))
     # edition:cut openai transcripts
-    openai_thread_id = load_tab_session_id(workspace_dir, tab_id, "openai")
-    if openai_thread_id:
+    for openai_thread_id in (load_tab_session_id(workspace_dir, tab_id, "openai"), load_tab_session_id(workspace_dir, tab_id, "sw")):
+        if not openai_thread_id:
+            continue
         try:
             (openai_transcripts_dir(workspace_dir) / f"{openai_thread_id}.jsonl").unlink(missing_ok=True)
         except Exception as exc:

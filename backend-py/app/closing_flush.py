@@ -64,7 +64,8 @@ async def seed(workspace_dir: str, tab_id: str) -> str | None:
     """Copies the tab's conversation to a new hidden tab; returns its id, or None when the tab has no conversation."""
     claude_id = load_tab_session_id(workspace_dir, tab_id)
     openai_id = load_tab_session_id(workspace_dir, tab_id, "openai")
-    if not claude_id and not openai_id:
+    sw_id = load_tab_session_id(workspace_dir, tab_id, "sw")
+    if not claude_id and not openai_id and not sw_id:
         return None
     hidden = f"{TAB_PREFIX}{uuid.uuid4().hex[:12]}"
     ws = Path(workspace_dir)
@@ -80,6 +81,8 @@ async def seed(workspace_dir: str, tab_id: str) -> str | None:
         save_tab_session_id(workspace_dir, hidden, new_id)
     if openai_id:
         save_tab_session_id(workspace_dir, hidden, openai_id, "openai")
+    if sw_id:
+        save_tab_session_id(workspace_dir, hidden, sw_id, "sw")
     _copy(dialogue_log.log_path(workspace_dir, tab_id), dialogue_log.log_path(workspace_dir, hidden))
     _copy(transcript_journal.journal_path(workspace_dir, tab_id), transcript_journal.journal_path(workspace_dir, hidden))
     log_event("engine", "closing_flush_seeded", tab_id=tab_id, hidden=hidden, claude=bool(claude_id), openai=bool(openai_id))

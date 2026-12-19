@@ -449,7 +449,10 @@ def _tab_session_id_path(workspace_dir: str, tab_id: str) -> Path:
 # One file per tab holds the resume id of EACH engine that has run in it
 # ("sessionId" = the Claude session, "openaiThreadId" = the Codex thread), so
 # switching a tab between engines never loses either conversation.
-_SESSION_KEY = {"claude": "sessionId", "openai": "openaiThreadId"}
+# "sw": a Codex thread of SW mode (app/sw_codex.py). A thread keeps the provider it was made under, so a SW thread is never resumed by
+# the person's own Codex (or the other way round): a ChatGPT thread asked for a DeepSeek model answers "not supported when using
+# Codex with a ChatGPT account" (2026-12-19, the first day of SW on Codex).
+_SESSION_KEY = {"claude": "sessionId", "openai": "openaiThreadId", "sw": "swThreadId"}
 
 
 # edition:end
