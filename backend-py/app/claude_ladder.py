@@ -74,7 +74,8 @@ class LadderTurn:
     escalations: list[str] = field(default_factory=list)
     # Model calls made in this turn (all rungs), for may_descend.
     calls: int = 0
-    # The turn's progress, for stall_reason: when it began, how many tool calls failed, how often each tool was called.
+    # The turn's progress, for stall_reason: when it began, how many tool calls failed, how often each call (a tool with the
+    # same arguments) was made.
     began_at: float = field(default_factory=time.monotonic)
     failures: int = 0
     tool_counts: dict[str, int] = field(default_factory=dict)
@@ -118,7 +119,10 @@ class LadderTurn:
                 else:
                     self.called.add(wanted if short == "call_tool" else short)
                 self.open_calls[str(block.get("id"))] = (str(block.get("name")), args[:600])
-                self.tool_counts[str(block.get("name"))] = self.tool_counts.get(str(block.get("name")), 0) + 1
+                # A repeat is the same tool with the same arguments (2026-12-18: eleven mailboxes listed one by one counted as
+                # a loop, and a working turn was raised to a dearer model).
+                key = f"{block.get('name')} {args[:600]}"
+                self.tool_counts[key] = self.tool_counts.get(key, 0) + 1
             elif block.get("type") == "tool_result" and wire.get("type") == "user":
                 name, args = self.open_calls.pop(str(block.get("tool_use_id")), ("?", "{}"))
                 if result_failed(block):
@@ -155,8 +159,8 @@ class LadderTurn:
         if self.failures >= STALL_FAILURES:
             return f"{self.failures} tool calls failed in {elapsed / 60:.0f} min"
         if looping and elapsed >= STALL_REPEAT_AFTER_S:
-            tool = max(self.tool_counts, key=lambda k: self.tool_counts[k])
-            return f"{tool} called {repeats} times in {elapsed / 60:.0f} min without the task finishing"
+            tool = max(self.tool_counts, key=lambda k: self.tool_counts[k]).split(" ", 1)[0]
+            return f"{tool} called {repeats} times with the same arguments in {elapsed / 60:.0f} min without the task finishing"
         if elapsed >= STALL_LONG_S and self.calls >= STALL_LONG_CALLS and (self.failures or looping):
             return f"{self.calls} calls in {elapsed / 60:.0f} min with {self.failures} failures"
         return ""

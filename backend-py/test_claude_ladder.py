@@ -341,8 +341,9 @@ def result_wire(call_id, content, is_error=False):
     return {"type": "user", "message": {"content": [block]}}
 
 
-def call(turn, n, name="viewer_restart", content='{"ok":true,"level":"main","errors":[]}'):
-    turn.observe({"type": "assistant", "message": {"content": [{"type": "tool_use", "id": f"c{n}", "name": name, "input": {"n": n}}]}})
+def call(turn, n, name="viewer_restart", content='{"ok":true,"level":"main","errors":[]}', args=None):
+    turn.observe({"type": "assistant", "message": {"content": [{"type": "tool_use", "id": f"c{n}", "name": name,
+                                                                 "input": {"n": n} if args is None else args}]}})
     turn.observe(result_wire(f"c{n}", content))
 
 
@@ -367,9 +368,17 @@ def test_stall_by_failures():
 def test_stall_by_the_same_tool_over_time():
     turn = cl.LadderTurn(user_text="x")
     for n in range(8):
-        call(turn, n)                                   # eight restarts that all went well
+        call(turn, n, args={})                          # eight restarts that all went well
     assert turn.stall_reason(now=turn.began_at + 100) == ""          # quick: a loop, but not for long
     assert "viewer_restart called 8 times" in turn.stall_reason(now=turn.began_at + 300)
+
+
+def test_the_same_tool_on_different_things_is_not_a_loop():
+    # 2026-12-18: eleven mailboxes listed one by one were taken for a loop and the turn went to a dearer model.
+    turn = cl.LadderTurn(user_text="x")
+    for n in range(11):
+        call(turn, n, name="email_list_messages", args={"address": f"box{n}@x.org", "folder": "INBOX"})
+    assert turn.stall_reason(now=turn.began_at + 600) == ""
 
 
 def test_stall_by_a_long_turn_needs_failures_or_a_loop():
