@@ -22,6 +22,7 @@ from __future__ import annotations
 
 import dataclasses
 import importlib
+import json
 import os
 import pkgutil
 from dataclasses import dataclass
@@ -121,7 +122,7 @@ class Plugin:
     always_loaded: bool = False
 
 
-def _envelope_to_mcp_response(envelope: dict[str, Any], tool: str = "") -> dict[str, Any]:
+def _envelope_to_mcp_response(envelope: dict[str, Any], tool: str = "", call_key: str | None = None) -> dict[str, Any]:
     """Renders dispatch()'s {operation_id, status, result/error} envelope
     into a real MCP tool response ({content: [...], isError?: bool}). A
     handler's own `result` MAY already be MCP-content-shaped (a dict with a
@@ -152,7 +153,9 @@ def _envelope_to_mcp_response(envelope: dict[str, Any], tool: str = "") -> dict[
     text_envelope, images = split_media(envelope)
     from app import tool_output
     from app.workspace_dir import WORKSPACE_DIR
-    return {"content": [{"type": "text", "text": tool_output.render(text_envelope, tool, WORKSPACE_DIR)}, *images]}
+    from app.session_context import get_tab_id
+    text = tool_output.render(text_envelope, tool, WORKSPACE_DIR, call_key=call_key if status == "done" else None, tab_id=get_tab_id())
+    return {"content": [{"type": "text", "text": text}, *images]}
 
 
 def wrap_tool(plugin_name: str, plugin_tool: PluginTool) -> SdkMcpTool[Any]:
@@ -170,7 +173,8 @@ def wrap_tool(plugin_name: str, plugin_tool: PluginTool) -> SdkMcpTool[Any]:
         if left_out_ok:
             args = {**{k: None for k in left_out_ok}, **args}  # what a model passing null would have sent
         envelope = await dispatch(plugin_name, plugin_tool.name, plugin_tool.handler, args)
-        response = _envelope_to_mcp_response(envelope, plugin_tool.name)
+        call_key = f"{plugin_tool.name} {json.dumps(args, ensure_ascii=False, sort_keys=True, default=str)}"
+        response = _envelope_to_mcp_response(envelope, plugin_tool.name, call_key)
         if envelope.get("memory_note"):
             response["content"] = list(response["content"]) + [{"type": "text", "text": envelope["memory_note"]}]
         return response

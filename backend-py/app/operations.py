@@ -220,6 +220,8 @@ class Operation:
     started_at: float = field(default_factory=time.monotonic)
     # What the call was given, shortened: the progress narrator says from it WHAT is being waited for (2026-11-27).
     args_preview: str = ""
+    # The tool and its whole arguments: a result equal to the one the same call gave before is not sent again (app/tool_output.py).
+    call_key: str = ""
     task: "asyncio.Task[Any] | None" = None
     # Per explicit instruction (2026-09-10): which tab's turn started this
     # operation (session_context.py's get_tab_id(), sampled once at
@@ -439,6 +441,7 @@ async def dispatch(
             return {"operation_id": "", "status": "error", "error": f"Blocked: {file_blocked_reason}"}
     op = REGISTRY.create(tool_name, tab_id=tab_id)
     op.args_preview = json.dumps(args, ensure_ascii=False, default=str)[:200] if args else ""
+    op.call_key = f"{tool_name} {json.dumps(args or {}, ensure_ascii=False, sort_keys=True, default=str)}"
     memory_note = memory_nudge.note_tool_call(op.tab_id, tool_name)
 
     def report_progress(data: Any) -> None:
@@ -636,7 +639,9 @@ async def check_operation_status(args: dict[str, Any]) -> dict[str, Any]:
     body, images = split_media(body)
     from app import tool_output
     from app.workspace_dir import WORKSPACE_DIR
-    return {"content": [{"type": "text", "text": tool_output.render(body, op.tool_name, WORKSPACE_DIR)}, *images]}
+    text = tool_output.render(body, op.tool_name, WORKSPACE_DIR,
+                              call_key=op.call_key if op.status == "done" else None, tab_id=op.tab_id)
+    return {"content": [{"type": "text", "text": text}, *images]}
 
 
 @sdk_tool(

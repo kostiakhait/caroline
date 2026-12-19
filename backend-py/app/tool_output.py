@@ -15,6 +15,7 @@ envelope with an indented JSON inside; the model needed a few lines of it, and e
 
 from __future__ import annotations
 
+import hashlib
 import json
 import re
 import time
@@ -26,6 +27,11 @@ REPEAT_MIN_LEN = 40
 REPEAT_MIN_COUNT = 3
 ID_KEYS = ("uid", "id", "message_id", "messageId", "key")
 _SAFE = re.compile(r"[^A-Za-z0-9_.-]+")
+# A call repeated with the same arguments gives its result again only when the result changed (2026-12-18: the same listing of
+# ten mailboxes went into the context three times in one turn). The call itself is always made: a changed file, new mail, a
+# reloaded page come through in full.
+REPEAT_WINDOW_S = 900
+_seen: dict[tuple[str, str], tuple[str, float]] = {}
 
 
 def needs_no_attention(item: Any) -> bool:
@@ -115,8 +121,27 @@ def _keep_whole(text: str, tool: str, workspace_dir: str | None) -> str | None:
         return None
 
 
-def render(envelope: Any, tool: str = "", workspace_dir: str | None = None) -> str:
-    """The text the model gets for a tool's result (see the module docstring)."""
+def render(envelope: Any, tool: str = "", workspace_dir: str | None = None, call_key: str | None = None,
+           tab_id: str | None = None) -> str:
+    """The text the model gets for a tool's result (see the module docstring). `call_key` (the tool and its whole arguments, of a
+    finished call): when the same call gave this very text before in the tab, within REPEAT_WINDOW_S, a short line says so."""
+    text = _render(envelope, tool, workspace_dir)
+    if not call_key:
+        return text
+    now, key = time.time(), (tab_id or "", call_key)
+    digest = hashlib.sha1(text.encode("utf-8", "replace")).hexdigest()
+    for old in [k for k, (_d, at) in _seen.items() if now - at > REPEAT_WINDOW_S]:
+        _seen.pop(old, None)
+    before = _seen.get(key)
+    _seen[key] = (digest, before[1] if before and before[0] == digest else now)
+    if before and before[0] == digest and len(text) > 200:
+        whole = _keep_whole(text, tool, workspace_dir)
+        return (f"[This exact call gave the same result at {time.strftime('%H:%M', time.localtime(before[1]))} -- nothing has "
+                "changed since; the result is above" + (f", and in {whole}]" if whole else "]"))
+    return text
+
+
+def _render(envelope: Any, tool: str, workspace_dir: str | None) -> str:
     payload = payload_of(envelope) if isinstance(envelope, dict) else envelope
     if isinstance(payload, str):
         plain, text = _compact_text(payload, shrink=False), _compact_text(payload)

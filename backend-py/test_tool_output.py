@@ -54,3 +54,26 @@ def test_a_very_long_result_is_cut_and_kept_whole(tmp_path):
 
 def test_a_text_without_json_is_left_alone():
     assert to.render({"status": "done", "result": {"text": "Sent to Anna {as asked}."}}) == "Sent to Anna {as asked}."
+
+
+def test_a_repeated_call_with_the_same_result_is_said_in_one_line(tmp_path):
+    to._seen.clear()
+    big = {"status": "done", "result": {"text": "x" * 500}}
+    first = to.render(big, "list", str(tmp_path), call_key="list {}", tab_id="1")
+    again = to.render(big, "list", str(tmp_path), call_key="list {}", tab_id="1")
+    assert first == "x" * 500 and "same result" in again and len(again) < 300
+
+
+def test_a_changed_result_of_the_same_call_comes_whole():
+    to._seen.clear()
+    to.render({"status": "done", "result": {"text": "a" * 500}}, "read_file", call_key="read_file {\"path\":\"f\"}", tab_id="1")
+    out = to.render({"status": "done", "result": {"text": "b" * 500}}, "read_file", call_key="read_file {\"path\":\"f\"}", tab_id="1")
+    assert out == "b" * 500
+
+
+def test_another_tab_or_other_arguments_are_not_repeats():
+    to._seen.clear()
+    r = {"status": "done", "result": {"text": "y" * 500}}
+    to.render(r, "t", call_key="t {}", tab_id="1")
+    assert to.render(r, "t", call_key="t {}", tab_id="2") == "y" * 500
+    assert to.render(r, "t", call_key='t {"a":1}', tab_id="1") == "y" * 500
