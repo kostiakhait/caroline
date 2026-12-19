@@ -500,3 +500,12 @@ def test_without_stall_step_the_guard_goes_to_the_top():
 def test_sw_rungs_each_have_their_role():
     from app import sw_codex
     assert len(sw_codex.GOOD_FOR) == len(sw_codex.RUNGS) and "z-ai/glm-5.3" not in sw_codex.RUNGS
+
+
+def test_sw_codex_replaces_the_coding_agent_instructions(tmp_path):
+    from app import sw_codex
+    overrides = sw_codex.instructions_overrides(str(tmp_path))
+    assert any(o.startswith("model_instructions_file=") for o in overrides)
+    assert (tmp_path / "caroline-sw-instructions.md").read_text(encoding="utf-8") == sw_codex.BASE_INSTRUCTIONS
+    assert "include_permissions_instructions=false" in overrides
+    assert len(sw_codex.BASE_INSTRUCTIONS) < 600       # was 21 thousand characters of a coding agent's manual

@@ -176,7 +176,7 @@ def build_codex_options(
     if sw_key:
         from app import sw_codex
         extra_env[sw_codex.KEY_ENV] = sw_key
-        config_overrides = [*_NATIVE_TOOL_OFF, *sw_codex.provider_overrides()]
+        config_overrides = [*_NATIVE_TOOL_OFF, *sw_codex.provider_overrides(), *sw_codex.instructions_overrides(home)]
         model = sw_codex.RUNGS[0]
     elif resolve_openai_source(workspace_dir) == "key":
         key = get_own_openai_api_key(workspace_dir)

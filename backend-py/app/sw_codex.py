@@ -44,6 +44,40 @@ def on_codex(mode: str | None) -> bool:
     return mode == "sw" and ON
 
 
+# Codex's own base instructions are those of a coding agent in a terminal (21 thousand characters), sent with every call and
+# again, whole, at every change of model in a thread (<model_switch>). In SW its shell, patch and browser tools are off and
+# Caroline's own instructions say who she is: this short text takes their place (2026-12-18, the owner's order to make tasks
+# an order of magnitude cheaper).
+BASE_INSTRUCTIONS = (
+    "You are the model working underneath Caroline, a personal secretary. The developer instructions that follow say who you "
+    "are to the user and how you work: follow them. Use only the tools you are given; never invent a result of a tool. "
+    "Do the task with as few tool calls as it needs, and answer in the user's language."
+)
+# Codex's other built-in sections: none of them applies in SW (no sandbox to describe, no skills, plugins, apps or
+# collaboration modes of Codex's own).
+SECTIONS_OFF = [
+    "include_permissions_instructions=false", "include_skills_usage_instructions=false", "include_plugin_usage_instructions=false",
+    "include_apps_instructions=false", "include_collaboration_mode_instructions=false",
+]
+
+
+def instructions_overrides(codex_home: str) -> list[str]:
+    """The config that replaces Codex's base instructions with BASE_INSTRUCTIONS (also at a change of model) and drops the
+    sections SW does not use."""
+    import os
+
+    path = os.path.join(codex_home, "caroline-sw-instructions.md")
+    try:
+        with open(path, encoding="utf-8") as f:
+            same = f.read() == BASE_INSTRUCTIONS
+    except OSError:
+        same = False
+    if not same:
+        with open(path, "w", encoding="utf-8") as f:
+            f.write(BASE_INSTRUCTIONS)
+    return [f'model_instructions_file="{path.replace(chr(92), "/")}"', *SECTIONS_OFF]
+
+
 def provider_overrides() -> list[str]:
     """Codex config: the provider and the cheapest rung as the model a session starts on."""
     provider = (
