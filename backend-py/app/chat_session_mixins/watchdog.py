@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 from app.chat_session_shared import *  # noqa: F401,F403 -- see that module's own header
-from app import sw_codex
+from app import aux_models, sw_codex
 from app.product_role import turn_ceiling_applies
 
 
@@ -331,7 +331,7 @@ class WatchdogMixin:
             from app.small_model_engine import verify_claude_attempt
 
             action, note = await verify_claude_attempt(task, reply, trace, True, self.tab_id, self._ladder_recent_dialogue(),
-                **({"model": sw_codex.VERIFIER} if getattr(self, "engine_sw", False) else {}))
+                **({"model": aux_models.verifier()} if aux_models.verifier() else {}))
         except Exception as exc:  # noqa: BLE001 -- no verdict is "finished": nothing is sent to the model
             log_event("engine", "post_turn_microagent_check_failed", tab_id=self.tab_id, error=str(exc)[:200])
             return

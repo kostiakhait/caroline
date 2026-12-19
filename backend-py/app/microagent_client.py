@@ -200,6 +200,10 @@ def _llm_call(model_class: str, prompt: str, timeout_s: float, reasoning: str | 
         body["reasoning"] = reasoning
     if images:
         body["images"] = images
+    from app import aux_models
+
+    if model := aux_models.for_class(model_class):
+        body["model"] = model      # the cheap model of this class (an older server ignores the field and uses its own)
     global _inflight_calls
     started = time.monotonic()
     with _active_lock:

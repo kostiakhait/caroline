@@ -31,7 +31,7 @@ class Tab(WatchdogMixin):
 
 
 def verdict(monkeypatch, answer):
-    async def fake(*args):
+    async def fake(*args, **kw):
         if isinstance(answer, Exception):
             raise answer
         return answer

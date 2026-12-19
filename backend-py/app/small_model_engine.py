@@ -191,6 +191,8 @@ def _resolve_camerlengo_dir() -> Path | None:
     return None
 
 
+from app import aux_models as _aux_models
+
 camerlengo_ai: Any = None
 _camerlengo_dir = _resolve_camerlengo_dir()
 if _camerlengo_dir is None:
@@ -2434,9 +2436,12 @@ async def verify_delivery(user_text: str, trace: list[str], delivered: str, tab_
 
         reply = await asyncio.wait_for(_call_with_funds_wait(
             lambda: _hedged_verifier_call(lambda: _resolve_agentic_with_watchdog(
-                ai, tracker, messages=messages, tool_defs=None, executor_fn=executor_fn, model=cfg.AI_MODEL_MINI,
+                ai, tracker, messages=messages, tool_defs=None, executor_fn=executor_fn,
+                model=_aux_models.verifier() or cfg.AI_MODEL_MINI,
                 max_iterations=MAX_ITERATIONS, on_progress=lambda _evt: None, get_new_messages=lambda: None,
-                transforms=DISABLE_MIDDLE_OUT, reasoning=VERIFIER_REASONING_EFFORT, on_usage=on_usage, app="caroline",
+                # the auxiliary model runs with the provider's reasoning default, as it was tested (app/aux_models.py)
+                transforms=DISABLE_MIDDLE_OUT, reasoning=None if _aux_models.verifier() else VERIFIER_REASONING_EFFORT,
+                on_usage=on_usage, app="caroline",
                 usage_extra={"purpose": "delivery_report_verifier"},
             ), tab_id),
             tab_id, lambda _line: None,

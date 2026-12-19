@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 from app.chat_session_shared import *  # noqa: F401,F403 -- see that module's own header
-from app import sw_codex
+from app import aux_models, sw_codex
 
 
 class VoiceNarrationMixin:
@@ -355,7 +355,7 @@ class VoiceNarrationMixin:
                         task, facts, already_said, language,
                         gender=get_persona_gender(self.workspace_dir), addressee_gender=get_owner_profile(self.workspace_dir).gender,
                         repeat_window=VOICE_NARRATION_STALE_REPEAT_WINDOW if stale else None,
-                        **({"model": sw_codex.NARRATOR} if getattr(self, "engine_sw", False) else {}),
+                        **({"model": aux_models.narrator()} if aux_models.narrator() else {}),
                     )
                 except asyncio.CancelledError:
                     raise

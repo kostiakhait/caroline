@@ -3,7 +3,7 @@ from __future__ import annotations
 import asyncio
 import os
 
-from app import sw_codex
+from app import aux_models, sw_codex
 from app.chat_session_shared import *  # noqa: F401,F403 -- see that module's own header
 from app import claude_ladder, codex_rungs, rung_advice
 
@@ -330,7 +330,7 @@ class LadderMixin:
 
                 action, note = await verify_claude_attempt(
                     turn.user_text, candidate, list(turn.trace), not turn.is_top, self.tab_id, self._ladder_recent_dialogue(),
-                    **({"model": sw_codex.VERIFIER} if getattr(self, "engine_sw", False) else {}),
+                    **({"model": aux_models.verifier()} if aux_models.verifier() else {}),
                 )
             if action == "up" and not turn.is_top:
                 turn.next_rung(note)

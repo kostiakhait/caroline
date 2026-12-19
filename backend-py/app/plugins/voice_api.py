@@ -153,7 +153,11 @@ async def resolve_user_language(recent_text: str, session: str | None = None) ->
         '("Portuguese") is enough.\n\n'
         f"{recent_text}"
     )
+    from app import aux_models
+
     body: dict[str, Any] = {"command": "ai:resolve", "key": CAROLINE_SW_KEY, "question": prompt}
+    if aux_models.resolve_default():
+        body["model"] = aux_models.resolve_default()     # the server would answer with claude-sonnet-5
     if not session:
         session = await get_cached_v2_session()
     if session:
@@ -1960,7 +1964,7 @@ def _progress_comment_prompt(
 async def generate_progress_comment(
     recent_dialogue: str, language: str, session: str | None = None, timeout: float = 30.0, gender: str | None = None,
     activity: str | None = None, addressee_gender: str | None = None, task: str | None = None,
-    already_said: list[str] | None = None, retries: int = 3, model: str = "SMALL",
+    already_said: list[str] | None = None, retries: int = 3, model: str | None = None,
 ) -> str | None:
     """`model`: Camerlengo's model class or a model id (SW on Codex has its narrator, app/sw_codex.py).
     `retries` (2026-10-15): forwarded to _post_json's own `retries` --
@@ -2197,7 +2201,9 @@ async def generate_progress_comment(
         f"STATUS (what is happening right now):\n---\n{activity}\n---\n\n"
         "Reply now, wrapped in the tag."
     )
-    body: dict[str, Any] = {"command": "ai:resolve", "key": CAROLINE_SW_KEY, "question": prompt, "model": model}
+    from app import aux_models
+
+    body: dict[str, Any] = {"command": "ai:resolve", "key": CAROLINE_SW_KEY, "question": prompt, "model": model or aux_models.narrator() or "SMALL"}
     if not session:
         session = await get_cached_v2_session()
     if session:
@@ -2553,7 +2559,11 @@ async def clean_text_for_speech(text: str, session: str | None = None) -> str:
         "- Return ONLY the rewritten text, nothing else.\n\n"
         f"Text:\n{text}"
     )
+    from app import aux_models
+
     body: dict[str, Any] = {"command": "ai:resolve", "key": CAROLINE_SW_KEY, "question": prompt}
+    if aux_models.resolve_default():
+        body["model"] = aux_models.resolve_default()     # the server would answer with claude-sonnet-5
     if not session:
         session = await get_cached_v2_session()
     if session:
