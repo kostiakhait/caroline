@@ -402,11 +402,6 @@ TIER_REASONING_EFFORT = ({"effort": "low"}, {"effort": "low"}, REASONING_EFFORT)
 # The verifier only checks a finished candidate against facts it is handed; at "high"
 # it was another 7-10s on the end of every turn.
 VERIFIER_REASONING_EFFORT = {"effort": "low"}
-# The verifier's model (2026-12-18, the owner's choice after evals/verifier_eval.py: 36/36 like gpt-5.1-codex-mini, a third
-# of its price, faster). Run with the provider's own reasoning default, as it was tested. Every verifier in this file uses it;
-# AI_MODEL_MINI keeps its other jobs (the SW tier, the complexity call).
-VERIFIER_MODEL = "deepseek/deepseek-v4.1-flash-1017"
-VERIFIER_MODEL_REASONING: dict | None = None
 # One-word SIMPLE/COMPLEX call (_start_tier_index): with no reasoning parameter at
 # all it ran at the model's default and took ~10s live before any real work began.
 COMPLEXITY_REASONING_EFFORT = {"effort": "minimal"}
@@ -2353,9 +2348,9 @@ async def verify_claude_attempt(
 
         reply = await asyncio.wait_for(_call_with_funds_wait(
             lambda: _hedged_verifier_call(lambda: _resolve_agentic_with_watchdog(
-                ai, tracker, messages=messages, tool_defs=None, executor_fn=executor_fn, model=VERIFIER_MODEL,
+                ai, tracker, messages=messages, tool_defs=None, executor_fn=executor_fn, model=cfg.AI_MODEL_MINI,
                 max_iterations=MAX_ITERATIONS, on_progress=lambda _evt: None, get_new_messages=lambda: None,
-                transforms=DISABLE_MIDDLE_OUT, reasoning=VERIFIER_MODEL_REASONING, on_usage=on_usage, app="caroline",
+                transforms=DISABLE_MIDDLE_OUT, reasoning=VERIFIER_REASONING_EFFORT, on_usage=on_usage, app="caroline",
                 usage_extra={"purpose": "claude_ladder_verifier"},
             ), tab_id),
             tab_id, lambda _line: None,
@@ -2437,9 +2432,9 @@ async def verify_delivery(user_text: str, trace: list[str], delivered: str, tab_
 
         reply = await asyncio.wait_for(_call_with_funds_wait(
             lambda: _hedged_verifier_call(lambda: _resolve_agentic_with_watchdog(
-                ai, tracker, messages=messages, tool_defs=None, executor_fn=executor_fn, model=VERIFIER_MODEL,
+                ai, tracker, messages=messages, tool_defs=None, executor_fn=executor_fn, model=cfg.AI_MODEL_MINI,
                 max_iterations=MAX_ITERATIONS, on_progress=lambda _evt: None, get_new_messages=lambda: None,
-                transforms=DISABLE_MIDDLE_OUT, reasoning=VERIFIER_MODEL_REASONING, on_usage=on_usage, app="caroline",
+                transforms=DISABLE_MIDDLE_OUT, reasoning=VERIFIER_REASONING_EFFORT, on_usage=on_usage, app="caroline",
                 usage_extra={"purpose": "delivery_report_verifier"},
             ), tab_id),
             tab_id, lambda _line: None,
@@ -3686,9 +3681,9 @@ async def run_small_model_turn(
             lambda: _hedged_verifier_call(lambda: _resolve_agentic_with_watchdog(
                 ai, tracker,
                 messages=verification_messages, tool_defs=None, executor_fn=executor_fn,
-                model=first_model or VERIFIER_MODEL, max_iterations=MAX_ITERATIONS, on_progress=on_progress,
+                model=first_model or cfg.AI_MODEL_MINI, max_iterations=MAX_ITERATIONS, on_progress=on_progress,
                 get_new_messages=get_new_messages, transforms=DISABLE_MIDDLE_OUT,
-                reasoning=None if first_model else VERIFIER_MODEL_REASONING, on_usage=on_usage,
+                reasoning=None if first_model else VERIFIER_REASONING_EFFORT, on_usage=on_usage,
                 app="caroline", usage_extra={"purpose": "verifier"},
             ), tab_id),
             tab_id, emit,

@@ -139,8 +139,8 @@ async def run_model_case(ai, cfg, user_text, candidate, trace, can_escalate, can
                 {"role": "user", "content": e._build_verification_prompt(tracker, candidate, can_escalate, trace, can_retry=can_retry)}]
 
     async def ask(msgs):
-        return (await asyncio.to_thread(ai.resolve_agentic, msgs, None, None, model=cfg.VERIFIER, max_iterations=1,
-                                        transforms=e.DISABLE_MIDDLE_OUT, reasoning=cfg.REASONING)) or ""
+        return (await asyncio.to_thread(ai.resolve_agentic, msgs, None, None, model=cfg.AI_MODEL_MINI, max_iterations=1,
+                                        transforms=e.DISABLE_MIDDLE_OUT, reasoning=e.VERIFIER_REASONING_EFFORT)) or ""
 
     t0 = time.monotonic()
     raw = await ask(messages)
@@ -170,9 +170,11 @@ async def main():
     ai = await e._model_ai()   # the same access as Caroline's own calls: Camerlengo's proxy, charged to the wallet
     if ai is None:
         sys.exit("no model access: not signed in to SquirrelWisdom, or Camerlengo's code not found")
-    class cfg:  # noqa: N801 -- the verifier's model as Caroline runs it, or VERIFIER_MODEL=<slug> in its place
-        VERIFIER = os.environ.get("VERIFIER_MODEL") or e.VERIFIER_MODEL
-        REASONING = None if os.environ.get("VERIFIER_MODEL") else e.VERIFIER_MODEL_REASONING
+    cfg = e.camerlengo_ai.Config
+    if os.environ.get("VERIFIER_MODEL"):
+        class cfg:  # noqa: N801 -- stands in for Config with one name changed
+            AI_MODEL_MINI = os.environ["VERIFIER_MODEL"]
+        e.VERIFIER_REASONING_EFFORT = None
     rows = []
     for case in MODEL_CASES * RUNS:
         name, user_text, candidate, trace, can_escalate, want = case[:6]
@@ -199,7 +201,7 @@ async def main():
         if mine:
             print(f"{want:8} {sum(r[1] for r in mine)}/{len(mine)}   median {int(statistics.median(r[2] for r in mine))} ms, "
                   f"median reply {int(statistics.median(r[3] for r in mine))} chars")
-    print(f"model ({cfg.VERIFIER}): {sum(r[1] for r in rows)}/{len(rows)}; asked twice: {sum(r[4] for r in rows)}")
+    print(f"model ({cfg.AI_MODEL_MINI}): {sum(r[1] for r in rows)}/{len(rows)}; asked twice: {sum(r[4] for r in rows)}")
 
 
 if __name__ == "__main__":
