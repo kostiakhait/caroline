@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 from app.chat_session_shared import *  # noqa: F401,F403 -- see that module's own header
+from app import sw_codex
 
 
 def _loop_running() -> bool:
@@ -76,7 +77,7 @@ class TurnSubmissionMixin:
         if self.pending_interim_notes:
             text = self._with_interim_notes(text)
             self.pending_interim_notes = []
-        if load_chat_mode(self.workspace_dir, self.tab_id) == "sw":
+        if sw_codex.small_model(load_chat_mode(self.workspace_dir, self.tab_id)):
             self._route_sw_turn(text, attachments, is_real_user, is_voice, suppress_narration, request_text, relay)
             return
         # Bug fix (2026-09-18), per explicit instruction after a real
@@ -426,7 +427,7 @@ class TurnSubmissionMixin:
         held = self._held_user_messages
         if any(attachments for _text, attachments, _voice in held) or not any(voice for _text, _attachments, voice in held):
             return
-        if load_chat_mode(self.workspace_dir, self.tab_id) != "sw":
+        if not sw_codex.small_model(load_chat_mode(self.workspace_dir, self.tab_id)):
             return
         text = self._with_interim_notes("\n\n".join(item_text for item_text, _attachments, _voice in held if item_text))
         lines = _read_recent_dialogue_lines(self.last_saved_session_id, self.tab_id, self.workspace_dir, RECENT_DIALOGUE_WINDOW)

@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 from app.chat_session_shared import *  # noqa: F401,F403 -- see that module's own header
+from app import sw_codex
 from app import tab_profile
 
 
@@ -102,7 +103,7 @@ class CompactionMixin:
         something to inject into or race with actual work."""
         if self.engine_kind != "claude":
             return  # Codex owns its own compaction; this machinery edits Claude transcripts
-        if load_chat_mode(self.workspace_dir, self.tab_id) == "sw":
+        if sw_codex.small_model(load_chat_mode(self.workspace_dir, self.tab_id)):
             # An sw tab runs no Claude CLI to send /compact to (see
             # switch_engine_if_needed) -- the command would sit in a queue
             # nothing reads, with forced_compaction_result_pending stuck True.

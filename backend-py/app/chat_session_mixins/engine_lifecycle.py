@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 from app.chat_session_shared import *  # noqa: F401,F403 -- see that module's own header
+from app import sw_codex
 from app import action_ledger, product_role, skills, tab_profile
 
 
@@ -113,13 +114,16 @@ class EngineLifecycleMixin:
         mode = load_chat_mode(self.workspace_dir, self.tab_id)
         if mode != "sw" and self._hand_sw_turn_over():
             return "switching"
-        if mode == "sw":
+        if sw_codex.small_model(mode):
             wanted = "sw"
             if self.client is None:
                 return "unchanged"
         else:
-            wanted = "openai" if mode == "openai" and openai_available(self.workspace_dir) else "claude"
-            if wanted == self.engine_kind or self.client is None:
+            # SW on Codex (app/sw_codex.py) is the Codex engine with SquirrelWisdom's provider: a switch between it and the
+            # person's own Codex is a switch of engine too (another process, another key).
+            wanted_sw = sw_codex.on_codex(mode)
+            wanted = "openai" if wanted_sw or (mode == "openai" and openai_available(self.workspace_dir)) else "claude"
+            if (wanted == self.engine_kind and wanted_sw == getattr(self, "engine_sw", False)) or self.client is None:
                 return "unchanged"
         # The mode changed: a retry armed against the OLD engine's failure (bad key, outage)
         # must not fire into the new one -- cancelled here, before the busy check, so it
@@ -672,7 +676,7 @@ class EngineLifecycleMixin:
         await self._default_to_sw_without_claude()
         while not self.ended:
             try:
-                if load_chat_mode(self.workspace_dir, self.tab_id) == "sw":
+                if sw_codex.small_model(load_chat_mode(self.workspace_dir, self.tab_id)):
                     # sw mode (2026-10-03 bug fix, confirmed live): submit()/
                     # inject_proactive() route every turn straight to the small-model
                     # cascade (_route_sw_turn) and never feed this loop's own
@@ -693,7 +697,7 @@ class EngineLifecycleMixin:
                     # nothing keeps treating it as this tab's live agent.
                     self.client = None
                     self._set_conn_state("connected")
-                    while not self.ended and load_chat_mode(self.workspace_dir, self.tab_id) == "sw":
+                    while not self.ended and sw_codex.small_model(load_chat_mode(self.workspace_dir, self.tab_id)):
                         await asyncio.sleep(5.0)
                     continue
                 self.hang_count = 0
@@ -753,8 +757,10 @@ class EngineLifecycleMixin:
                 self._inflight_reset()
                 log_event("engine", "run_loop_fresh_session", tab_id=self.tab_id)
 
+                chosen_mode = load_chat_mode(self.workspace_dir, self.tab_id)
+                self.engine_sw = sw_codex.on_codex(chosen_mode)
                 self.engine_kind = (
-                    "openai" if load_chat_mode(self.workspace_dir, self.tab_id) == "openai" and openai_available(self.workspace_dir)
+                    "openai" if self.engine_sw or (chosen_mode == "openai" and openai_available(self.workspace_dir))
                     else "claude"
                 )
                 mode = await resolve_mode(self.workspace_dir, self.tab_id)
@@ -976,7 +982,15 @@ class EngineLifecycleMixin:
                 self._open_tool_calls = {}  # a new stream: no call of the old one can still answer
                 self._input_preparing = False
                 if self.engine_kind == "openai":
-                    self.client = CodexEngine(build_codex_options(self.workspace_dir, system_prompt_append, mcp_servers, resume_session_id, self.tab_id))
+                    sw_key = None
+                    if self.engine_sw:
+                        from app.model_key_provisioning import get_model_provider_key
+                        sw_key = await get_model_provider_key()
+                        if not sw_key:
+                            gate = await require_sw_or_prompt(self.send, True)
+                            log_event("engine", "sw_codex_no_key", tab_id=self.tab_id, gate_ok=gate.ok)
+                    self.client = CodexEngine(build_codex_options(self.workspace_dir, system_prompt_append, mcp_servers,
+                                                                  resume_session_id, self.tab_id, sw_key=sw_key if self.engine_sw else None))
                 else:
                     options = ClaudeAgentOptions(**options_kwargs)
                     self.client = ClaudeEngine(options)

@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 from app.chat_session_shared import *  # noqa: F401,F403 -- see that module's own header
+from app import sw_codex
 from app.product_role import turn_ceiling_applies
 
 
@@ -347,7 +348,7 @@ class WatchdogMixin:
         self.inject_proactive(f"{nudge}\n\nAn independent check found: {note or 'the work is not finished'}.")
     # edition:end
     async def _check_hang(self) -> None:
-        if load_chat_mode(self.workspace_dir, self.tab_id) == "sw":
+        if sw_codex.small_model(load_chat_mode(self.workspace_dir, self.tab_id)):
             # sw mode (2026-10-03 bug fix, confirmed live): this whole check is built
             # around the real SDK/CLI process (self.client, self._process_activity_
             # monitor, self.last_activity -- all only ever populated by _run_loop's
@@ -664,7 +665,7 @@ class WatchdogMixin:
         # self.client-identity check would catch this anyway, but clearing
         # here avoids leaking timers.
         self._clear_mcp_reconnect_timers()
-        if load_chat_mode(self.workspace_dir, self.tab_id) == "sw":
+        if sw_codex.small_model(load_chat_mode(self.workspace_dir, self.tab_id)):
             # A Claude stream ending in a tab that answers via SW now (switched
             # to sw, or the CLI from before the switch died on its own) is not a
             # failure of the conversation: nothing is resumed and nothing is

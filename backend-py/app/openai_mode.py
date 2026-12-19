@@ -160,7 +160,11 @@ def openai_unavailable_reason(workspace_dir: str) -> str | None:
 
 def build_codex_options(
     workspace_dir: str, system_prompt: str | None, mcp_servers: dict[str, Any], resume_thread_id: str | None, tab_id: str | None = None,
+    sw_key: str | None = None,
 ) -> CodexOptions:
+    """sw_key: the tab is in SW mode on Codex (app/sw_codex.py) -- SquirrelWisdom's provider with this credential, the
+    fixed ladder's cheapest model, and only Caroline's own tools (Codex's built-in shell, browser and patch tools are not
+    taken by every OpenRouter model, and in SW mode nothing runs on the person's machine but what she offers)."""
     exe = codex_exe_path()
     if exe is None:
         raise RuntimeError("Codex is not installed")
@@ -168,7 +172,13 @@ def build_codex_options(
     os.makedirs(home, exist_ok=True)
     extra_env: dict[str, str] = {}
     config_overrides = [*_config_overrides(), *_native_tool_overrides(tab_id)]
-    if resolve_openai_source(workspace_dir) == "key":
+    model = get_model_override(workspace_dir, "openai")
+    if sw_key:
+        from app import sw_codex
+        extra_env[sw_codex.KEY_ENV] = sw_key
+        config_overrides = [*_NATIVE_TOOL_OFF, *sw_codex.provider_overrides()]
+        model = sw_codex.RUNGS[0]
+    elif resolve_openai_source(workspace_dir) == "key":
         key = get_own_openai_api_key(workspace_dir)
         if key:
             extra_env["OPENAI_API_KEY"] = key
@@ -176,7 +186,7 @@ def build_codex_options(
     return CodexOptions(
         codex_exe=exe, codex_home=home, cwd=str(Path(workspace_dir).resolve()),
         base_instructions=system_prompt, mcp_servers=mcp_servers,
-        model=get_model_override(workspace_dir, "openai"),
+        model=model,
         resume_thread_id=resume_thread_id, config_overrides=config_overrides,
         transcript_dir=str(openai_transcripts_dir(workspace_dir)), extra_env=extra_env,
         effort=CODEX_EFFORT,

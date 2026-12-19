@@ -2315,6 +2315,7 @@ CLAUDE_ATTEMPT_VERDICT_TIMEOUT_S = 60.0
 
 async def verify_claude_attempt(
     user_text: str, candidate_text: str, trace: list[str], can_escalate: bool, tab_id: str, recent_dialogue: str = "",
+    model: str | None = None,
 ) -> tuple[str, str]:
     """The same verifier a cascade tier's answer goes through (run_verifier/verify_candidate in
     run_small_model_turn), asked about one attempt of a Claude tab's model ladder
@@ -2348,9 +2349,10 @@ async def verify_claude_attempt(
 
         reply = await asyncio.wait_for(_call_with_funds_wait(
             lambda: _hedged_verifier_call(lambda: _resolve_agentic_with_watchdog(
-                ai, tracker, messages=messages, tool_defs=None, executor_fn=executor_fn, model=cfg.AI_MODEL_MINI,
+                ai, tracker, messages=messages, tool_defs=None, executor_fn=executor_fn, model=model or cfg.AI_MODEL_MINI,
                 max_iterations=MAX_ITERATIONS, on_progress=lambda _evt: None, get_new_messages=lambda: None,
-                transforms=DISABLE_MIDDLE_OUT, reasoning=VERIFIER_REASONING_EFFORT, on_usage=on_usage, app="caroline",
+                # a model of its own (SW on Codex) runs with the provider's reasoning default, as it was tested
+                transforms=DISABLE_MIDDLE_OUT, reasoning=None if model else VERIFIER_REASONING_EFFORT, on_usage=on_usage, app="caroline",
                 usage_extra={"purpose": "claude_ladder_verifier"},
             ), tab_id),
             tab_id, lambda _line: None,

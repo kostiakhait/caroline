@@ -128,6 +128,7 @@ class ChatSession(
         # Which engine the current/next query() runs on: "openai" only while the
         # tab is switched to OpenAI AND it is actually usable, else "claude".
         self.engine_kind: str = "claude"
+        self.engine_sw: bool = False   # the openai engine runs SW mode through SquirrelWisdom (app/sw_codex.py)
         self.engine_switch_pending = False
         self.ended = False
         self.user_stop_requested = False

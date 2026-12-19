@@ -3,6 +3,7 @@ from __future__ import annotations
 import asyncio
 import os
 
+from app import sw_codex
 from app.chat_session_shared import *  # noqa: F401,F403 -- see that module's own header
 from app import claude_ladder, codex_rungs, rung_advice
 
@@ -42,6 +43,8 @@ class LadderMixin:
         from Codex's model list (asked once per session; None: no ladder)."""
         if getattr(self, "engine_kind", "") != "openai":
             return claude_ladder.RUNGS
+        if getattr(self, "engine_sw", False):
+            return sw_codex.RUNGS          # SW on Codex: the owner's fixed ladder, not Codex's own model list
         if self._codex_rungs_task is None:
             self._codex_rungs_task = asyncio.ensure_future(self._codex_rungs_resolve())
         try:
@@ -323,6 +326,7 @@ class LadderMixin:
 
                 action, note = await verify_claude_attempt(
                     turn.user_text, candidate, list(turn.trace), not turn.is_top, self.tab_id, self._ladder_recent_dialogue(),
+                    **({"model": sw_codex.VERIFIER} if getattr(self, "engine_sw", False) else {}),
                 )
             if action == "up" and not turn.is_top:
                 turn.next_rung(note)
