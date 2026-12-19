@@ -214,7 +214,7 @@ class LadderMixin:
                               wanted=rungs[rung], real_user=real_user)
                     rung = current
             turn = claude_ladder.LadderTurn(user_text=text, rung=rung, start_rung=rung, real_user=real_user, rungs=rungs,
-                                            stall_step=bool(getattr(self, "engine_sw", False)))
+                                            stall_step=True)   # one rung at a time in every mode (2026-12-19)
             if await self._ladder_set_turn_model(turn):
                 self._ladder = turn
                 log_event("engine", "claude_ladder_turn_started", tab_id=self.tab_id, model=turn.model,
@@ -331,7 +331,13 @@ class LadderMixin:
                 action, note = await verify_claude_attempt(
                     turn.user_text, candidate, list(turn.trace), not turn.is_top, self.tab_id, self._ladder_recent_dialogue(),
                     **({"model": aux_models.verifier()} if aux_models.verifier() else {}),
+                    can_retry=not turn.retried,
                 )
+            if action == "retry":
+                turn.retry_rung(note)
+                log_event("engine", "claude_ladder_retried", tab_id=self.tab_id, model=turn.model, note=note[:200])
+                self._ladder_queue_continuation(turn, note)
+                return True
             if action == "up" and not turn.is_top:
                 turn.next_rung(note)
                 if await self._ladder_set_turn_model(turn):

@@ -403,16 +403,19 @@ def test_stall_not_on_the_top_rung_or_twice():
     assert turn.is_top and turn.stalled and turn.escalations[-1].startswith("haiku: stalled")
 
 
-def test_stall_check_raises_the_session_to_the_top_model():
+def test_stall_check_raises_the_session_one_rung():
     session = Session()
     run(session._ladder_before_yield(user_item()))
     turn = session._ladder
     assert turn is not None and turn.model == "haiku"
     turn.failures = 5
     run(session._ladder_stall_check())
-    assert turn.is_top and session._ladder_model == "opus" and session.client.models[-1] == "opus"
-    run(session._ladder_stall_check())                   # raised once only
-    assert session.client.models.count("opus") == 1
+    assert turn.model == "sonnet" and session._ladder_model == "sonnet" and session.client.models[-1] == "sonnet"
+    run(session._ladder_stall_check())                   # the new rung starts with a clean count
+    assert session.client.models.count("sonnet") == 1 and "opus" not in session.client.models
+    turn.failures = 5                                    # stuck there too: one more rung
+    run(session._ladder_stall_check())
+    assert turn.is_top and session.client.models[-1] == "opus"
     assert not session._ladder_hold(text_wire("on the top rung nothing is held"))
 
 
@@ -436,8 +439,7 @@ def test_a_turn_raised_in_its_middle_sends_what_the_lower_rung_said_before_the_a
     session._ladder.failures = 5
     run(session._ladder_stall_check())
     assert [cl.visible_text(e["message"]) for e in session.sent] == ["I will check the mail now."]
-    assert not session._ladder_hold(text_wire("The report."))
-    session.sent.append({"type": "sdk_message", "message": text_wire("The report.")})
+    assert session._ladder_hold(text_wire("The report."))       # the middle rung is judged too
     run(session._ladder_on_result(result_msg("The report.")))
     assert [cl.visible_text(e["message"]) for e in session.sent] == ["I will check the mail now.", "The report."]
 
@@ -521,3 +523,14 @@ def test_a_sw_thread_is_kept_apart_from_the_codex_thread(tmp_path):
     assert d.load_tab_session_id(ws, "1", "openai") == "chatgpt-thread" and d.load_tab_session_id(ws, "1", "sw") == "sw-thread"
     d.clear_tab_session_id(ws, "1", "sw")
     assert d.load_tab_session_id(ws, "1", "sw") is None and d.load_tab_session_id(ws, "1", "openai") == "chatgpt-thread"
+
+
+def test_the_verifier_may_ask_the_same_rung_to_finish_once():
+    from app import small_model_engine as sme
+    assert sme.read_claude_attempt_verdict(f"{sme.RETRY_SENTINEL} two boxes left", True, True) == ("retry", "two boxes left")
+    assert sme.read_claude_attempt_verdict(f"{sme.RETRY_SENTINEL} two boxes left", True, False)[0] == "done"
+    turn = cl.LadderTurn(user_text="t", rungs=("a", "b", "c"))
+    turn.retry_rung("two left")
+    assert turn.model == "a" and turn.retried
+    turn.next_rung("still not")
+    assert turn.model == "b" and not turn.retried

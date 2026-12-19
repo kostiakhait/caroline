@@ -84,9 +84,11 @@ class LadderTurn:
     called: set[str] = field(default_factory=set)
     # Set once the stall guard has raised this turn to the top rung (it is raised only once).
     stalled: bool = False
-    # The stall guard climbs one rung at a time instead of straight to the top (SW on Codex, the owner's order 2026-12-18:
-    # a looping cheap model went straight to the most expensive one, 90% of a mail check's cost).
+    # The stall guard climbs one rung at a time instead of straight to the top (2026-12-18, the owner's order: a looping cheap
+    # model went straight to the most expensive one, 90% of a mail check's cost); every ladder turn of a tab does.
     stall_step: bool = False
+    # The verifier asked this rung to finish what it left (once per rung, cheaper than a rung up).
+    retried: bool = False
     # The ladder this turn climbs, cheapest first: Claude's family aliases, or the Codex models app/codex_rungs.py chose.
     rungs: tuple[str, ...] = RUNGS
     # Codex only: the stall guard interrupted the turn to go on with the top model; its result starts that (ladder.py).
@@ -185,9 +187,17 @@ class LadderTurn:
         self.tool_counts = {}
         self.stalled = self.is_top
 
+    def retry_rung(self, note: str) -> None:
+        """The same model goes on, told what is missing: the attempt's work stays in the session, its reply is not shown."""
+        self.escalations.append(f"{self.model}: retry, {note}")
+        self.retried = True
+        self.held = []
+        self.open_calls = {}
+
     def next_rung(self, note: str) -> None:
         self.escalations.append(f"{self.model}: {note}")
         self.rung += 1
+        self.retried = False
         self.held = []
         self.trace = []
         self.open_calls = {}
@@ -303,7 +313,7 @@ def ladder_enabled(model_override: str | None, engine_kind: str, setting: Any = 
 
 def restart_note(reason: str) -> str:
     """What the top rung is told when the stall guard stopped a Codex turn half-way (Codex cannot change the model
-    inside a running turn, so the turn is interrupted and goes on with the top model in the same thread)."""
+    inside a running turn, so the turn is interrupted and goes on with a stronger model in the same thread)."""
     return (
         f"[Internal: the previous attempt at the user's request was stopped half-way because it was going round in "
         f"circles: {reason}. The user has NOT seen that attempt's reply. Everything it did and said is above. Do the "

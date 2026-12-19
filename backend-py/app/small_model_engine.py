@@ -2317,7 +2317,7 @@ CLAUDE_ATTEMPT_VERDICT_TIMEOUT_S = 60.0
 
 async def verify_claude_attempt(
     user_text: str, candidate_text: str, trace: list[str], can_escalate: bool, tab_id: str, recent_dialogue: str = "",
-    model: str | None = None,
+    model: str | None = None, can_retry: bool = False,
 ) -> tuple[str, str]:
     """The same verifier a cascade tier's answer goes through (run_verifier/verify_candidate in
     run_small_model_turn), asked about one attempt of a Claude tab's model ladder
@@ -2338,7 +2338,7 @@ async def verify_claude_attempt(
             {"role": "user", "content": user_text or "(no text)"},
             {"role": "assistant", "content": candidate_text or "(no answer was produced)"},
             {"role": "user", "content": _build_verification_prompt(
-                tracker, candidate_text, can_escalate, trace, False, False, "", claude_attempt=True,
+                tracker, candidate_text, can_escalate, trace, False, can_retry, "", claude_attempt=True,
                 recent_dialogue=recent_dialogue,
             )},
         ]
@@ -2364,15 +2364,17 @@ async def verify_claude_attempt(
     except Exception as exc:  # noqa: BLE001 -- the verdict is advice; the reply must still go out
         log_event("engine", "claude_ladder_verifier_failed", tab_id=tab_id, error=str(exc)[:200], error_type=type(exc).__name__)
         return "done", ""
-    return read_claude_attempt_verdict(reply, can_escalate)
+    return read_claude_attempt_verdict(reply, can_escalate, can_retry)
 
 
-def read_claude_attempt_verdict(reply: str, can_escalate: bool) -> tuple[str, str]:
+def read_claude_attempt_verdict(reply: str, can_escalate: bool, can_retry: bool = False) -> tuple[str, str]:
     """(action, note) for the verifier's reply -- see verify_claude_attempt. An unreadable or
     empty reply is "done"."""
     stripped = (reply or "").strip()
     if not stripped or _VERIFIER_OK.match(stripped):
         return "done", ""
+    if can_retry and RETRY_SENTINEL in stripped:     # the same model, told what is missing, is likely to finish it: cheaper than a rung up
+        return "retry", stripped.replace(RETRY_SENTINEL, "").strip()[:300]
     if can_escalate and ESCALATION_SENTINEL in stripped:
         return "up", stripped.replace(ESCALATION_SENTINEL, "").strip()[:300]
     if can_escalate and _VERIFIER_FINAL.search(stripped):

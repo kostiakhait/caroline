@@ -161,7 +161,7 @@ def test_pinned_codex_model_turns_the_ladder_off(codex, monkeypatch):
     assert codex._ladder is None and codex.client.models == ["pinned"]
 
 
-def test_codex_stall_interrupts_and_goes_on_with_the_top_model(codex):
+def test_codex_stall_interrupts_and_goes_on_one_rung_up(codex):
     async def go():
         await codex._ladder_before_yield(user_item("fix it"))
         turn = codex._ladder
@@ -174,7 +174,7 @@ def test_codex_stall_interrupts_and_goes_on_with_the_top_model(codex):
         return turn, swallowed
 
     turn, swallowed = run(go())
-    assert codex.client.interrupts == 1 and codex.client.models == ["m-fast", "m-astra"]
-    assert swallowed and turn.is_top and turn.active and turn.restart_note == ""
+    assert codex.client.interrupts == 1 and codex.client.models == ["m-fast", turn.rungs[1]]
+    assert swallowed and turn.rung == 1 and turn.active and turn.restart_note == ""
     [note] = codex.queue
     assert note["ladder_continuation"] and "going round in circles" in str(note["message"])
