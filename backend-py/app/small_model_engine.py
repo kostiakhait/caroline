@@ -3361,9 +3361,9 @@ async def resolve_narration_prompt(prompt: str, model: str | None = None, reason
 
 async def draft_narration_remark(
     task: str, facts: str, already_said: list[str], language: str, gender: str | None = None, addressee_gender: str | None = None,
-    repeat_window: int | None = None,
+    repeat_window: int | None = None, model: str | None = None,
 ) -> str | None:
-    """One narration remark by NARRATOR_MODEL. Same contract as
+    """One narration remark by NARRATOR_MODEL (or `model`: SW on Codex has a narrator of its own, app/sw_codex.py). Same contract as
     generate_progress_comment_direct: the remark, "" for nothing new, None on failure.
 
     There used to be a cheaper first-draft model (gemini-2.5-flash-lite) tried before
@@ -3373,11 +3373,14 @@ async def draft_narration_remark(
     gpt-5-nano announced the work finished and slipped into Ukrainian)."""
     from app.plugins.voice_api import generate_progress_comment_direct
 
+    import functools
+
+    resolve = functools.partial(resolve_narration_prompt, model=model) if model else resolve_narration_prompt
     remark = await generate_progress_comment_direct(
-        task, facts, already_said, language, resolve_narration_prompt, gender=gender, addressee_gender=addressee_gender,
+        task, facts, already_said, language, resolve, gender=gender, addressee_gender=addressee_gender,
         repeat_window=repeat_window, max_chars=NARRATOR_MAX_CHARS,
     )
-    log_event("engine", "narration_drafted", model=NARRATOR_MODEL, said=bool(remark))
+    log_event("engine", "narration_drafted", model=model or NARRATOR_MODEL, said=bool(remark))
     return remark
 
 

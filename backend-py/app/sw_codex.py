@@ -15,11 +15,14 @@ from __future__ import annotations
 ON = True
 
 RUNGS: tuple[str, ...] = (
-    "deepseek/deepseek-v4.1-flash",   # cheap
-    "z-ai/glm-5.3",                   # main
-    "moonshotai/kimi-k3.1-pro",       # strongest
+    "deepseek/deepseek-v4.1-flash",    # cheapest
+    "z-ai/glm-5.3",                    # main
+    "deepseek/deepseek-v4-pro-0813",   # strong (2026-12-18: a third of the price of the top one on a mail check)
+    "moonshotai/kimi-k3.1-pro",        # strongest
 )
 VERIFIER = "deepseek/deepseek-v4.1-flash-1017"
+# The narrator of SW on Codex (the owner's choice, 2026-12-18: the cheapest model of his list).
+NARRATOR = "z-ai/glm-5.3-flash"
 
 BASE_URL = "https://www.squirrelwisdom.com/v1"
 PROVIDER = "sw"

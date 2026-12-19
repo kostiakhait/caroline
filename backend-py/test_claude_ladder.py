@@ -470,3 +470,19 @@ def test_the_result_of_a_stopped_turn_shows_nothing_and_climbs_nowhere(monkeypat
     assert run(go()) is True
     assert s.sent == [] and s.queue == [] and calls == []          # nothing shown, nothing queued, nobody asked
     assert not s._ladder.active
+
+
+def test_stall_step_climbs_one_rung_at_a_time():
+    # SW on Codex (2026-12-18): a stuck cheap model goes to the next rung, not straight to the most expensive one.
+    turn = cl.LadderTurn(user_text="t", rungs=("a", "b", "c", "d"), stall_step=True)
+    turn.raise_after_stall("looping")
+    assert turn.model == "b" and not turn.stalled and turn.tool_counts == {} and turn.failures == 0
+    turn.raise_after_stall("looping again")
+    turn.raise_after_stall("and again")
+    assert turn.model == "d" and turn.stalled and turn.stall_reason() == ""
+
+
+def test_without_stall_step_the_guard_goes_to_the_top():
+    turn = cl.LadderTurn(user_text="t", rungs=("a", "b", "c", "d"))
+    turn.raise_after_stall("looping")
+    assert turn.model == "d" and turn.stalled

@@ -91,7 +91,10 @@ class LadderMixin:
         if not rungs:
             return None, ""
         engine = "codex" if self._ladder_provider() == "openai" else "claude"
-        ladder = codex_rungs.ladder(rungs) if engine == "codex" else rung_advice.CLAUDE_LADDER
+        if getattr(self, "engine_sw", False):
+            ladder = rung_advice.sw_ladder(list(rungs))   # four roles, cheapest to strongest
+        else:
+            ladder = codex_rungs.ladder(rungs) if engine == "codex" else rung_advice.CLAUDE_LADDER
         return await rung_advice.advise(
             engine, ladder, request, self._ladder_recent_dialogue(), self.workspace_dir, self.tab_id, self._reaction_task,
         )
@@ -210,7 +213,8 @@ class LadderMixin:
                     log_event("engine", "claude_ladder_kept_rung", tab_id=self.tab_id, kept=rungs[current],
                               wanted=rungs[rung], real_user=real_user)
                     rung = current
-            turn = claude_ladder.LadderTurn(user_text=text, rung=rung, start_rung=rung, real_user=real_user, rungs=rungs)
+            turn = claude_ladder.LadderTurn(user_text=text, rung=rung, start_rung=rung, real_user=real_user, rungs=rungs,
+                                            stall_step=bool(getattr(self, "engine_sw", False)))
             if await self._ladder_set_turn_model(turn):
                 self._ladder = turn
                 log_event("engine", "claude_ladder_turn_started", tab_id=self.tab_id, model=turn.model,
@@ -237,7 +241,7 @@ class LadderMixin:
             if not reason:
                 return
             was = turn.model
-            turn.raise_to_top(reason)
+            turn.raise_after_stall(reason)
             if await self._ladder_set_turn_model(turn):
                 log_event("engine", "claude_ladder_stall_raised", tab_id=self.tab_id, frm=was, to=turn.model, reason=reason,
                           calls=turn.calls, failures=turn.failures)
@@ -343,7 +347,8 @@ class LadderMixin:
         if turn.real_user:
             codex = self._ladder_provider() == "openai"
             rung_advice.record(self.workspace_dir, self.tab_id, "codex" if codex else "claude", turn.user_text,
-                               codex_rungs.ladder(turn.rungs) if codex else rung_advice.CLAUDE_LADDER,
+                               (rung_advice.sw_ladder(list(turn.rungs)) if getattr(self, "engine_sw", False)
+                                else codex_rungs.ladder(turn.rungs) if codex else rung_advice.CLAUDE_LADDER),
                                turn.start_rung, turn.rung, turn.escalations)
         await self._ladder_flush(turn)
         return False

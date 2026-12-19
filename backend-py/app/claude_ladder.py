@@ -83,6 +83,9 @@ class LadderTurn:
     called: set[str] = field(default_factory=set)
     # Set once the stall guard has raised this turn to the top rung (it is raised only once).
     stalled: bool = False
+    # The stall guard climbs one rung at a time instead of straight to the top (SW on Codex, the owner's order 2026-12-18:
+    # a looping cheap model went straight to the most expensive one, 90% of a mail check's cost).
+    stall_step: bool = False
     # The ladder this turn climbs, cheapest first: Claude's family aliases, or the Codex models app/codex_rungs.py chose.
     rungs: tuple[str, ...] = RUNGS
     # Codex only: the stall guard interrupted the turn to go on with the top model; its result starts that (ladder.py).
@@ -164,6 +167,19 @@ class LadderTurn:
         self.escalations.append(f"{self.model}: stalled ({reason})")
         self.rung = len(self.rungs) - 1
         self.stalled = True
+
+    def raise_after_stall(self, reason: str) -> None:
+        """The stall guard's step: to the top (raise_to_top), or one rung up when stall_step is set -- then the new rung gets
+        a fresh window (time, failures, repeats) to show it is stuck too before the next step."""
+        if not self.stall_step:
+            self.raise_to_top(reason)
+            return
+        self.escalations.append(f"{self.model}: stalled ({reason})")
+        self.rung = min(self.rung + 1, len(self.rungs) - 1)
+        self.began_at = time.monotonic()
+        self.failures = 0
+        self.tool_counts = {}
+        self.stalled = self.is_top
 
     def next_rung(self, note: str) -> None:
         self.escalations.append(f"{self.model}: {note}")
