@@ -1873,14 +1873,20 @@ _CLAUDE_ATTEMPT_QUESTION_RULE = (
     "something over is finished once answered, saved or discussed in words: a reply that does no further work "
     "is OK, and a reply that does MORE than was asked (sends or drafts a message nobody asked for, takes up other "
     "tasks) is not. A task that is blocked outside the assistant's reach (a service down, a usage cap) and says so "
-    "plainly is OK as it stands too. A reply that says something could not be found, opened or reached is NOT "
+    "plainly is OK as it stands too, when the facts above show the block. A reply that says something could not be found, opened or reached is NOT "
     "finished when the facts above show only a fetch or search that was refused or failed (an HTTP error, a robot "
     "check, an empty page, a timeout) and no attempt to look in the user's browser (open_app_browser, "
     "app_browser_navigate): a refused automated request does not show the thing is absent. Escalate it. "
     "Likewise a reply that says something cannot be done because the assistant's own tools have no function for it "
     "(\"my tools for X have no way to ...\") is NOT finished when the facts above show no attempt to do it through the "
     "service itself -- its web interface in the user's browser (open_app_browser, app_browser_navigate), its help or "
-    "API, other tools: a missing tool does not show the service cannot do it. Escalate it."
+    "API, other tools: a missing tool does not show the service cannot do it. Escalate it. "
+    "AN EXCUSE INSTEAD OF THE ACTION IS FORBIDDEN: a reply that explains why the work was not done -- that the assistant "
+    "cannot confirm or verify something, has no fresh information, does not know, could not, \"there was nothing to "
+    "go on\" -- is NOT finished when the facts above do not show the attempt itself. The task is the work, not a "
+    "statement that its result is unknown or a reason for not doing it. Only a failure the facts above show (the tool "
+    "that does the work was called and returned an error, a service down, a usage cap) makes such a reply finished; "
+    "an excuse the facts do not back is never OK. Escalate it."
 )
 
 
