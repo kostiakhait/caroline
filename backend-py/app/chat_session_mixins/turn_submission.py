@@ -19,7 +19,8 @@ def _is_pseudo(tab_id: str) -> bool:
 
 class TurnSubmissionMixin:
     def submit(self, text: str, attachments: list[Any] | None = None, is_real_user: bool = True, is_voice: bool = False, pending_text: str | None = None, suppress_narration: bool = False,
-               request_text: str | None = None, relay: bool = False, advice_for: str | None = None) -> None:
+               request_text: str | None = None, relay: bool = False, advice_for: str | None = None,
+               skip_fast: bool = False) -> None:
         # Per standing instruction ("ВЕЗДЕ логируем и ВСЁ"): this is the
         # single choke point EVERY turn goes through -- real user messages,
         # every proactive/internal nudge (inject_proactive already logs
@@ -35,7 +36,7 @@ class TurnSubmissionMixin:
         elif not topup_gate.known_positive() and _loop_running():
             asyncio.create_task(self._topup_then_submit(dict(
                 text=text, attachments=attachments, is_real_user=is_real_user, is_voice=is_voice, pending_text=pending_text,
-                suppress_narration=suppress_narration, request_text=request_text, relay=relay, advice_for=advice_for)))
+                suppress_narration=suppress_narration, request_text=request_text, relay=relay, advice_for=advice_for, skip_fast=skip_fast)))
             return
         # Per explicit instruction (2026-10-15): queue BEFORE anything else
         # below (the stop-note handling, memory_turns.start_turn, chat-mode
@@ -77,8 +78,14 @@ class TurnSubmissionMixin:
         if self.pending_interim_notes:
             text = self._with_interim_notes(text)
             self.pending_interim_notes = []
-        if sw_codex.small_model(load_chat_mode(self.workspace_dir, self.tab_id)):
+        chat_mode = load_chat_mode(self.workspace_dir, self.tab_id)
+        # While the fast lane is asked, new input waits its turn the way it does behind any small-model turn.
+        if sw_codex.small_model(chat_mode) or self._fast_only_turn:
             self._route_sw_turn(text, attachments, is_real_user, is_voice, suppress_narration, request_text, relay)
+            return
+        if not skip_fast and self._fast_gate_applies(chat_mode, text, attachments, is_real_user):
+            self._fast_only_turn = True
+            self._start_small_model_turn(text, attachments, True, is_voice)
             return
         # Bug fix (2026-09-18), per explicit instruction after a real
         # incident: never push straight into the live client while a
@@ -525,6 +532,17 @@ class TurnSubmissionMixin:
         if len(held) > 1:
             log_event("engine", "user_messages_merged", tab_id=self.tab_id, count=len(held), text_len=len(text))
         self.submit(text, attachments, True, is_voice)
+    def _fast_gate_applies(self, chat_mode: str | None, text: str, attachments: list[Any], is_real_user: bool) -> bool:
+        """Whether the fast lane (small_model_engine.try_fast_answer) is asked before the engine gets this message: a person's
+        own words, nothing attached, the engine idle. SW tabs only: the fast lane is paid from the SquirrelWisdom wallet, and
+        Claude and Codex tabs run on the person's subscription."""
+        from app import product_role
+
+        return (
+            is_real_user and not attachments and "[The user attached these files" not in text
+            and sw_codex.on_codex(chat_mode) and not self.turn_pending and not self.small_model_active
+            and not self.forced_compaction_result_pending and product_role.fast_lane_applies(self.tab_id)
+        )
     def _route_sw_turn(self, text: str, attachments: list[Any], is_real_user: bool, is_voice: bool, suppress_narration: bool = False,
                        request_text: str | None = None, relay: bool = False) -> None:
         """Every turn in "sw" mode goes here, never to the Claude SDK (2026-10-03):

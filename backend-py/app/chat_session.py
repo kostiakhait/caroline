@@ -239,6 +239,9 @@ class ChatSession(
         # implicit cancellation of the turn in progress.
         self.small_model_pending_comments: list[str] = []
         self._small_model_task: asyncio.Task[None] | None = None
+        # The fast lane in front of the engine (turn_submission.py's _fast_gate_applies): the small-model turn running now only
+        # asks the fast lane; declined, the message goes on to the engine.
+        self._fast_only_turn = False
         # The sw engine's own memory across turns (app/sw_history.py): the
         # current turn's tool-call recorder, and the previous turn's
         # background summary/compaction the next turn waits for.
