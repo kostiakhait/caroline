@@ -10,7 +10,7 @@ import asyncio
 import json
 import re
 import time
-from email.utils import parseaddr, parsedate_to_datetime
+from email.utils import getaddresses, parseaddr, parsedate_to_datetime
 from pathlib import Path
 from typing import Any
 
@@ -19,7 +19,7 @@ from fastapi.responses import JSONResponse
 
 from app import mail_reports
 from app.logging_setup import log_event
-from app.plugins import email_credentials, email_plugin
+from app.plugins import contacts_plugin, email_credentials, email_plugin
 from app.workspace_dir import WORKSPACE_DIR
 
 router = APIRouter(prefix="/api/mail")
@@ -371,6 +371,10 @@ async def letters(request: Request) -> Any:
         return _fail(exc)
     # newest first; letters of one mailbox with equal or unreadable dates keep the order of their uids (a bigger uid came later)
     found.sort(key=lambda m: (m["date"], _uid_of(m["id"])), reverse=True)
+    # The senders of the letters the person is shown go into their notebook (the mailbox itself is not a contact).
+    asyncio.ensure_future(contacts_plugin.upsert_contacts_from_emails(
+        [("" if m["from"].lower() == m["address"] else m["from"], m["address"]) for m in found if m.get("address")],
+        exclude=set(_state["counts"])))
     return {"letters": found, "cursor": following}
 
 
@@ -382,6 +386,8 @@ async def letter(request: Request) -> Any:
     except Exception as exc:  # noqa: BLE001
         return _fail(exc)
     name, address = parseaddr(m.get("from") or "")
+    asyncio.ensure_future(contacts_plugin.upsert_contacts_from_emails(
+        getaddresses([m.get("from") or "", m.get("to") or "", m.get("cc") or ""]), exclude={account}))
     return {
         "id": _letter_id(account, folder, uid), "from": name or address, "address": address, "to": m.get("to") or "",
         "subject": m.get("subject") or "", "date": _epoch(m.get("date")), "html": m.get("html"), "text": m.get("text"),
