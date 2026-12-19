@@ -570,6 +570,12 @@ class EngineLifecycleMixin:
             )
             dialogue_ms = round((time.monotonic() - started) * 1000)
             question = self.last_real_user_question
+            # What was saved of earlier tasks like this one is found at once, on this machine (app/recipes.py); the remote search
+            # below takes 20+ seconds, long after the model has begun finding the way out by itself.
+            from app import recipes
+
+            if local_recipes := recipes.block(self.workspace_dir, item["memory_advice_for"]):
+                item["message"]["message"]["content"].append({"type": "text", "text": _SYNTHETIC_TURN_MARKER + local_recipes})
             lookup = asyncio.ensure_future(memory_block(item["memory_advice_for"], dialogue, self.tab_id))
             done, _ = await asyncio.wait({lookup}, timeout=MEMORY_ADVICE_HOLD_S)
             if not done:
