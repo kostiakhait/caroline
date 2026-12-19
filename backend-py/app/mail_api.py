@@ -472,6 +472,28 @@ async def add(request: Request) -> Any:
     return {"ok": True}
 
 
+NEW_MAILBOX_DOMAIN = "navlink.net"
+
+
+@router.post("/create")
+async def create(request: Request) -> Any:
+    """Creates a NEW mailbox on navlink.net for an account that has none (RoCat's "continue without an account", 2026-12-19): the
+    same provisioning Caroline uses for her own mailbox. It does not add it to the page: /find and /add do, as for any mailbox."""
+    from app.plugins import ratatosk_own_account
+
+    body = await request.json()
+    address, password = str(body.get("address") or "").strip().lower(), str(body.get("password") or "")
+    local, _, domain = address.partition("@")
+    if not local or domain != NEW_MAILBOX_DOMAIN or len(password) < 8:
+        return JSONResponse({"error": f"an address on {NEW_MAILBOX_DOMAIN} and a password of at least 8 characters are needed"}, status_code=400)
+    ok, error = await ratatosk_own_account._create_mailbox(address, password)
+    if not ok:
+        log_event("mail", "mailbox_create_failed", address=address, error=str(error)[:200])
+        return JSONResponse({"error": error or "the mailbox was not created"}, status_code=502)
+    log_event("mail", "mailbox_created", address=address)
+    return {"ok": True}
+
+
 @router.post("/remove")
 async def remove(request: Request) -> Any:
     """Takes a mailbox off this computer's page. The vault note with its password stays: it is the person's."""

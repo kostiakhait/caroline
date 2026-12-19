@@ -311,3 +311,35 @@ def test_a_mailbox_without_credentials_is_not_listed_and_one_that_fails_stays(mo
 
     monkeypatch.setattr(email_credentials, "fill", fill)
     assert asyncio.run(mail_api._with_credentials(["a@x.org", "none@x.org", "slow@x.org"])) == ["a@x.org", "slow@x.org"]
+
+
+def test_a_new_mailbox_is_made_only_on_navlink_net(page, monkeypatch):
+    from app.plugins import ratatosk_own_account
+
+    page = page[0]
+
+    made = []
+
+    async def create(address, password):
+        made.append((address, password))
+        return True, None
+
+    monkeypatch.setattr(ratatosk_own_account, "_create_mailbox", create)
+    assert page.post("/api/mail/create", json={"address": "Cat-1@navlink.net", "password": "longenough1"}).json() == {"ok": True}
+    assert made == [("cat-1@navlink.net", "longenough1")]
+    for bad in ({"address": "a@gmail.com", "password": "longenough1"}, {"address": "x@navlink.net", "password": "short"}, {"address": "@navlink.net", "password": "longenough1"}):
+        assert page.post("/api/mail/create", json=bad).status_code == 400
+    assert len(made) == 1
+
+
+def test_a_failed_mailbox_creation_is_reported(page, monkeypatch):
+    from app.plugins import ratatosk_own_account
+
+    page = page[0]
+
+    async def create(address, password):
+        return False, "no room"
+
+    monkeypatch.setattr(ratatosk_own_account, "_create_mailbox", create)
+    answer = page.post("/api/mail/create", json={"address": "x@navlink.net", "password": "longenough1"})
+    assert answer.status_code == 502 and answer.json() == {"error": "no room"}
