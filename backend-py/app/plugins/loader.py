@@ -121,7 +121,7 @@ class Plugin:
     always_loaded: bool = False
 
 
-def _envelope_to_mcp_response(envelope: dict[str, Any]) -> dict[str, Any]:
+def _envelope_to_mcp_response(envelope: dict[str, Any], tool: str = "") -> dict[str, Any]:
     """Renders dispatch()'s {operation_id, status, result/error} envelope
     into a real MCP tool response ({content: [...], isError?: bool}). A
     handler's own `result` MAY already be MCP-content-shaped (a dict with a
@@ -150,7 +150,9 @@ def _envelope_to_mcp_response(envelope: dict[str, Any]) -> dict[str, Any]:
         return {"content": blocks, **({"isError": True} if result.get("is_error") else {})}
     # Pictures anywhere else in a result (a data: URL, a nested image field) go as image blocks, never as text.
     text_envelope, images = split_media(envelope)
-    return {"content": [{"type": "text", "text": str(text_envelope)}, *images]}
+    from app import tool_output
+    from app.workspace_dir import WORKSPACE_DIR
+    return {"content": [{"type": "text", "text": tool_output.render(text_envelope, tool, WORKSPACE_DIR)}, *images]}
 
 
 def wrap_tool(plugin_name: str, plugin_tool: PluginTool) -> SdkMcpTool[Any]:
@@ -168,7 +170,7 @@ def wrap_tool(plugin_name: str, plugin_tool: PluginTool) -> SdkMcpTool[Any]:
         if left_out_ok:
             args = {**{k: None for k in left_out_ok}, **args}  # what a model passing null would have sent
         envelope = await dispatch(plugin_name, plugin_tool.name, plugin_tool.handler, args)
-        response = _envelope_to_mcp_response(envelope)
+        response = _envelope_to_mcp_response(envelope, plugin_tool.name)
         if envelope.get("memory_note"):
             response["content"] = list(response["content"]) + [{"type": "text", "text": envelope["memory_note"]}]
         return response

@@ -111,7 +111,8 @@ def test_real_catalog_end_to_end(monkeypatch):
         for tool in plugin.tools:
             assert not tool_groups.describe_tool_text(real, tool.name).startswith("No tool")
     out = asyncio.run(captured["tools"]["call_tool"].handler({"name": "get_current_time", "args": {}}))
-    assert "done" in out["content"][0]["text"]
+    text = out["content"][0]["text"]
+    assert "202" in text and not out.get("isError")   # the time itself: a finished call shows its result (app/tool_output.py)
 
 
 def test_optional_parameters_are_not_required_and_are_filled_with_none():

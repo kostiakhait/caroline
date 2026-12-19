@@ -634,7 +634,9 @@ async def check_operation_status(args: dict[str, Any]) -> dict[str, Any]:
         op.collected = True
         REGISTRY.forget(op.id)
     body, images = split_media(body)
-    return {"content": [{"type": "text", "text": str(body)}, *images]}
+    from app import tool_output
+    from app.workspace_dir import WORKSPACE_DIR
+    return {"content": [{"type": "text", "text": tool_output.render(body, op.tool_name, WORKSPACE_DIR)}, *images]}
 
 
 @sdk_tool(
