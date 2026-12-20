@@ -158,6 +158,21 @@ def _envelope_to_mcp_response(envelope: dict[str, Any], tool: str = "", call_key
     return {"content": [{"type": "text", "text": text}, *images]}
 
 
+def explain_missing_parameter(envelope: dict[str, Any], plugin_tool: PluginTool, args: dict[str, Any]) -> dict[str, Any]:
+    """A call that failed because a parameter was not passed says so. The handler's KeyError alone reads "'path'" (2026-12-19: a
+    model repeated read_file({}) 400 times on "failed: 'path'"). A KeyError about anything else is left as it is."""
+    key = envelope.get("missing_key")
+    if envelope.get("status") != "error" or not isinstance(key, str) or key in args:
+        return envelope
+    schema = _sdk_build_input_schema(SdkMcpTool(name="", description="", input_schema=schema_with_optionals(plugin_tool.input_schema), handler=None))
+    if key not in (schema.get("properties") or {}):
+        return envelope
+    passed = ", ".join(k for k, v in args.items() if v is not None) or "nothing"
+    return {**envelope, "error": (
+        f'the parameter "{key}" of {plugin_tool.name} was not passed (passed: {passed}). Do not repeat the call unchanged: make it '
+        f"with its parameters. Their JSON schema: {json.dumps(schema, ensure_ascii=False, default=str)}")}
+
+
 def wrap_tool(plugin_name: str, plugin_tool: PluginTool) -> SdkMcpTool[Any]:
     """Wraps one plugin tool's handler with the uniform start/status/stop
     contract (app/operations.py's dispatch(), which also does the
@@ -172,7 +187,7 @@ def wrap_tool(plugin_name: str, plugin_tool: PluginTool) -> SdkMcpTool[Any]:
     async def dispatching_handler(args: dict[str, Any]) -> dict[str, Any]:
         if left_out_ok:
             args = {**{k: None for k in left_out_ok}, **args}  # what a model passing null would have sent
-        envelope = await dispatch(plugin_name, plugin_tool.name, plugin_tool.handler, args)
+        envelope = explain_missing_parameter(await dispatch(plugin_name, plugin_tool.name, plugin_tool.handler, args), plugin_tool, args)
         call_key = f"{plugin_tool.name} {json.dumps(args, ensure_ascii=False, sort_keys=True, default=str)}"
         response = _envelope_to_mcp_response(envelope, plugin_tool.name, call_key)
         if envelope.get("memory_note"):
@@ -389,12 +404,13 @@ def _build_group_tools_server(plugins: list[Plugin]) -> McpServerConfig:
         {
             "type": "object",
             "properties": {"name": {"type": "string"}, "args": {"type": "object"}},
-            "required": ["name"],
+            # "name" is checked below, not by the schema: a name put inside "args" is understood (tool_groups.call_parts),
+            # and a schema check would refuse the call before it gets here.
+            "required": [],
         },
     )
     async def call_tool(args: dict[str, Any]) -> dict[str, Any]:
-        name, inner = str(args.get("name") or ""), args.get("args")
-        inner = {} if inner is None else inner
+        name, inner = tool_groups.call_parts(args)
         refusal = tool_groups.refusal_for_call(plugins, name, inner)
         if refusal:
             log_event("engine", "tool_groups_call_refused", tool=name, reason=refusal[:200])

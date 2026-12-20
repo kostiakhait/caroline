@@ -41,6 +41,10 @@ STALL_REPEATS = 6                  # the same tool called this many times (an at
 STALL_REPEAT_AFTER_S = 240         # ... after at least this long
 STALL_LONG_S = 480                 # a turn this long, with at least STALL_LONG_CALLS calls, and a failure or a loop in it
 STALL_LONG_CALLS = 25
+# The top rung has nobody above it: a turn there is ended when it only repeats calls that have already failed (2026-12-19, SW: the
+# strongest model made the same failing calls 400 times and only a person's stop ended it). Hard work with failures in it goes on:
+# any call that works starts the count again, and a new call is not a repeat.
+STUCK_REPEATS = 8
 # What a tool result that did not work looks like (its first lines only).
 _FAILED_RESULT = re.compile(
     r'"ok"\s*:\s*false|\btimed out\b|\bunknown command\b|\bHTTP [45]\d\d\b|^\s*error\b|\bnot found\b|\bis outside the project\b'
@@ -79,6 +83,11 @@ class LadderTurn:
     began_at: float = field(default_factory=time.monotonic)
     failures: int = 0
     tool_counts: dict[str, int] = field(default_factory=dict)
+    # For stuck_reason: the calls that failed since one last worked, and how many times one of them was made again and failed.
+    failed_calls: set[str] = field(default_factory=set)
+    failed_repeats: int = 0
+    # Why the top rung was stopped (stuck_reason); the turn's result then ends it with a word to the user (ladder.py).
+    gave_up: str = ""
     # Tools this rung looked up (describe_tool) and tools it really called, for unused_lookup.
     described: set[str] = field(default_factory=set)
     called: set[str] = field(default_factory=set)
@@ -129,8 +138,24 @@ class LadderTurn:
                 name, args = self.open_calls.pop(str(block.get("tool_use_id")), ("?", "{}"))
                 if result_failed(block):
                     self.failures += 1
+                    if name != "?":
+                        made = f"{name} {args}"
+                        self.failed_repeats += made in self.failed_calls
+                        self.failed_calls.add(made)
+                else:
+                    self._worked()
                 self.trace.append(f"- {name}({args}) -> {_result_text(block.get('content'))[:TRACE_RESULT_CHARS]}")
         del self.trace[:-TRACE_LINES_KEPT]
+
+    def _worked(self) -> None:
+        self.failed_calls = set()
+        self.failed_repeats = 0
+
+    def stuck_reason(self) -> str:
+        """Why the top rung's turn is to be ended ("" when it is not): it only repeats calls that have already failed."""
+        if not self.is_top or not self.active or self.gave_up or self.failed_repeats < STUCK_REPEATS:
+            return ""
+        return f"{self.failed_repeats} repeats of calls that had already failed, none working in between"
 
     def unused_lookup(self) -> str:
         """Why an attempt that nobody is waiting on (a reminder, a report) did not do its work: it looked up how to use a tool and
@@ -173,6 +198,7 @@ class LadderTurn:
         self.escalations.append(f"{self.model}: stalled ({reason})")
         self.rung = len(self.rungs) - 1
         self.stalled = True
+        self._worked()      # the new rung's own repeats count from nothing
 
     def raise_after_stall(self, reason: str) -> None:
         """The stall guard's step: to the top (raise_to_top), or one rung up when stall_step is set -- then the new rung gets
@@ -185,6 +211,7 @@ class LadderTurn:
         self.began_at = time.monotonic()
         self.failures = 0
         self.tool_counts = {}
+        self._worked()
         self.stalled = self.is_top
 
     def retry_rung(self, note: str) -> None:
@@ -197,6 +224,7 @@ class LadderTurn:
     def next_rung(self, note: str) -> None:
         self.escalations.append(f"{self.model}: {note}")
         self.rung += 1
+        self._worked()
         self.retried = False
         self.held = []
         self.trace = []
@@ -309,6 +337,13 @@ def ladder_enabled(model_override: str | None, engine_kind: str, setting: Any = 
     """The ladder runs for the Claude and the Codex (openai) engines when no model is pinned for that provider (and it
     has not been switched off). Codex's rungs are its own models, chosen by app/codex_rungs.py (2026-11-28)."""
     return engine_kind in ("claude", "openai") and not model_override and setting is not False
+
+
+# What the user is told when the top rung was stopped (stuck_reason), translated on the way out like any other reply.
+GAVE_UP_TEXT = (
+    "I did not finish this and stopped: I kept repeating the same steps and every one of them failed. Part of the work may be "
+    "missing, so please do not count on it as done. Tell me if you want me to try again."
+)
 
 
 def restart_note(reason: str) -> str:

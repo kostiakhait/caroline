@@ -175,6 +175,23 @@ class LadderMixin:
         if wire is not None:
             await self.send({"type": "sdk_message", "message": wire, "isVoice": self.turn_is_voice})
 
+    async def _send_gave_up(self) -> None:
+        try:
+            wire = await self._translate_wire_visible_text({
+                "type": "assistant", "parent_tool_use_id": None,
+                "message": {"role": "assistant", "content": [{"type": "text", "text": claude_ladder.GAVE_UP_TEXT}]},
+            })
+            if wire is None:
+                return
+            await self.send({"type": "sdk_message", "message": wire, "isVoice": self.turn_is_voice})
+            self.real_user_turn_answered = True
+            self.last_visible_output_at = time.monotonic()
+            self.turn_saw_any_visible_text = True
+            if self.pending_is_real_user:
+                self._turn_last_visible_text = claude_ladder.visible_text(wire)
+        except Exception as exc:  # noqa: BLE001 -- the turn still ends
+            log_event("engine", "claude_ladder_gave_up_text_failed", tab_id=self.tab_id, error=str(exc)[:200])
+
     async def _ladder_before_yield(self, item: dict[str, Any]) -> None:
         """Called by _input_stream for each queued message just before the SDK gets it."""
         try:
@@ -237,6 +254,18 @@ class LadderMixin:
         if turn is None or not turn.active:
             return
         try:
+            stuck = turn.stuck_reason()
+            if stuck:
+                # There is no stronger model to hand it to: the turn is interrupted, and its result tells the user
+                # (_ladder_on_result). In every engine, since nothing goes on after it.
+                log_event("engine", "claude_ladder_gave_up", tab_id=self.tab_id, model=turn.model, reason=stuck, calls=turn.calls)
+                turn.gave_up = stuck
+                try:
+                    await self.client.interrupt()
+                except Exception:
+                    turn.gave_up = ""       # not stopped: the next message tries again
+                    raise
+                return
             reason = turn.stall_reason()
             if not reason:
                 return
@@ -307,6 +336,13 @@ class LadderMixin:
             turn.active, turn.held = False, []
             log_event("engine", "claude_ladder_result_dropped_after_stop", tab_id=self.tab_id)
             return True
+        if turn.gave_up:
+            # The top model was stopped for repeating failed calls (_ladder_stall_check): the user hears that it is not done.
+            # The check after the turn ("did you finish?") would send the same model back into the same loop.
+            turn.active, turn.held = False, []
+            self._post_turn_checks_halted = True
+            await self._send_gave_up()
+            return False
         if turn.restart_note:
             # The stall guard stopped this Codex turn: nothing of it is shown, the top model goes on in the same thread.
             note, turn.restart_note = turn.restart_note, ""
