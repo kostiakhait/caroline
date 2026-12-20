@@ -279,8 +279,22 @@ async def run_reply_agent(role: str, agent_input: dict[str, Any]) -> dict[str, A
     turn = memory_turns.current_turn(get_tab_id())
     turn_fields = {"turnId": turn["id"]} if turn else {}
     await _evolution_post("evolution:recordOutcome", tournamentId=resolution["tournamentId"], winner=winner_side,
-                          **turn_fields)
+                          **_round_measures(champion_result, challenger_result), **turn_fields)
     return challenger_result if winner_side == "challenger" else champion_result
+
+
+def _round_measures(champion_result: dict[str, Any], challenger_result: dict[str, Any]) -> dict[str, float]:
+    """What each side's answer cost (the provider's dollars) and how long it took
+    (2026-12-19): they weigh the round's win on the server. A value that is not
+    known is left out -- its ratio is then 1."""
+    measures = {}
+    for side, result in (("champion", champion_result), ("challenger", challenger_result)):
+        usage = result.get("usage") or {}
+        for name, key in (("Cost", "cost"), ("Ms", "ms")):
+            value = usage.get(key)
+            if isinstance(value, (int, float)) and value > 0:
+                measures[side + name] = float(value)
+    return measures
 
 
 async def turn_roles(turn_id: str) -> list[dict[str, Any]] | None:

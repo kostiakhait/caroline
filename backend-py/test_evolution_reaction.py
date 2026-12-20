@@ -187,7 +187,9 @@ def test_a_round_the_challenger_won_is_recorded_with_the_turn(monkeypatch):
     monkeypatch.setattr(ec, "_evolution_post", post)
     monkeypatch.setattr(ec, "_resolve", resolve)
     monkeypatch.setattr(ec, "resolve_agent_for_clone", lambda role, name, rules, ladder: name)
-    monkeypatch.setattr(ec, "_run_pair_sync", lambda a, b, i: ({"status": "ok", "output": "A"}, {"status": "ok", "output": "B"}))
+    monkeypatch.setattr(ec, "_run_pair_sync", lambda a, b, i: (
+        {"status": "ok", "output": "A", "usage": {"cost": 0.002, "ms": 900}},
+        {"status": "ok", "output": "B", "usage": {"cost": 0.0, "ms": 400}}))   # no cost known: left out
     monkeypatch.setattr(ec.random, "random", lambda: 0.0)   # A is the champion
     monkeypatch.setattr(ec, "_run_sync", lambda agent, i: {"status": "ok", "output": {"winner": "B"}})
     import app.session_context as sc
@@ -197,7 +199,8 @@ def test_a_round_the_challenger_won_is_recorded_with_the_turn(monkeypatch):
     turn_id = memory_turns.start_turn("outcome-tab", "hi")
     result = run(ec.run_reply_agent("reply.review", {"x": 1}))
     assert result["output"] == "B"
-    assert ("evolution:recordOutcome", {"tournamentId": 7, "winner": "challenger", "turnId": turn_id}) in posted
+    assert ("evolution:recordOutcome", {"tournamentId": 7, "winner": "challenger", "turnId": turn_id,
+                                         "championCost": 0.002, "championMs": 900.0, "challengerMs": 400.0}) in posted
 
 
 def _degrees_input():
