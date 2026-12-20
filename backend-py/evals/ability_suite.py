@@ -16,10 +16,17 @@ What is measured for every test:
   passed / reason  by a fixed check (a number in the reply, a program's output, a test of the repository, a letter in a mailbox, a
                    web tool call): no model judges, so checking costs nothing;
   seconds          from the message to the end of the turn (or to the effect, for the waiting tests);
-  usd              what the answer cost: the test account's wallet before and after (SW model calls and the paid server memory,
-                   what the account is charged), plus the Claude cost the engine reports for its turns, plus the agents' own rounds
-                   (activity_spend.json of her workspace); Codex runs on the ChatGPT subscription and reports tokens.
-Cheap by design: one short turn per test, small fixtures, a --budget that stops the run, filters of modes and cases.
+  usd              the REAL money of the answer, what we pay outside:
+                     openrouter_usd  the models on OpenRouter (the sw cascade and the helper microagents): the cost_usd of every
+                                     "model_billing_charged" line the test Caroline writes to her supervisor.log, as OpenRouter
+                                     reported it, without our markup;
+                     memory_usd      the paid server memory: what the wallet lost beyond those model charges, divided by the
+                                     memory markup (MEMORY_BILLING_MULTIPLIER 2.0 on the server);
+                   the piastres themselves are our own money and are not counted.
+  subscription     Claude and Codex run on subscriptions: claude_equiv_usd is the API price the Claude engine reports for its turns
+                   and the agents' Claude rounds (what the subscription's limit is spent on), tokens are Codex's; neither is in usd.
+Cheap by design: one short turn per test, small fixtures, a --budget on the real money that stops the run, filters of modes
+and cases.
 
 Fixtures (made once, kept in D:\\temp\\caroline-eval\\state.json without secrets; the mailbox passwords go to Notes by the owner if
 wanted -- they are test mailboxes): two documents, a small git repository with a bug and its test, two navlink.net test mailboxes
@@ -55,6 +62,9 @@ API = "https://www.squirrelwisdom.com/"
 ROOT = Path(os.environ.get("CAROLINE_EVAL_DIR", r"D:\temp\caroline-eval"))
 PROFILE = ROOT / "profile"
 WORKSPACE = PROFILE / "rocatd" / "caroline" / "workspace"
+CAROLINE_LOG = PROFILE / "rocatd" / "caroline" / "logs" / "supervisor.log"
+SW_MARKUP = 1.6          # model_billing.MODEL_BILLING_MULTIPLIER: what a model call is charged above its OpenRouter cost
+MEMORY_MARKUP = 2.0      # the server's MEMORY_BILLING_MULTIPLIER for memory requests
 STATE = ROOT / "state.json"
 CHROME = Path(os.environ["LOCALAPPDATA"]) / "RoCat" / "App" / "chrome.exe"
 MODES = ("claude", "openai", "sw")
@@ -534,6 +544,33 @@ async def case_web(ctx: Ctx) -> Outcome:
     return Outcome(ok, reason, [t])
 
 
+def log_offset() -> int:
+    try:
+        return CAROLINE_LOG.stat().st_size
+    except OSError:
+        return 0
+
+
+def openrouter_since(offset: int) -> tuple[float, float]:
+    """The model charges the test Caroline logged after `offset`: (OpenRouter cost in USD, piastres charged for them)."""
+    usd = pia = 0.0
+    try:
+        with open(CAROLINE_LOG, "rb") as f:
+            f.seek(offset)
+            for raw in f:
+                if b"model_billing_charged" not in raw:
+                    continue
+                try:
+                    rec = json.loads(raw.decode("utf-8", "replace"))
+                except ValueError:
+                    continue
+                usd += float(rec.get("cost_usd") or 0)
+                pia += float(rec.get("amount_pia") or 0)
+    except OSError:
+        pass
+    return usd, pia
+
+
 def agent_usd() -> float:
     try:
         ledger = json.loads((WORKSPACE / "activity_spend.json").read_text(encoding="utf-8"))
@@ -578,7 +615,8 @@ async def main() -> int:
     ap.add_argument("--account", required=True, help="the test account's e-mail (its password in CAROLINE_EVAL_PASSWORD)")
     ap.add_argument("--modes", default=",".join(MODES))
     ap.add_argument("--cases", default="all")
-    ap.add_argument("--budget", type=float, default=2.0, help="USD; the run stops before the next test once this is spent")
+    ap.add_argument("--budget", type=float, default=1.0, help="real USD (OpenRouter + server memory); the run stops before the next "
+                                                                   "test once this is spent")
     ap.add_argument("--keep-browser", action="store_true", help="leave the test browser running at the end")
     ap.add_argument("--repeat-setup", action="store_true", help="make the fixtures again (documents, repository, letters, memory fact)")
     args = ap.parse_args()
@@ -606,7 +644,7 @@ async def main() -> int:
                     log(f"budget {args.budget} USD reached ({spent:.4f}); the rest is not run")
                     break
                 tab = f"eval-{case}-{mode}-{stamp}"
-                before_pia, before_agents = server.balance_pia(), agent_usd()
+                before_pia, before_agents, offset = server.balance_pia(), agent_usd(), log_offset()
                 log(f"{case} / {mode} ...")
                 try:
                     o = await CASES[case](Ctx(caroline, server, fx, mode, tab, run_dir))
@@ -614,10 +652,13 @@ async def main() -> int:
                     o = Outcome(False, f"error: {type(exc).__name__}: {str(exc)[:200]}", [])
                 await asyncio.sleep(8)  # the wallet is charged right after each call; give the last one time to land
                 after_pia = server.balance_pia()
-                wallet_usd = round((before_pia - after_pia) / PIA_PER_USD, 5) if before_pia is not None and after_pia is not None else None
-                claude_usd = round(sum(t.claude_usd for t in o.turns), 5)
-                agents = round(agent_usd() - before_agents, 5)
-                usd = round((wallet_usd or 0) + claude_usd + agents, 5)
+                openrouter_usd, model_pia = openrouter_since(offset)
+                lost_pia = (before_pia - after_pia) if before_pia is not None and after_pia is not None else None
+                memory_usd = max(0.0, lost_pia - model_pia) / MEMORY_MARKUP / PIA_PER_USD if lost_pia is not None else None
+                usd = round(openrouter_usd + (memory_usd or 0), 5)
+                # the agents' ledger holds their sw charges too (already in openrouter_usd at the markup): the rest is Claude
+                agents_claude = max(0.0, agent_usd() - before_agents - openrouter_usd * SW_MARKUP)
+                claude_equiv = round(sum(t.claude_usd for t in o.turns) + agents_claude, 5)
                 spent += usd
                 tokens: dict[str, int] = {}
                 for t in o.turns:
@@ -625,11 +666,13 @@ async def main() -> int:
                         tokens[k] = tokens.get(k, 0) + v
                 row = {"case": case, "mode": mode, "passed": o.passed, "reason": o.reason,
                        "seconds": round(sum(t.seconds for t in o.turns), 1) if o.effect_seconds is None else o.effect_seconds,
-                       "usd": usd, "wallet_usd": wallet_usd, "claude_usd": claude_usd, "agent_usd": agents, "tokens": tokens,
+                       "usd": usd, "openrouter_usd": round(openrouter_usd, 5),
+                       "memory_usd": round(memory_usd, 5) if memory_usd is not None else None, "wallet_pia": lost_pia,
+                       "claude_equiv_usd": claude_equiv, "codex_tokens": tokens,
                        "turn_ended": all(t.ended for t in o.turns) if o.turns else False,
                        "tools": sorted({x for t in o.turns for x in t.tools}), "reply": "\n---\n".join(t.reply.strip() for t in o.turns)[:2000]}
                 results.append(row)
-                log(f"  {'PASS' if o.passed else 'FAIL'}  {row['seconds']} s  ${usd}  {o.reason}")
+                log(f"  {'PASS' if o.passed else 'FAIL'}  {row['seconds']} s  real ${usd}  (claude equiv ${claude_equiv})  {o.reason}")
                 (run_dir / "results.json").write_text(json.dumps(results, indent=2, ensure_ascii=False), encoding="utf-8")
             else:
                 continue
@@ -647,7 +690,9 @@ async def main() -> int:
             cells.append(f"{'—':>22}" if r is None else f"{('ok' if r['passed'] else 'FAIL'):>4} {r['seconds']:>7}s ${r['usd']:<7.4f}")
         print(f"{case:14} " + " ".join(cells))
     total = sum(r["usd"] for r in results)
-    print(f"\npassed {sum(r['passed'] for r in results)} of {len(results)}, spent ${total:.4f}; details in {run_dir / 'results.json'}")
+    claude_total = sum(r["claude_equiv_usd"] for r in results)
+    print(f"\npassed {sum(r['passed'] for r in results)} of {len(results)}, real money ${total:.4f} (OpenRouter + server memory); "
+          f"Claude subscription spent the equivalent of ${claude_total:.2f}; details in {run_dir / 'results.json'}")
     return 0 if results and all(r["passed"] for r in results) else 1
 
 
