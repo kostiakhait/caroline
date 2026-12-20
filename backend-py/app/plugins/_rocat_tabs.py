@@ -18,6 +18,7 @@ import json
 import os
 import time
 import urllib.parse
+import weakref
 from pathlib import Path
 from typing import Any
 
@@ -33,6 +34,7 @@ _lock = asyncio.Lock()
 _browser: Any = None
 _browser_session: Any = None
 _awake: dict[Any, Any] = {}   # page -> its DevTools session
+_hers: "weakref.WeakSet[Any]" = weakref.WeakSet()   # the tabs she opened for her labels; the rest are the person's
 
 
 def active() -> bool:
@@ -115,7 +117,26 @@ async def browser(playwright: Any) -> Any:
             _failed = None
             _browser_session = await _browser.new_browser_cdp_session()
             _awake.clear()
+            for context in _browser.contexts:
+                for page in context.pages:
+                    _leave_dialogs_to_the_person(page)
+                context.on("page", _leave_dialogs_to_the_person)
         return _browser
+
+
+def _leave_dialogs_to_the_person(page: Page) -> None:
+    """Attached over DevTools she is told of every alert / confirm / prompt of every tab, and Playwright dismisses those
+    nobody listens to: on the person's own tabs a confirm() then answered "no" before it was seen (the mail page's
+    "Delete for good?" did nothing). With a listener here a dialog of the person's tab stays on the screen for the person
+    to answer; one of her own tabs is dismissed as before, so no step of hers waits on a dialog nobody sees."""
+    async def on_dialog(dialog: Any) -> None:
+        if page in _hers:
+            try:
+                await dialog.dismiss()
+            except Exception:  # noqa: BLE001 -- answered or gone meanwhile
+                pass
+
+    page.on("dialog", lambda dialog: asyncio.ensure_future(on_dialog(dialog)))
 
 
 async def target_id(page: Page) -> str:
@@ -176,6 +197,7 @@ async def open_tab(playwright: Any, label: str, url: str | None) -> Page:
             raise RuntimeError(f"RoCat opened no tab for {label}")
     elif url:
         await page.goto(url)
+    _hers.add(page)
     await keep_drawn(page)
     try:
         await page.wait_for_load_state("domcontentloaded", timeout=15000)

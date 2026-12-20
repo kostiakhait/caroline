@@ -68,3 +68,45 @@ def test_a_label_is_a_tab_behind_the_persons(tmp_path, monkeypatch):
         b._playwright_instance = None
         host.kill()
         host.wait(10)
+
+
+def test_a_dialog_of_the_persons_tab_is_left_to_the_person(tmp_path, monkeypatch):
+    """Attached over DevTools, Playwright used to dismiss every confirm() of the person's tabs before it was seen."""
+    port = _free_port()
+    monkeypatch.setenv("CAROLINE_ROCAT_CDP_PORT", str(port))
+    monkeypatch.setenv("CAROLINE_ROCAT_CDP_TOKEN", "t")
+    monkeypatch.setattr(rocat, "_TABS_FILE", tmp_path / "rocat_tabs.json")
+    monkeypatch.setattr(rocat, "_browser", None)
+    host = subprocess.Popen([str(bundled_chromium_path()), "--headless=new", f"--remote-debugging-port={port}",
+                             f"--user-data-dir={tmp_path / 'profile'}", "--no-first-run", "about:blank"])
+
+    async def go():
+        playwright = await b._get_playwright()
+        for _ in range(60):
+            try:
+                connected = await rocat.browser(playwright)
+                break
+            except Exception:
+                await asyncio.sleep(0.5)
+        theirs = connected.contexts[0].pages[0]
+        # The person stands in for: a second DevTools client that answers the dialog after a while, as a person would.
+        watcher = await connected.contexts[0].new_cdp_session(theirs)
+        await watcher.send("Page.enable")
+        seen = asyncio.get_running_loop().create_future()
+        watcher.on("Page.javascriptDialogOpening", lambda e: seen.done() or seen.set_result(e["message"]))
+        asked = asyncio.ensure_future(theirs.evaluate("confirm('Delete for good?')"))
+        assert await asyncio.wait_for(seen, 10) == "Delete for good?"
+        await asyncio.sleep(1.0)
+        assert not asked.done()                     # nobody answered for the person
+        await watcher.send("Page.handleJavaScriptDialog", {"accept": True})
+        assert await asyncio.wait_for(asked, 10) is True
+
+        hers = await connected.contexts[0].new_page()
+        rocat._hers.add(hers)
+        assert await asyncio.wait_for(hers.evaluate("confirm('x')"), 10) is False   # hers: dismissed, nothing waits
+        await connected.close()
+
+    try:
+        asyncio.run(go())
+    finally:
+        host.kill()
