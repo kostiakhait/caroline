@@ -130,3 +130,38 @@ def test_optional_parameters_are_not_required_and_are_filled_with_none():
     wrapped = loader.wrap_tool("p", tool)
     asyncio.run(wrapped.handler({"query": "x"}))
     assert seen == [{"query": "x", "history": None, "topic": None}]
+
+
+def test_a_name_put_inside_args_is_understood(plugins):
+    """DeepSeek in SW, 2026-12-19: {"args": {"path": ..., "name": "read_file"}}."""
+    assert tool_groups.call_parts({"args": {"x": "1", "name": "greet"}}) == ("greet", {"x": "1"})
+    assert tool_groups.call_parts({"args": {"name": "greet", "args": {"x": "1"}}}) == ("greet", {"x": "1"})
+    # a tool's own "name" parameter is not touched when the call has its name
+    assert tool_groups.call_parts({"name": "greet", "args": {"name": "Bob"}}) == ("greet", {"name": "Bob"})
+    assert tool_groups.call_parts({"name": "greet", "args": None}) == ("greet", {})
+    assert tool_groups.unwrap_call("mcp__caroline-tools__call_tool", {"args": {"x": "1", "name": "greet"}}) == ("greet", {"x": "1"})
+    assert '"name"' in tool_groups.refusal_for_call(plugins, *tool_groups.call_parts({"args": {"x": "1"}}))
+
+
+def test_group_call_with_the_name_inside_args_runs(plugins, calls, monkeypatch):
+    captured = {}
+    monkeypatch.setattr(loader, "create_sdk_mcp_server", lambda name, tools: captured.update({t.name: t for t in tools}))
+    loader._build_group_tools_server(plugins)
+    assert "name" not in captured["call_tool"].input_schema["required"]     # the schema check must not refuse it first
+    out = asyncio.run(captured["call_tool"].handler({"args": {"x": "hi", "name": "greet"}}))
+    assert calls == [("greet", {"x": "hi"})] and not out.get("isError")
+
+
+def test_a_missing_parameter_is_named():
+    async def handler(args, report_progress):
+        return {"text": args["path"]}
+
+    async def broken(args, report_progress):
+        return {}["jobId"]
+
+    out = asyncio.run(loader.wrap_tool("files", PluginTool("read_file", "reads", {"path": str}, handler)).handler({}))
+    text = out["content"][0]["text"]
+    assert out["isError"] and '"path" of read_file was not passed' in text and "passed: nothing" in text
+    # a KeyError that is not about a parameter stays what it is
+    out = asyncio.run(loader.wrap_tool("files", PluginTool("other", "x", {"path": str}, broken)).handler({"path": "a"}))
+    assert "jobId" in out["content"][0]["text"] and "was not passed" not in out["content"][0]["text"]

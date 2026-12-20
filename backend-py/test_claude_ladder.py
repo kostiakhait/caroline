@@ -341,8 +341,9 @@ def result_wire(call_id, content, is_error=False):
     return {"type": "user", "message": {"content": [block]}}
 
 
-def call(turn, n, name="viewer_restart", content='{"ok":true,"level":"main","errors":[]}'):
-    turn.observe({"type": "assistant", "message": {"content": [{"type": "tool_use", "id": f"c{n}", "name": name, "input": {"n": n}}]}})
+def call(turn, n, name="viewer_restart", content='{"ok":true,"level":"main","errors":[]}', args=None):
+    turn.observe({"type": "assistant", "message": {"content": [{"type": "tool_use", "id": f"c{n}", "name": name,
+                                                                 "input": {"n": n} if args is None else args}]}})
     turn.observe(result_wire(f"c{n}", content))
 
 
@@ -468,3 +469,46 @@ def test_the_result_of_a_stopped_turn_shows_nothing_and_climbs_nowhere(monkeypat
     assert run(go()) is True
     assert s.sent == [] and s.queue == [] and calls == []          # nothing shown, nothing queued, nobody asked
     assert not s._ladder.active
+
+
+# --- the top rung going round in circles is stopped (2026-12-19) ------------------------------------------------------
+
+def test_stuck_only_on_the_top_rung_and_only_for_repeated_failed_calls():
+    top = cl.LadderTurn(user_text="x", rung=2)
+    for n in range(cl.STUCK_REPEATS + 4):
+        call(top, n, name="read_file", content="failed: 'path'")             # each with other arguments: not a repeat
+    assert top.stuck_reason() == ""
+    for n in range(cl.STUCK_REPEATS):
+        call(top, 100 + n, name="read_file", content="failed: 'path'", args={})
+    assert top.stuck_reason() == ""                                          # the first of them was new
+    call(top, 200, name="read_file", content="failed: 'path'", args={})
+    assert "already failed" in top.stuck_reason()
+    call(top, 201, name="read_file", content="the text")                     # something worked: from the start again
+    assert top.stuck_reason() == ""
+    low = cl.LadderTurn(user_text="x")
+    for n in range(30):
+        call(low, n, name="read_file", content="failed: 'path'", args={})
+    assert low.stuck_reason() == "" and low.stall_reason()                   # below the top the guard climbs instead
+    low.raise_to_top("why")
+    assert low.stuck_reason() == ""                                          # the top rung starts with a clean count
+
+
+@pytest.mark.parametrize("engine", ["claude", "openai"])
+def test_the_stuck_top_rung_is_interrupted_once_and_the_user_is_told(engine):
+    session = Session()
+    session.engine_kind = engine
+    stops = []
+
+    async def interrupt():
+        stops.append(1)
+
+    session.client.interrupt = interrupt
+    session._ladder = turn = cl.LadderTurn(user_text="x", rung=2, real_user=False)
+    for n in range(cl.STUCK_REPEATS + 1):
+        call(turn, n, name="read_file", content="failed: 'path'", args={})
+    run(session._ladder_stall_check())
+    run(session._ladder_stall_check())
+    assert stops == [1] and turn.gave_up
+    assert run(session._ladder_on_result(object())) is False                 # the turn ends as usual ...
+    assert [e["message"]["message"]["content"][0]["text"] for e in session.sent] == [cl.GAVE_UP_TEXT]
+    assert not session.queue and not turn.active and session._post_turn_checks_halted   # ... and nothing starts it again

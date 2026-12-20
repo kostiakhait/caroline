@@ -94,7 +94,7 @@ from app.instruction_memory import instruction_memory_system_prompt_clause
 from app.working_memory import load_working_memory, working_memory_system_prompt_clause
 from app.memory_topics import memory_topics_system_prompt_clause
 from app.untrusted_text import web_pages_text
-from app.plugins.loader import PluginTool, discover_plugins, to_openai_tool_def
+from app.plugins.loader import PluginTool, discover_plugins, explain_missing_parameter, to_openai_tool_def
 from app.plugins.sw_api import CAROLINE_SW_KEY, _post_json, clear_funds_exhausted, mark_funds_exhausted
 from app import policies
 from app.policies import (
@@ -1539,8 +1539,8 @@ def _with_groups(executor_fn: Callable[[str, dict[str, Any]], str], registry: "T
         if name == tool_groups.DESCRIBE_TOOL:
             return tool_groups.describe_tool_text(registry.plugins, str(args.get("name") or ""))
         if name == tool_groups.CALL_TOOL:
-            real, inner = tool_groups.unwrap_call(name, args)
-            refusal = tool_groups.refusal_for_call(registry.plugins, real, args.get("args") if args.get("args") is not None else {})
+            real, inner = tool_groups.call_parts(args)
+            refusal = tool_groups.refusal_for_call(registry.plugins, real, inner)
             if refusal:
                 return f"ERROR: {refusal}"
             return executor_fn(real, inner)
@@ -1780,7 +1780,7 @@ def _make_executor_fn(
             # handed the model an internal operation to narrate to the user.
             return await dispatch(plugin_name, plugin_tool.name, plugin_tool.handler, args, wait_to_end=True, plugin_tool=plugin_tool)
 
-        envelope = asyncio.run_coroutine_threadsafe(_run(), main_loop).result()
+        envelope = explain_missing_parameter(asyncio.run_coroutine_threadsafe(_run(), main_loop).result(), plugin_tool, args)
         log_event("engine", "small_model_tool_result", tab_id=tab_id, tool=name, status=envelope.get("status"))
         note = f"\n{envelope['memory_note']}" if envelope.get("memory_note") else ""
         if envelope.get("status") == "error":

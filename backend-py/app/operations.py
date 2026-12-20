@@ -527,7 +527,9 @@ async def dispatch(
         duration_ms = round((time.monotonic() - op.started_at) * 1000, 1)
         log_event(f"plugin:{plugin_name}", "operation_error", tool=tool_name, operation_id=op.id, duration_ms=duration_ms, error=str(exc))
         REGISTRY.forget(op.id)
-        return _with_note({"operation_id": op.id, "status": "error", "error": str(exc)}, memory_note)
+        # missing_key: plugins/loader.py's explain_missing_parameter turns it into words when it is a parameter of the tool.
+        missing = {"missing_key": exc.args[0]} if isinstance(exc, KeyError) and exc.args else {}
+        return _with_note({"operation_id": op.id, "status": "error", "error": str(exc), **missing}, memory_note)
 
 
 def _tool_changes(plugin_tool: Any, tab_id: str | None) -> bool:
