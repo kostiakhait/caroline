@@ -30,6 +30,8 @@ class FakeRoCat:
         return web.json_response(self.tabs)
 
     async def new(self, r: web.Request) -> web.Response:
+        # the DevTools port cuts the address at a bare '&': it must come fully escaped
+        assert "&" not in r.query_string, r.query_string
         url = urllib.parse.unquote(r.query_string)
         self.opened.append(url)
         self.add(f"new{len(self.opened)}", url)
@@ -128,3 +130,10 @@ def test_a_missing_path_is_refused(rocat, tmp_path: Path) -> None:
 
 def test_reading_the_ide_tab_gives_what_is_open() -> None:
     assert "window.rocatCode" in plugin._READ_JS and "code: code" in plugin._READ_JS  # noqa: SLF001
+
+
+def test_an_address_with_several_query_parts_reaches_the_tab_whole(rocat) -> None:
+    fake, loop = rocat
+    url = "https://example.com/search?q=cats&page=2"
+    loop.run_until_complete(plugin.rocat_tab_open({"url": url}, None))
+    assert fake.opened == [url]
