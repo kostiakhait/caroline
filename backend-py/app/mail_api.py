@@ -358,7 +358,7 @@ async def letters(request: Request) -> Any:
                 entry = ledger.get(mail_reports.key_of(account, folder, m)) or {}
                 found.append({
                     "id": _letter_id(account, folder, m.get("uid")), "from": _who(m.get("from")),
-                    "subject": m.get("subject") or "", "date": _epoch(m.get("date")), "snippet": m.get("preview") or "",
+                    "subject": m.get("subject") or "", "date": _epoch(m.get("received") or m.get("date")), "snippet": m.get("preview") or "",
                     "seen": "\\Seen" in flags or email_plugin._is_pop3(creds),          # POP3 keeps no read marks
                     "important": bool(entry.get("important") and not entry.get("feedback")),
                     "address": parseaddr(m.get("from") or "")[1].lower(),
@@ -369,7 +369,8 @@ async def letters(request: Request) -> Any:
             raise errors[0]
     except Exception as exc:  # noqa: BLE001
         return _fail(exc)
-    # newest first; letters of one mailbox with equal or unreadable dates keep the order of their uids (a bigger uid came later)
+    # newest first by the time each letter came (the server's "received"; the Date header only when it is missing: a sender may
+    # write any date there, spam dated years ahead would stay on top); letters of one mailbox with equal or unreadable dates keep the order of their uids (a bigger uid came later)
     found.sort(key=lambda m: (m["date"], _uid_of(m["id"])), reverse=True)
     # The senders of the letters the person is shown go into their notebook (the mailbox itself is not a contact).
     asyncio.ensure_future(contacts_plugin.upsert_contacts_from_emails(

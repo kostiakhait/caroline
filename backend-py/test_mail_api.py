@@ -67,6 +67,26 @@ def test_the_page(page):
     assert len(marks) == 1 and marks[0]["uid"] == 7 and marks[0]["flag"] == "\\Seen"
 
 
+def test_letters_are_ordered_by_when_they_came_not_by_the_date_the_sender_wrote(page, monkeypatch):
+    client, made = page
+    first = email_plugin.call_v2
+
+    async def call_v2(command, **params):
+        if command == "email:listMessages" and params.get("protocol") != "pop3":
+            made.append((command, params))
+            return {"messages": [
+                {"uid": "9", "from": "Spam <s@x.org>", "subject": "future", "date": "Mon, 01 Jan 2033 00:00:00 +0000",
+                 "received": "Sat, 19 Dec 2026 10:00:00 GMT", "flags": []},
+                {"uid": "8", "from": "Boss <boss@x.org>", "subject": "today", "date": "Sun, 20 Dec 2026 09:00:00 +0000",
+                 "received": "Sun, 20 Dec 2026 09:00:05 GMT", "flags": []}], "nextBeforeUid": None}
+        return await first(command, **params)
+
+    monkeypatch.setattr(email_plugin, "call_v2", call_v2)
+    listed = client.post("/api/mail/letters", json={"query": {"account": "a@x.org"}}).json()["letters"]
+    assert [m["subject"] for m in listed] == ["today", "future"]
+    assert listed[1]["date"] == 1797674400        # the time it came, not 2033
+
+
 def test_the_next_page_asks_only_mailboxes_that_have_more(page):
     client, made = page
     client.post("/api/mail/letters", json={"query": {"account": "", "cursor": {"a@x.org": 7}}})
