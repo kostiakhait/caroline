@@ -33,6 +33,9 @@ class FakeSession:
     def __init__(self):
         self.tab_id, self.workspace_dir, self.action_registry = "1", "w", FakeRegistry()
 
+    def evolution_request_context(self, lines):
+        return {"recentDialogue": ["User: write to Anna", "Assistant: I wrote to Anna Petrova."]}
+
 
 def _mixin_method():
     for value in vars(pg).values():
@@ -41,39 +44,82 @@ def _mixin_method():
     raise AssertionError("no _check_reaction_score")
 
 
-def _score(monkeypatch, score):
+TURN_ROLES = [{"role": "reply.review", "purpose": "reviews the reply"}, {"role": "memory.dispatch", "purpose": "routes memory"}]
+
+
+def _score(monkeypatch, score, named=("reply.review",)):
     import app.memory_topics as topics
     import app.plugins.voice_api as voice
-    sent = []
+    sent, seen = [], {}
 
-    async def score_reaction(message, open_actions, tracks):
+    async def score_reaction(message, open_actions, tracks, recent_dialogue=""):
+        seen["dialogue"] = recent_dialogue
         return {"reaction_score": score}
 
-    async def send_reaction(turn_id, value):
-        sent.append((turn_id, value))
+    async def turn_roles(turn_id):
+        seen["roles_of"] = turn_id
+        return TURN_ROLES
+
+    async def name_reaction_roles(message, recent_dialogue, reaction_score, roles):
+        seen["named_from"] = [r["role"] for r in roles]
+        return list(named)
+
+    async def send_reaction(turn_id, value, roles=None):
+        sent.append((turn_id, value, roles))
         return []
 
     monkeypatch.setattr(voice, "score_reaction", score_reaction)
+    monkeypatch.setattr(voice, "name_reaction_roles", name_reaction_roles)
+    monkeypatch.setattr(ec, "turn_roles", turn_roles)
     monkeypatch.setattr(ec, "send_reaction", send_reaction)
     monkeypatch.setattr(topics, "get_current_topic", lambda *a: None)
-    return sent
+    return sent, seen
 
 
-def test_the_score_goes_to_the_previous_turn(monkeypatch):
-    sent = _score(monkeypatch, -0.6)
-    run(_mixin_method()(FakeSession(), "this is wrong", "prev-turn"))
-    assert sent == [("prev-turn", -0.6)]
+def _settle():
+    async def wait():
+        for _ in range(5):
+            await asyncio.sleep(0)
+    return wait()
 
 
-def test_no_real_reaction_goes_as_zero(monkeypatch):
-    sent = _score(monkeypatch, 0.1)
-    run(_mixin_method()(FakeSession(), "ok next", "prev-turn"))
-    assert sent == [("prev-turn", 0.0)]
+def _check(session, message, turn):
+    async def go():
+        score = await _mixin_method()(session, message, turn)
+        await _settle()
+        return score
+    return run(go())
+
+
+def test_the_score_goes_to_the_previous_turn_with_the_roles_it_is_about(monkeypatch):
+    sent, seen = _score(monkeypatch, -0.6)
+    _check(FakeSession(), "this is wrong", "prev-turn")
+    assert sent == [("prev-turn", -0.6, ["reply.review"])]
+    assert seen["roles_of"] == "prev-turn" and seen["named_from"] == ["reply.review", "memory.dispatch"]
+
+
+def test_the_scorer_sees_the_dialogue_before_the_message(monkeypatch):
+    _sent, seen = _score(monkeypatch, -0.6)
+    _check(FakeSession(), "this is wrong", "prev-turn")
+    assert seen["dialogue"] == "User: write to Anna\nAssistant: I wrote to Anna Petrova."
+
+
+def test_a_reaction_about_no_role_names_none(monkeypatch):
+    sent, _seen = _score(monkeypatch, 0.8, named=())
+    _check(FakeSession(), "thanks!", "prev-turn")
+    assert sent == [("prev-turn", 0.8, [])]
+
+
+def test_no_real_reaction_goes_as_zero_and_names_no_role(monkeypatch):
+    sent, seen = _score(monkeypatch, 0.1)
+    _check(FakeSession(), "ok next", "prev-turn")
+    assert sent == [("prev-turn", 0.0, [])]
+    assert "roles_of" not in seen
 
 
 def test_no_previous_turn_nothing_is_sent(monkeypatch):
-    sent = _score(monkeypatch, 0.9)
-    run(_mixin_method()(FakeSession(), "great", None))
+    sent, _seen = _score(monkeypatch, 0.9)
+    _check(FakeSession(), "great", None)
     assert sent == []
 
 
@@ -100,5 +146,44 @@ def test_send_reaction_posts_the_turn_and_score(monkeypatch):
         return {"applied": [{"role": "reply.review", "action": "points"}]}
 
     monkeypatch.setattr(ec, "_evolution_post", post)
-    assert run(ec.send_reaction("t1", 0.5)) == [{"role": "reply.review", "action": "points"}]
-    assert posted == [("evolution:reaction", {"turnId": "t1", "score": 0.5})]
+    assert run(ec.send_reaction("t1", 0.5, ["reply.review"])) == [{"role": "reply.review", "action": "points"}]
+    assert posted == [("evolution:reaction", {"turnId": "t1", "score": 0.5, "roles": ["reply.review"]})]
+
+
+def test_turn_roles_gives_the_clients_own_roles_their_purpose(monkeypatch):
+    async def post(command, **fields):
+        assert (command, fields) == ("evolution:turnRoles", {"turnId": "t1"})
+        return {"roles": [{"role": "memory.dispatch", "apiPath": "memory:save", "purpose": "routes memory"},
+                          {"role": "reply.review", "apiPath": "reply:review", "purpose": None}]}
+
+    monkeypatch.setattr(ec, "_evolution_post", post)
+    roles = run(ec.turn_roles("t1"))
+    assert roles[0] == {"role": "memory.dispatch", "purpose": "routes memory"}
+    assert roles[1]["role"] == "reply.review" and roles[1]["purpose"]
+
+
+def test_a_round_the_challenger_won_is_recorded_with_the_turn(monkeypatch):
+    posted = []
+
+    async def post(command, **fields):
+        posted.append((command, fields))
+        return {}
+
+    async def resolve(api_path, role, seed_version):
+        return {"mode": "tournament", "tournamentId": 7,
+                "champion": {"agentName": "c1", "rulesText": "R1"}, "challenger": {"agentName": "c2", "rulesText": "R2"}}
+
+    monkeypatch.setattr(ec, "_evolution_post", post)
+    monkeypatch.setattr(ec, "_resolve", resolve)
+    monkeypatch.setattr(ec, "resolve_agent_for_clone", lambda role, name, rules, ladder: name)
+    monkeypatch.setattr(ec, "_run_pair_sync", lambda a, b, i: ({"status": "ok", "output": "A"}, {"status": "ok", "output": "B"}))
+    monkeypatch.setattr(ec.random, "random", lambda: 0.0)   # A is the champion
+    monkeypatch.setattr(ec, "_run_sync", lambda agent, i: {"status": "ok", "output": {"winner": "B"}})
+    import app.session_context as sc
+    monkeypatch.setattr(sc, "get_tab_id", lambda: "outcome-tab")
+    import app.evolution_request as er
+    monkeypatch.setattr(er, "current_request_context", lambda *a: {})
+    turn_id = memory_turns.start_turn("outcome-tab", "hi")
+    result = run(ec.run_reply_agent("reply.review", {"x": 1}))
+    assert result["output"] == "B"
+    assert ("evolution:recordOutcome", {"tournamentId": 7, "winner": "challenger", "turnId": turn_id}) in posted

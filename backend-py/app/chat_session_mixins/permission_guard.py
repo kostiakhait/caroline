@@ -716,19 +716,23 @@ class PermissionGuardMixin:
         the user's emotional reaction on a -1 (complete disapproval) to +1
         (complete approval) scale (app/microagents/reaction_score.py), and the
         score goes to the evolution as the reaction to the PREVIOUS turn (the
-        user's choice: "Только предыдущий"). The server applies it to every
-        evolvable role that ran in that turn -- points to the tournament, or a
-        higher chance of one (app/evolution_client.send_reaction; reforce
+        user's choice: "Только предыдущий"). The server applies it to the
+        evolvable roles of that turn the reaction is about -- named by
+        turn.reaction.roles, none named, none reached (2026-12-19) -- as points
+        to the version whose answer the user got or to the other one, or a
+        higher chance of a tournament (app/evolution_client.send_reaction; reforce
         Api2Evolution.apply_reaction). Independent of the tournaments' own judge.
+        The scorer sees the last lines of the dialogue (2026-12-19).
 
         Every run is logged, including the overwhelmingly common no-reaction
         case, per explicit instruction ("Логировать все это надо").
 
         Returns the score (None when there was none) -- the start-rung advice
         of the same message reads it (app/rung_advice.py)."""
-        from app.evolution_client import send_reaction
+        from app.evolution_client import send_reaction, turn_roles
+        from app.evolution_request import DIALOGUE_LINES
         from app.memory_topics import get_current_topic
-        from app.plugins.voice_api import score_reaction
+        from app.plugins.voice_api import name_reaction_roles, score_reaction
 
         if not previous_turn_id:
             log_event("engine", "reaction_skipped", tab_id=self.tab_id, reason="no previous turn")
@@ -736,9 +740,16 @@ class PermissionGuardMixin:
         open_actions_wire = [{"id": a.id, "summary": a.summary} for a in self.action_registry.open_actions()]
         track_id = get_current_topic(tab_profile.state_dir(self.workspace_dir, self.tab_id), self.tab_id)
         candidate_track_ids = [track_id] if track_id else []
+        # The dialogue before the message (2026-12-19): the assistant's previous reply is in it,
+        # so the scorer tells a reaction to the assistant from one to the matter itself.
+        try:
+            recent_dialogue = "\n".join(self.evolution_request_context(DIALOGUE_LINES).get("recentDialogue") or [])
+        except Exception as exc:  # noqa: BLE001 -- the score goes on without it; logged
+            log_event("engine", "reaction_dialogue_failed", tab_id=self.tab_id, error=str(exc))
+            recent_dialogue = ""
 
         try:
-            result = await score_reaction(message, open_actions_wire, candidate_track_ids)
+            result = await score_reaction(message, open_actions_wire, candidate_track_ids, recent_dialogue)
         except Exception as exc:
             log_event("engine", "reaction_score_failed", tab_id=self.tab_id, error=str(exc))
             return None
@@ -754,9 +765,18 @@ class PermissionGuardMixin:
         )
 
         async def apply() -> None:
-            applied = await send_reaction(previous_turn_id, sent_score)
+            # Only the roles the reaction is about (2026-12-19, the owner's decisions): the
+            # previous turn's roles, and turn.reaction.roles names those it concerns; none
+            # named, none reached. A zero score names none (the server spends the turn).
+            named: list[str] = []
+            if sent_score:
+                roles = await turn_roles(previous_turn_id)
+                named = (await name_reaction_roles(message, recent_dialogue, sent_score, roles or [])) or []
+                log_event("engine", "reaction_roles_named", tab_id=self.tab_id, turn_id=previous_turn_id,
+                          roles=[r["role"] for r in roles or []], named=named, roles_failed=roles is None)
+            applied = await send_reaction(previous_turn_id, sent_score, named)
             log_event("engine", "reaction_applied", tab_id=self.tab_id, turn_id=previous_turn_id, score=sent_score,
-                      applied=applied, failed=applied is None)
+                      named=named, applied=applied, failed=applied is None)
 
         # Sent on its own: the score is returned as soon as it is known (the start-rung advice waits for it).
         asyncio.ensure_future(apply())

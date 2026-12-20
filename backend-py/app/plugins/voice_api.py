@@ -1218,7 +1218,7 @@ async def check_question_already_answered(final_text: str, recent_dialogue: str)
 
 
 async def score_reaction(
-    message: str, open_actions: list[dict[str, str]], candidate_track_ids: list[str],
+    message: str, open_actions: list[dict[str, str]], candidate_track_ids: list[str], recent_dialogue: str = "",
 ) -> dict[str, Any] | None:
     """turn.reaction.score (per explicit special order, 2026-10-19). Called
     from chat_session_mixins/permission_guard.py's _check_reaction_score on
@@ -1233,7 +1233,8 @@ async def score_reaction(
     try:
         result = await _run_local_microagent(
             SCORE, "app.microagents.reaction_score",
-            {"message": message, "open_actions": open_actions, "candidate_track_ids": candidate_track_ids},
+            {"message": message, "open_actions": open_actions, "candidate_track_ids": candidate_track_ids,
+             "recent_dialogue": recent_dialogue},
         )
     except Exception as exc:
         log_event("plugin:voice", "score_reaction_failed", reason="request_failed", error=str(exc))
@@ -1246,6 +1247,32 @@ async def score_reaction(
         log_event("plugin:voice", "score_reaction_failed", reason="malformed")
         return None
     return output
+
+
+async def name_reaction_roles(
+    message: str, recent_dialogue: str, reaction_score: float, roles: list[dict[str, Any]],
+) -> list[str] | None:
+    """turn.reaction.roles (2026-12-19, the owner's decisions): which of the previous
+    turn's evolvable roles ({"role", "purpose"}) a non-zero reaction is about. Returns
+    the names (possibly none), or None on any error -- the caller then names none:
+    a reaction about no named role reaches no role."""
+    from app.microagents.reaction_score import ROLES
+
+    if not roles:
+        return []
+    try:
+        result = await _run_local_microagent(
+            ROLES, "app.microagents.reaction_score",
+            {"message": message, "recent_dialogue": recent_dialogue, "reaction_score": reaction_score, "roles": roles},
+        )
+    except Exception as exc:
+        log_event("plugin:voice", "name_reaction_roles_failed", reason="request_failed", error=str(exc))
+        return None
+    if result is None or result.get("status") != "ok":
+        log_event("plugin:voice", "name_reaction_roles_failed", reason="bad_response", error=(result or {}).get("error"))
+        return None
+    named = (result.get("output") or {}).get("roles")
+    return [str(r) for r in named] if isinstance(named, list) else None
 
 
 # Guards against the failure modes seen live rather than trusting any
