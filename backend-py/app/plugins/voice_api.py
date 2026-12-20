@@ -1249,30 +1249,32 @@ async def score_reaction(
     return output
 
 
-async def name_reaction_roles(
+async def reaction_degrees(
     message: str, recent_dialogue: str, reaction_score: float, roles: list[dict[str, Any]],
-) -> list[str] | None:
-    """turn.reaction.roles (2026-12-19, the owner's decisions): which of the previous
-    turn's evolvable roles ({"role", "purpose"}) a non-zero reaction is about. Returns
-    the names (possibly none), or None on any error -- the caller then names none:
-    a reaction about no named role reaches no role."""
-    from app.microagents.reaction_score import ROLES
+) -> dict[str, float] | None:
+    """turn.reaction.degrees (2026-12-19, the owner's decisions): for each of the
+    previous turn's evolvable roles ({"role", "purpose"}), to what degree (0..1) a
+    non-zero reaction concerns it. Returns {role: degree}, or None on any error --
+    the caller then sends no degrees, and the server gives every role 1."""
+    from app.microagents.reaction_score import DEGREES
 
     if not roles:
-        return []
+        return {}
     try:
         result = await _run_local_microagent(
-            ROLES, "app.microagents.reaction_score",
+            DEGREES, "app.microagents.reaction_score",
             {"message": message, "recent_dialogue": recent_dialogue, "reaction_score": reaction_score, "roles": roles},
         )
     except Exception as exc:
-        log_event("plugin:voice", "name_reaction_roles_failed", reason="request_failed", error=str(exc))
+        log_event("plugin:voice", "reaction_degrees_failed", reason="request_failed", error=str(exc))
         return None
     if result is None or result.get("status") != "ok":
-        log_event("plugin:voice", "name_reaction_roles_failed", reason="bad_response", error=(result or {}).get("error"))
+        log_event("plugin:voice", "reaction_degrees_failed", reason="bad_response", error=(result or {}).get("error"))
         return None
-    named = (result.get("output") or {}).get("roles")
-    return [str(r) for r in named] if isinstance(named, list) else None
+    degrees = (result.get("output") or {}).get("degrees")
+    if not isinstance(degrees, list):
+        return None
+    return {str(d["role"]): float(d["degree"]) for d in degrees if isinstance(d, dict) and "role" in d and "degree" in d}
 
 
 # Guards against the failure modes seen live rather than trusting any

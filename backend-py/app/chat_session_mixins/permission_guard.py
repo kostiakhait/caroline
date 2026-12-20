@@ -716,12 +716,12 @@ class PermissionGuardMixin:
         the user's emotional reaction on a -1 (complete disapproval) to +1
         (complete approval) scale (app/microagents/reaction_score.py), and the
         score goes to the evolution as the reaction to the PREVIOUS turn (the
-        user's choice: "Только предыдущий"). The server applies it to the
-        evolvable roles of that turn the reaction is about -- named by
-        turn.reaction.roles, none named, none reached (2026-12-19) -- as points
-        to the version whose answer the user got or to the other one, or a
-        higher chance of a tournament (app/evolution_client.send_reaction; reforce
-        Api2Evolution.apply_reaction). Independent of the tournaments' own judge.
+        user's choice: "Только предыдущий"). The server applies it to every
+        evolvable role of that turn to the degree turn.reaction.degrees gives it
+        (2026-12-19) -- as points to the version whose answer the user got or to
+        the other one, or, with no tournament, as displeasure that past its
+        threshold makes a mutation due (app/evolution_client.send_reaction;
+        reforce Api2Evolution.apply_reaction). Independent of the tournaments' own judge.
         The scorer sees the last lines of the dialogue (2026-12-19).
 
         Every run is logged, including the overwhelmingly common no-reaction
@@ -732,7 +732,7 @@ class PermissionGuardMixin:
         from app.evolution_client import send_reaction, turn_roles
         from app.evolution_request import DIALOGUE_LINES
         from app.memory_topics import get_current_topic
-        from app.plugins.voice_api import name_reaction_roles, score_reaction
+        from app.plugins.voice_api import reaction_degrees, score_reaction
 
         if not previous_turn_id:
             log_event("engine", "reaction_skipped", tab_id=self.tab_id, reason="no previous turn")
@@ -765,18 +765,21 @@ class PermissionGuardMixin:
         )
 
         async def apply() -> None:
-            # Only the roles the reaction is about (2026-12-19, the owner's decisions): the
-            # previous turn's roles, and turn.reaction.roles names those it concerns; none
-            # named, none reached. A zero score names none (the server spends the turn).
-            named: list[str] = []
+            # Every role of the previous turn, each to its degree (2026-12-19, the owner's
+            # decisions): turn.reaction.degrees decides how far the reaction concerns each.
+            # On a failure no degrees are sent and the server gives every role 1. A zero
+            # score needs none (the server spends the turn).
+            degrees: dict[str, float] | None = None
             if sent_score:
                 roles = await turn_roles(previous_turn_id)
-                named = (await name_reaction_roles(message, recent_dialogue, sent_score, roles or [])) or []
-                log_event("engine", "reaction_roles_named", tab_id=self.tab_id, turn_id=previous_turn_id,
-                          roles=[r["role"] for r in roles or []], named=named, roles_failed=roles is None)
-            applied = await send_reaction(previous_turn_id, sent_score, named)
+                if roles is not None:
+                    degrees = await reaction_degrees(message, recent_dialogue, sent_score, roles)
+                log_event("engine", "reaction_degrees", tab_id=self.tab_id, turn_id=previous_turn_id,
+                          roles=[r["role"] for r in roles or []], degrees=degrees, roles_failed=roles is None,
+                          degrees_failed=roles is not None and degrees is None)
+            applied = await send_reaction(previous_turn_id, sent_score, degrees)
             log_event("engine", "reaction_applied", tab_id=self.tab_id, turn_id=previous_turn_id, score=sent_score,
-                      named=named, applied=applied, failed=applied is None)
+                      degrees=degrees, applied=applied, failed=applied is None)
 
         # Sent on its own: the score is returned as soon as it is known (the start-rung advice waits for it).
         asyncio.ensure_future(apply())

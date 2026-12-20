@@ -29,9 +29,9 @@ fields are logged, not used there) -- never this agent's own concern.
 2026-12-19 (the owner's decisions): the scorer also sees the last lines of the
 dialogue, the assistant's previous reply among them, so it can tell a reaction
 to the assistant's work from one to the matter being talked about. And a
-second agent, turn.reaction.roles (ROLES), names which of the previous turn's
-evolvable roles a non-zero reaction is about; the reaction reaches only those
--- none named, none reached."""
+second agent, turn.reaction.degrees (DEGREES), decides for each of the previous
+turn's evolvable roles to what degree (0..1) a non-zero reaction concerns it;
+the reaction reaches every role to its degree."""
 
 from __future__ import annotations
 
@@ -40,7 +40,7 @@ from typing import Any, List, Optional
 from app.microagent_client import Microagent as M
 
 SCORE = "turn.reaction.score"
-ROLES = "turn.reaction.roles"
+DEGREES = "turn.reaction.degrees"
 
 _STRING = {"type": "string"}
 
@@ -115,17 +115,19 @@ def verify_score(input: Any, output: Any) -> Optional[str]:
     return None
 
 
-_ROLES_PROMPT = (
+_DEGREES_PROMPT = (
     "An AI assistant answered its user. Inside, several internal roles worked on that turn, each with its own "
     "job (listed below). The user has now reacted to the turn -- {direction} (score {score:+.2f} on -1..+1).\n\n"
-    "Decide which of these roles the reaction is about: a role whose own work is what the user is pleased or "
-    "displeased with, judging by the dialogue and by the role's job. A role whose work the user never saw or "
-    "could not have meant is not named. If the reaction is about none of them -- or you cannot tell -- name "
-    "none: an empty list is a correct answer. Never name a role that is not listed.\n\n"
+    "For EACH listed role decide to what degree the reaction concerns it, from 0.0 to 1.0: 1.0 when the role's "
+    "own work is exactly what the user is pleased or displeased with, 0.0 when the reaction has nothing to do "
+    "with it (its work the user never saw, or could not have meant), and a value between for a share in it. "
+    "Judge by the dialogue and by each role's job. Several roles may share in one reaction, and a reaction may "
+    "concern none of them.\n\n"
     "LAST LINES OF THE DIALOGUE BEFORE THE REACTION:\n---\n{recent_dialogue}\n---\n\n"
     "THE USER'S REACTION:\n---\n{message}\n---\n\n"
     "ROLES THAT WORKED IN THE TURN:\n{roles_block}\n\n"
-    'Reply with {{"roles": [the names of the roles the reaction is about]}}.'
+    'Reply with {{"degrees": [{{"role": "<a listed role>", "degree": <0.0..1.0>}}, ...]}}, every listed role '
+    "exactly once."
 )
 
 
@@ -133,23 +135,30 @@ def _roles_block(roles: Any) -> str:
     return "\n".join(f"- {r['role']}: {r.get('purpose') or '(no description)'}" for r in roles or []) or "(none)"
 
 
-def prompt_roles(input: Any, context: Any) -> str:
+def prompt_degrees(input: Any, context: Any) -> str:
     score = float(input["reaction_score"])
-    return _ROLES_PROMPT.format(
+    return _DEGREES_PROMPT.format(
         direction="pleased" if score > 0 else "displeased", score=score,
         recent_dialogue=input.get("recent_dialogue") or "(none)", message=input["message"] or "(empty)",
         roles_block=_roles_block(input.get("roles")),
     )
 
 
-def verify_roles(input: Any, output: Any) -> Optional[str]:
-    named = output.get("roles")
-    if not isinstance(named, list) or not all(isinstance(r, str) for r in named):
-        return '"roles" must be a list of role names'
-    known = {r["role"] for r in input.get("roles") or []}
-    unknown = [r for r in named if r not in known]
+def verify_degrees(input: Any, output: Any) -> Optional[str]:
+    degrees = output.get("degrees")
+    if not isinstance(degrees, list) or not all(isinstance(d, dict) for d in degrees):
+        return '"degrees" must be a list of {"role", "degree"} objects'
+    listed = [r["role"] for r in input.get("roles") or []]
+    given = [d.get("role") for d in degrees]
+    unknown = [r for r in given if r not in listed]
     if unknown:
-        return f'"roles" may name only the listed roles, got {unknown!r}'
+        return f'"degrees" may give only the listed roles, got {unknown!r}'
+    if sorted(given) != sorted(set(listed)):
+        return f'"degrees" must give every listed role exactly once: {sorted(set(listed))!r}'
+    for d in degrees:
+        value = d.get("degree")
+        if not isinstance(value, (int, float)) or isinstance(value, bool) or not 0.0 <= float(value) <= 1.0:
+            return f'the degree of {d.get("role")!r} must be a number from 0.0 to 1.0'
     return None
 
 
@@ -180,9 +189,9 @@ def llm_agents() -> List["M.Agent"]:
             build_prompt=prompt_score, verify=verify_score,
         ),
         M.Agent(
-            ROLES, "1",
-            "Names which of the assistant's internal roles that worked in its previous turn a user's reaction is "
-            "about, from the dialogue and the roles' purposes; none when it is about none of them.",
+            DEGREES, "1",
+            "Decides for each of the assistant's internal roles that worked in its previous turn to what degree "
+            "(0..1) a user's reaction concerns it, from the dialogue and the roles' purposes.",
             input_schema=_object(
                 {
                     "message": _STRING,
@@ -192,7 +201,8 @@ def llm_agents() -> List["M.Agent"]:
                 },
                 required=["message", "reaction_score", "roles"],
             ),
-            output_schema=_object({"roles": {"type": "array", "items": _STRING}}),
-            build_prompt=prompt_roles, verify=verify_roles,
+            output_schema=_object({"degrees": {"type": "array", "items": _object(
+                {"role": _STRING, "degree": {"type": "number"}})}}),
+            build_prompt=prompt_degrees, verify=verify_degrees,
         ),
     ]

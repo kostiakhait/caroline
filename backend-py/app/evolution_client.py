@@ -286,7 +286,8 @@ async def run_reply_agent(role: str, agent_input: dict[str, Any]) -> dict[str, A
 async def turn_roles(turn_id: str) -> list[dict[str, Any]] | None:
     """The evolvable roles that worked in one of the user's turns (2026-12-19):
     [{"role", "purpose"}] -- the server's roles with the purpose it gives, this
-    client's own roles with their agents' descriptions. None on a failure (logged)."""
+    client's own roles with their agents' descriptions -- for turn.reaction.degrees.
+    None on a failure (logged)."""
     data = await _evolution_post("evolution:turnRoles", turnId=turn_id)
     if data is None:
         return None
@@ -302,13 +303,16 @@ async def turn_roles(turn_id: str) -> list[dict[str, Any]] | None:
     return roles
 
 
-async def send_reaction(turn_id: str, score: float, roles: list[str] | None = None) -> list[dict[str, Any]] | None:
+async def send_reaction(turn_id: str, score: float, degrees: dict[str, float] | None = None) -> list[dict[str, Any]] | None:
     """The user's reaction to one of their turns (2026-10-24): evolution:reaction
-    applies it to the evolvable roles of that turn it is about -- `roles`, named by
-    turn.reaction.roles (2026-12-19); none named, none reached -- and to the version
-    of each whose answer the user got. Returns what the server did, role by role,
-    or None on a failure (logged)."""
-    data = await _evolution_post("evolution:reaction", turnId=turn_id, score=score, roles=list(roles or []))
+    applies it to every evolvable role of that turn to its degree -- `degrees`
+    {role: 0..1} from turn.reaction.degrees (2026-12-19); without them the server
+    gives every role 1 -- and to the version of each whose answer the user got; with
+    no open tournament a bad one adds to the role's displeasure, which past its
+    threshold makes a mutation due. Returns what the server did, role by role, or
+    None on a failure (logged)."""
+    fields = {"degrees": dict(degrees)} if degrees is not None else {}
+    data = await _evolution_post("evolution:reaction", turnId=turn_id, score=score, **fields)
     if data is None:
         return None
     return data.get("applied") or []

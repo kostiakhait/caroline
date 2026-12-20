@@ -47,7 +47,10 @@ def _mixin_method():
 TURN_ROLES = [{"role": "reply.review", "purpose": "reviews the reply"}, {"role": "memory.dispatch", "purpose": "routes memory"}]
 
 
-def _score(monkeypatch, score, named=("reply.review",)):
+DEGREES = {"reply.review": 0.8, "memory.dispatch": 0.0}
+
+
+def _score(monkeypatch, score, degrees=DEGREES, roles=TURN_ROLES):
     import app.memory_topics as topics
     import app.plugins.voice_api as voice
     sent, seen = [], {}
@@ -58,18 +61,18 @@ def _score(monkeypatch, score, named=("reply.review",)):
 
     async def turn_roles(turn_id):
         seen["roles_of"] = turn_id
-        return TURN_ROLES
+        return roles
 
-    async def name_reaction_roles(message, recent_dialogue, reaction_score, roles):
-        seen["named_from"] = [r["role"] for r in roles]
-        return list(named)
+    async def reaction_degrees(message, recent_dialogue, reaction_score, given_roles):
+        seen["degrees_for"] = [r["role"] for r in given_roles]
+        return None if degrees is None else dict(degrees)
 
-    async def send_reaction(turn_id, value, roles=None):
-        sent.append((turn_id, value, roles))
+    async def send_reaction(turn_id, value, given_degrees=None):
+        sent.append((turn_id, value, given_degrees))
         return []
 
     monkeypatch.setattr(voice, "score_reaction", score_reaction)
-    monkeypatch.setattr(voice, "name_reaction_roles", name_reaction_roles)
+    monkeypatch.setattr(voice, "reaction_degrees", reaction_degrees)
     monkeypatch.setattr(ec, "turn_roles", turn_roles)
     monkeypatch.setattr(ec, "send_reaction", send_reaction)
     monkeypatch.setattr(topics, "get_current_topic", lambda *a: None)
@@ -91,11 +94,11 @@ def _check(session, message, turn):
     return run(go())
 
 
-def test_the_score_goes_to_the_previous_turn_with_the_roles_it_is_about(monkeypatch):
+def test_the_score_goes_to_the_previous_turn_with_every_roles_degree(monkeypatch):
     sent, seen = _score(monkeypatch, -0.6)
     _check(FakeSession(), "this is wrong", "prev-turn")
-    assert sent == [("prev-turn", -0.6, ["reply.review"])]
-    assert seen["roles_of"] == "prev-turn" and seen["named_from"] == ["reply.review", "memory.dispatch"]
+    assert sent == [("prev-turn", -0.6, DEGREES)]
+    assert seen["roles_of"] == "prev-turn" and seen["degrees_for"] == ["reply.review", "memory.dispatch"]
 
 
 def test_the_scorer_sees_the_dialogue_before_the_message(monkeypatch):
@@ -104,16 +107,22 @@ def test_the_scorer_sees_the_dialogue_before_the_message(monkeypatch):
     assert seen["dialogue"] == "User: write to Anna\nAssistant: I wrote to Anna Petrova."
 
 
-def test_a_reaction_about_no_role_names_none(monkeypatch):
-    sent, _seen = _score(monkeypatch, 0.8, named=())
+def test_when_the_degrees_fail_none_are_sent_and_every_role_gets_one(monkeypatch):
+    sent, _seen = _score(monkeypatch, 0.8, degrees=None)
     _check(FakeSession(), "thanks!", "prev-turn")
-    assert sent == [("prev-turn", 0.8, [])]
+    assert sent == [("prev-turn", 0.8, None)]
 
 
-def test_no_real_reaction_goes_as_zero_and_names_no_role(monkeypatch):
+def test_when_the_turns_roles_fail_no_degrees_are_asked(monkeypatch):
+    sent, seen = _score(monkeypatch, -0.7, roles=None)
+    _check(FakeSession(), "no!", "prev-turn")
+    assert sent == [("prev-turn", -0.7, None)] and "degrees_for" not in seen
+
+
+def test_no_real_reaction_goes_as_zero_without_degrees(monkeypatch):
     sent, seen = _score(monkeypatch, 0.1)
     _check(FakeSession(), "ok next", "prev-turn")
-    assert sent == [("prev-turn", 0.0, [])]
+    assert sent == [("prev-turn", 0.0, None)]
     assert "roles_of" not in seen
 
 
@@ -146,8 +155,10 @@ def test_send_reaction_posts_the_turn_and_score(monkeypatch):
         return {"applied": [{"role": "reply.review", "action": "points"}]}
 
     monkeypatch.setattr(ec, "_evolution_post", post)
-    assert run(ec.send_reaction("t1", 0.5, ["reply.review"])) == [{"role": "reply.review", "action": "points"}]
-    assert posted == [("evolution:reaction", {"turnId": "t1", "score": 0.5, "roles": ["reply.review"]})]
+    assert run(ec.send_reaction("t1", 0.5, {"reply.review": 0.6})) == [{"role": "reply.review", "action": "points"}]
+    assert posted == [("evolution:reaction", {"turnId": "t1", "score": 0.5, "degrees": {"reply.review": 0.6}})]
+    run(ec.send_reaction("t2", -0.5))
+    assert posted[1] == ("evolution:reaction", {"turnId": "t2", "score": -0.5})   # no degrees: every role gets 1
 
 
 def test_turn_roles_gives_the_clients_own_roles_their_purpose(monkeypatch):
@@ -187,3 +198,19 @@ def test_a_round_the_challenger_won_is_recorded_with_the_turn(monkeypatch):
     result = run(ec.run_reply_agent("reply.review", {"x": 1}))
     assert result["output"] == "B"
     assert ("evolution:recordOutcome", {"tournamentId": 7, "winner": "challenger", "turnId": turn_id}) in posted
+
+
+def _degrees_input():
+    return {"message": "no, wrong person", "recent_dialogue": "", "reaction_score": -0.7, "roles": TURN_ROLES}
+
+
+def test_the_degrees_agent_must_give_every_listed_role_once_from_0_to_1():
+    from app.microagents import reaction_score as rs
+    ok = {"degrees": [{"role": "reply.review", "degree": 0.9}, {"role": "memory.dispatch", "degree": 0}]}
+    assert rs.verify_degrees(_degrees_input(), ok) is None
+    assert rs.verify_degrees(_degrees_input(), {"degrees": [{"role": "reply.review", "degree": 0.9}]})   # one missing
+    assert rs.verify_degrees(_degrees_input(), {"degrees": ok["degrees"] + [{"role": "other", "degree": 1}]})
+    assert rs.verify_degrees(_degrees_input(), {"degrees": [{"role": "reply.review", "degree": 1.5},
+                                                            {"role": "memory.dispatch", "degree": 0}]})
+    prompt = rs.prompt_degrees(_degrees_input(), None)
+    assert "reply.review: reviews the reply" in prompt and "displeased" in prompt
