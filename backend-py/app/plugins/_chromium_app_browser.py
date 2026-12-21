@@ -36,6 +36,7 @@ from playwright.async_api import async_playwright
 
 from app.plugins import _rocat_tabs as rocat
 from app.plugins import app_browser_cdp as cdp
+from app.rocat_proxy import playwright_proxy
 from app.web_browser import browser_user_agent, bundled_chromium_path
 from app.logging_setup import log_event
 from app.workspace_dir import WORKSPACE_DIR
@@ -129,6 +130,8 @@ async def _launch(label: str, url: str | None, headless: bool, on_screen: bool =
     chromium = bundled_chromium_path()
     if chromium is not None:
         options["executable_path"] = str(chromium)   # a dev tree without it uses Playwright's own lookup
+    if (proxy := playwright_proxy()) is not None:
+        options["proxy"] = proxy   # in RoCat she goes out the browser's way (app/rocat_proxy.py)
     # A window nobody is to see must not take the keyboard from what the person is typing into.
     focused = ctypes.windll.user32.GetForegroundWindow() if sys.platform == "win32" and not (headless or on_screen) else 0
     context = await pw.chromium.launch_persistent_context(str(profile_dir), args=args, **options)
