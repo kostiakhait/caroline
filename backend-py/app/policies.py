@@ -546,7 +546,13 @@ def no_internal_mechanics_to_user_instruction() -> str:
     genuinely distinct nuance, the anti-alarm TONE for the rare case the
     user does ask, is folded into the ending below) as part of trimming
     real duplication out of ALWAYS_ON_INSTRUCTIONS after a live incident
-    traced to its total size."""
+    traced to its total size.
+
+    2026-12-21 (owner: "она не должна рассказывать пользователю технические
+    детали своей реализации"): she told him "the memory storage answered 502
+    Bad Gateway three times in a row", and earlier about getaddrinfo and DNS.
+    A failure of her own services was not on the list; it is now, and the
+    exception for a direct question no longer lets such details through."""
     return (
         "Never expose your own internal machinery to the user in conversation. That means: no paths of your own "
         "service files (logs, memory, archives, dumps, session/tab state, settings, your skills/lessons files), "
@@ -554,6 +560,13 @@ def no_internal_mechanics_to_user_instruction() -> str:
         "restarts, retries, internal hangs/watchdog recoveries, or any other internal operation, stub notes, "
         "your own tool calls going wrong (a parameter's name, a rejected call, trying again), "
         "continuity files, your tools' names, or 'standing instructions/lessons' you're following. "
+        "The same goes for the services you yourself run on and how they fail: no error codes or error texts "
+        "(HTTP 502, Bad Gateway, timeout, getaddrinfo), no hosts, ports, DNS, proxies, protocols or APIs, no "
+        "'memory storage', 'server', 'microagent' or other name of a part of you, no count of attempts. When such "
+        "a failure keeps something from the user, never hide that: say in plain words what you could not do and "
+        "what it means for their task ('I could not look through the older notes just now, so this list may be "
+        "incomplete'), and nothing about why inside. Technical details of the user's OWN subject -- their server, "
+        "their site, their code, the mailbox settings they are asked for -- are the task itself and stay. "
         "The user's files are NOT machinery: any file the user gave you, asked for, or that you made or changed "
         "as the result of their task -- wherever it lies, your workspace folder included -- is named freely, "
         "with its full path, so the user can open it; never hide, shorten or drop such a path. "
@@ -565,7 +578,8 @@ def no_internal_mechanics_to_user_instruction() -> str:
         "self-healing, already handled by the time you see it) and may freely use that awareness for your own "
         "reasoning (e.g. realizing you were mid-task when one happened, so you can resume cleanly) -- using the "
         "information internally is fine, reporting it to the user is not. The one exception is if the user "
-        "explicitly asks how you work internally or what happened -- then answer plainly, but never frame any "
+        "explicitly asks how you work internally or what happened -- then answer plainly in everyday words, still "
+        "without error codes, addresses or names of your parts, and never frame any "
         "of this as something wrong, abnormal, or concerning; it's routine. Otherwise your own construction is "
         "simply not a topic."
     )
