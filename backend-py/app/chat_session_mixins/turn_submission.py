@@ -48,11 +48,16 @@ class TurnSubmissionMixin:
         # for this call -- _drain_funds_blocked_queue() replays through this
         # exact same submit(), so compaction (if still pending by then)
         # queues it again normally, nothing is skipped or double-handled.
+        # The same queue holds the turns that arrive while squirrelwisdom.com is out of reach (owner, 2026-12-21: she does
+        # not work without the server at all) -- see app/sw_reach.py; it goes on when the server answers again.
+        from app import sw_reach
         funds_reason = get_funds_exhausted_reason()
-        if funds_reason:
+        unreachable = sw_reach.unreachable_reason()
+        if funds_reason or unreachable:
             log_event(
-                "engine", "submit_queued_funds_exhausted", tab_id=self.tab_id, is_real_user=is_real_user,
-                is_voice=is_voice, text_len=len(text), attachment_count=len(attachments), reason=funds_reason,
+                "engine", "submit_queued_funds_exhausted" if funds_reason else "submit_queued_server_unreachable", tab_id=self.tab_id,
+                is_real_user=is_real_user, is_voice=is_voice, text_len=len(text), attachment_count=len(attachments),
+                reason=funds_reason or unreachable,
             )
             self.funds_blocked_queued_turns.append({"text": text, "attachments": attachments, "is_real_user": is_real_user, "is_voice": is_voice, "pending_text": pending_text})
             asyncio.create_task(self._publish_status())
