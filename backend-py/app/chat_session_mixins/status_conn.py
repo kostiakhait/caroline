@@ -39,10 +39,14 @@ class StatusConnMixin:
         network call -- just reads a module-level string) so a change
         reaches the status bar within one tick either direction, not only
         the next time something else happens to trigger a republish."""
+        from app import sw_reach
         current = get_funds_exhausted_reason()
-        if current != self._last_known_funds_exhausted_reason:
-            was_blocked = bool(self._last_known_funds_exhausted_reason)
+        unreachable = sw_reach.unreachable_reason()
+        if current != self._last_known_funds_exhausted_reason or unreachable != self._last_known_unreachable:
+            was_blocked = bool(self._last_known_funds_exhausted_reason or self._last_known_unreachable)
             self._last_known_funds_exhausted_reason = current
+            self._last_known_unreachable = unreachable
+            current = current or unreachable     # the queue goes on only when neither holds it (sw_reach.py)
             asyncio.create_task(self._publish_status())
             # Per explicit instruction (2026-10-15): the transition TO None
             # is what unblocks submit() again -- see funds_blocked_queued_
@@ -76,6 +80,10 @@ class StatusConnMixin:
         # not just a note riding along on ready/working -- the old
         # ready/working return below would otherwise claim the tab is fine
         # while it's actually refusing every new turn.
+        from app import sw_reach
+        if sw_reach.unreachable_reason():
+            queued_note = f" ({len(self.funds_blocked_queued_turns)} message(s) queued)" if self.funds_blocked_queued_turns else ""
+            return "recovering", f"{sw_reach.UNREACHABLE_TEXT}{queued_note}"
         if getattr(self, "_topup_waiting", 0):
             from app.topup_gate import WAITING_TEXT
             return "recovering", WAITING_TEXT

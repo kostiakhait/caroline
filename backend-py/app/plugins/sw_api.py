@@ -17,7 +17,7 @@ from typing import Any
 
 import httpx
 from app.http_tls import ssl_context
-from app import external_session
+from app import external_session, sw_reach
 
 API_URL = "https://www.squirrelwisdom.com/"
 
@@ -200,6 +200,7 @@ async def _post_json(body: dict[str, Any], timeout: float = 30.0, retries: int =
                     if attempt < retries - 1:
                         await asyncio.sleep(0.5 * (attempt + 1))
             else:
+                sw_reach.failed(f"{type(last_err).__name__}: {last_err}")
                 raise last_err  # type: ignore[misc]
             if res.status_code in RETRY_HTTP_STATUSES and status_retry < len(status_pauses):
                 from app.logging_setup import log_event
@@ -209,6 +210,7 @@ async def _post_json(body: dict[str, Any], timeout: float = 30.0, retries: int =
                 status_retry += 1
                 continue
             break
+        sw_reach.status(res.status_code)
         if res.status_code >= 400:
             raise SwApiError(f'SquirrelWisdom API HTTP {res.status_code} for command "{body.get("command")}"')
         result = res.json()

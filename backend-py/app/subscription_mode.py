@@ -41,6 +41,7 @@ from app.account_state import CachedAsyncValue
 from app.logging_setup import log_event
 from app.plugins.notes_api import load_credentials, verify_password
 from app.plugins.sw_api import API_URL, mint_v2_session
+from app import sw_reach
 from app.workspace_dir import WORKSPACE_DIR
 
 SQUIRRELWISDOM_ORIGIN = "https://www.squirrelwisdom.com"
@@ -270,7 +271,12 @@ async def _fetch_sw_status() -> SwStatus:
     email = creds["email"]
     session = await mint_v2_session(creds["email"], creds["password"])
     async with httpx.AsyncClient(verify=ssl_context(), timeout=30.0) as client:
-        res = await client.post(API_URL, json={"command": "wallet:getBalance", "key": SW_SERVICE_KEY, "session": session})
+        try:
+            res = await client.post(API_URL, json={"command": "wallet:getBalance", "key": SW_SERVICE_KEY, "session": session})
+        except httpx.TransportError as exc:
+            sw_reach.failed(f"{type(exc).__name__}: {exc}")
+            raise
+        sw_reach.status(res.status_code)
         data = res.json()
     if data.get(".status") != "ok":
         raise RuntimeError(str(data.get(".reason") or "Balance check failed"))

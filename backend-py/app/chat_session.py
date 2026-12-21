@@ -150,6 +150,7 @@ class ChatSession(
         self._turn_pending = False
         self.turn_pending_since: float | None = None
         self._last_known_funds_exhausted_reason: str | None = None
+        self._last_known_unreachable: str | None = None      # app/sw_reach.py, watched with the funds flag above
         self.pending_user_text: str | None = None
         # Progress remarks already shown to the user (see _send_progress_narration),
         # not yet seen by the model -- delivered with the next submitted message.

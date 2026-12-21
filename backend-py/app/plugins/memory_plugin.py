@@ -63,6 +63,7 @@ from app.http_tls import ssl_context
 from app.context_cap import truncate
 from app import memory_save_queue
 from app import memory_turns
+from app import sw_reach
 from app.logging_setup import log_event
 from app.memory_topics import DETAIL_STALE_AFTER_S, cached_topic_detail, is_stale, recent_topics, replace_topics, set_current_topic, topic_description, topic_detail_age_s, update_topic
 from app.operations import REGISTRY as OPERATIONS
@@ -157,7 +158,10 @@ async def _post(body: dict[str, Any]) -> dict[str, Any]:
                 break
     except Exception as exc:  # noqa: BLE001 -- logged here, re-raised for the caller to handle as before
         log_event("plugin:memory", "api_call_failed", command=command, reason=f"transport error: {exc}")
+        if isinstance(exc, httpx.TransportError):
+            sw_reach.failed(f"{type(exc).__name__}: {exc}")
         raise
+    sw_reach.status(response.status_code)
     if response.status_code >= 400:
         log_event("plugin:memory", "api_call_failed", command=command, http_status=response.status_code, body=response.text[:500])
         raise SwApiError(f'SquirrelWisdom API HTTP {response.status_code} for command "{command}"')
