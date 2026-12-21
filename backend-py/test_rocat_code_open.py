@@ -137,3 +137,32 @@ def test_an_address_with_several_query_parts_reaches_the_tab_whole(rocat) -> Non
     url = "https://example.com/search?q=cats&page=2"
     loop.run_until_complete(plugin.rocat_tab_open({"url": url}, None))
     assert fake.opened == [url]
+
+
+def _workspace(file: Path, folders: list[str], **extra) -> Path:
+    file.write_text(json.dumps({"name": "W", "folders": [{"path": p} for p in folders], **extra}), encoding="utf-8")
+    return file
+
+
+def test_a_file_in_any_folder_of_an_open_workspace_is_shown_in_its_tab(rocat, tmp_path: Path) -> None:
+    fake, loop = rocat
+    a, b = tmp_path / "a", tmp_path / "elsewhere" / "b"
+    a.mkdir()
+    b.mkdir(parents=True)
+    f = b / "x.go"
+    f.write_text("")
+    ws = _workspace(a / "p.rocat-workspace", [".", str(b)], caroline={"notes": "kept"})
+    fake.add("ide", "chrome://code/?" + urllib.parse.urlencode({"ws": str(ws)}))
+    out = json.loads(loop.run_until_complete(plugin.rocat_code_open({"path": str(f), "line": 2}, None))["text"])
+    assert out["shown"]["id"] == "ide" and fake.opened == []
+    assert fake.evaluated == [f"window.rocatCode.open({json.dumps(str(f))}, 2)"]
+
+
+def test_a_workspace_file_opens_as_the_project(rocat, tmp_path: Path) -> None:
+    fake, loop = rocat
+    ws = _workspace(tmp_path / "p.rocat-workspace", ["."])
+    loop.run_until_complete(plugin.rocat_code_open({"path": str(ws)}, None))
+    query = urllib.parse.parse_qs(urllib.parse.urlsplit(fake.opened[0]).query)
+    assert query == {"ws": [str(ws)]}
+    loop.run_until_complete(plugin.rocat_code_open({"path": str(ws)}, None))
+    assert fake.activated == ["new1"] and len(fake.opened) == 1
