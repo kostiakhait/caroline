@@ -1,4 +1,4 @@
-"""image_gen -- text-to-image generation, backed by the beautysqrl.com AI
+"""image_gen -- text-to-image generation, backed by the squirrelwisdom.com AI
 API (see d:/REPO/gamepool/AI.md for the full protocol reference -- the
 same service that project's own game-asset generation scripts use).
 

@@ -18,17 +18,10 @@ from app.logging_setup import log_event
 from app.reforce_v2 import ReforceError
 from app.reforce_v2 import call as reforce_call
 
-# Bug fix (2026-10-08), confirmed live: this must match the vhost
-# reforce_v2.REFORCE_URL actually sends file:write to (beautysqrl.com),
-# not just "the squirrelwisdom.com domain" in general -- squirrelwisdom.com
-# and beautysqrl.com resolve to the same server IP but are separate nginx
-# vhosts with separate document roots. Left pointed at squirrelwisdom.com
-# (stale since some earlier point, before/independent of reforce_v2's own
-# migration), document:openForEdit built a documentUrl on the WRONG vhost
-# -- the file was really sitting in beautysqrl.com's own caroline_docs/,
-# so OnlyOffice's own fetch of that URL 404'd ("Download failed."),
-# confirmed directly via curl against both.
-SQUIRRELWISDOM_ORIGIN = "https://beautysqrl.com"
+# Must be the origin of the vhost reforce_v2.REFORCE_URL sends file:write to:
+# document:openForEdit builds the documentUrl on it, and a vhost with another
+# document root answers 404 there ("Download failed." in OnlyOffice).
+SQUIRRELWISDOM_ORIGIN = "https://squirrelwisdom.com"
 
 # token (2026-12-03): the Document Server JWT over the editor config, signed by reforce; passed into the config as is.
 _CONFIG_FIELDS = ("documentType", "fileType", "editable", "key", "documentUrl", "onlyofficeUrl", "title", "callbackUrl", "token")
