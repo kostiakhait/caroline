@@ -167,7 +167,7 @@ def wrap_tool(plugin_name: str, plugin_tool: PluginTool) -> SdkMcpTool[Any]:
     async def dispatching_handler(args: dict[str, Any]) -> dict[str, Any]:
         if left_out_ok:
             args = {**{k: None for k in left_out_ok}, **args}  # what a model passing null would have sent
-        envelope = await dispatch(plugin_name, plugin_tool.name, plugin_tool.handler, args)
+        envelope = await dispatch(plugin_name, plugin_tool.name, plugin_tool.handler, args, plugin_tool=plugin_tool)
         response = _envelope_to_mcp_response(envelope)
         if envelope.get("memory_note"):
             response["content"] = list(response["content"]) + [{"type": "text", "text": envelope["memory_note"]}]
