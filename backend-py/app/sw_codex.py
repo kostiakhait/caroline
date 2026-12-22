@@ -53,11 +53,11 @@ BASE_INSTRUCTIONS = (
     "are to the user and how you work: follow them. Use only the tools you are given; never invent a result of a tool. "
     "Do the task with as few tool calls as it needs, and answer in the user's language."
 )
-# Codex's other built-in sections: none of them applies in SW (no sandbox to describe, no skills, plugins, apps or
-# collaboration modes of Codex's own).
+# Codex's other built-in sections: none of them applies in SW (no sandbox to describe, no apps or collaboration modes of
+# Codex's own). The skills and plugin sections are no session settings since Codex 0.172 (they belong to the model
+# catalog; Codex warned that it ignores them, 2026-12-22), so they are not passed.
 SECTIONS_OFF = [
-    "include_permissions_instructions=false", "include_skills_usage_instructions=false", "include_plugin_usage_instructions=false",
-    "include_apps_instructions=false", "include_collaboration_mode_instructions=false",
+    "include_permissions_instructions=false", "include_apps_instructions=false", "include_collaboration_mode_instructions=false",
 ]
 
 
