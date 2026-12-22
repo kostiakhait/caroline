@@ -1778,7 +1778,7 @@ def _make_executor_fn(
             # Waits for the real outcome (see dispatch()'s wait_to_end): this
             # thread blocks on the result anyway, and a "running" answer only
             # handed the model an internal operation to narrate to the user.
-            return await dispatch(plugin_name, plugin_tool.name, plugin_tool.handler, args, wait_to_end=True)
+            return await dispatch(plugin_name, plugin_tool.name, plugin_tool.handler, args, wait_to_end=True, plugin_tool=plugin_tool)
 
         envelope = asyncio.run_coroutine_threadsafe(_run(), main_loop).result()
         log_event("engine", "small_model_tool_result", tab_id=tab_id, tool=name, status=envelope.get("status"))

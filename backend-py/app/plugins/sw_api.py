@@ -185,7 +185,13 @@ async def _post_json(body: dict[str, Any], timeout: float = 30.0, retries: int =
     session.py) is where narration's own retrying already happens, on
     purpose, one layer up. Every other caller keeps the default 3."""
     import asyncio
+    from app import action_outcome
 
+    # A call that changes something (app/action_outcome.py, 2026-12-23: a letter went out twice) makes one attempt:
+    # no repeat on a broken line, a time-out or a 502/503 -- the first attempt may have been done.
+    changing = action_outcome.changing_call()
+    if changing is not None:
+        retries = 1
     status_pauses = status_retry_pauses(retries)
     async with httpx.AsyncClient(verify=ssl_context(), timeout=timeout) as client:
         status_retry = 0
@@ -201,6 +207,8 @@ async def _post_json(body: dict[str, Any], timeout: float = 30.0, retries: int =
                         await asyncio.sleep(0.5 * (attempt + 1))
             else:
                 sw_reach.failed(f"{type(last_err).__name__}: {last_err}")
+                if changing is not None:
+                    action_outcome.mark_unknown(changing, f'{body.get("command")}: {type(last_err).__name__}')
                 raise last_err  # type: ignore[misc]
             if res.status_code in RETRY_HTTP_STATUSES and status_retry < len(status_pauses):
                 from app.logging_setup import log_event
@@ -211,6 +219,8 @@ async def _post_json(body: dict[str, Any], timeout: float = 30.0, retries: int =
                 continue
             break
         sw_reach.status(res.status_code)
+        if changing is not None and res.status_code in action_outcome.UNKNOWN_HTTP_STATUSES:
+            action_outcome.mark_unknown(changing, f'{body.get("command")}: HTTP {res.status_code}')
         if res.status_code >= 400:
             raise SwApiError(f'SquirrelWisdom API HTTP {res.status_code} for command "{body.get("command")}"')
         result = res.json()
