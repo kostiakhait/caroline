@@ -396,12 +396,12 @@ class _SeenStore:
         if not force and now - self._saved_at < self.SAVE_EVERY_S:
             return
         self._saved_at = now
+        # Written off the event loop, and not when nothing changed (2026-12-23, app/file_writes.py).
+        from app import file_writes
+
         try:
-            path = self._path()
-            tmp = path.with_suffix(".tmp")
-            tmp.write_text(json.dumps(self._load()), encoding="utf-8")
-            tmp.replace(path)
-        except OSError as exc:
+            file_writes.write_text_soon(self._path(), json.dumps(self._load()))
+        except (OSError, ValueError) as exc:
             log_event("plugin:telegram", "seen_save_failed", error=str(exc)[:200])
 
     def _account(self, account: str) -> dict[str, Any]:

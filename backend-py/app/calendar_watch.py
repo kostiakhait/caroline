@@ -47,11 +47,16 @@ def load(workspace_dir: str) -> dict[str, Any]:
 
 
 def save(workspace_dir: str, data: dict[str, Any]) -> None:
-    path = _path(workspace_dir)
-    path.parent.mkdir(parents=True, exist_ok=True)
-    tmp = path.with_suffix(".tmp")
-    tmp.write_text(json.dumps(data, ensure_ascii=False, indent=1), encoding="utf-8")
-    tmp.replace(path)
+    from app import file_writes
+
+    file_writes.write_text_now(_path(workspace_dir), json.dumps(data, ensure_ascii=False, indent=1))
+
+
+async def save_async(workspace_dir: str, data: dict[str, Any]) -> None:
+    """The watch's own save (2026-12-23): on a worker thread, and only when the state changed (app/file_writes.py)."""
+    from app import file_writes
+
+    await file_writes.write_json(_path(workspace_dir), data, ensure_ascii=False, indent=1)
 
 
 # The owner's settings (app/owner_settings.py): every timing here is his to change in the dialogue.
@@ -290,7 +295,7 @@ async def tick(workspace_dir: str, deliver: Callable[[str], None], read: Callabl
         state["digestDate"] = today.isoformat()
     cutoff = (now - FIRED_KEEP).timestamp()
     state["fired"] = {k: v for k, v in fired.items() if v >= cutoff}
-    save(workspace_dir, state)
+    await save_async(workspace_dir, state)
     for note in notes:
         log_event("engine", "calendar_watch_told", note=note[:160])
         deliver(note)

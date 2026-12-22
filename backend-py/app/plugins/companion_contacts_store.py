@@ -57,8 +57,21 @@ def load_store(workspace_dir: str) -> dict[str, Any]:
 
 
 def save_store(workspace_dir: str, store: dict[str, Any]) -> None:
+    from app import file_writes
+
     try:
-        _store_path(workspace_dir).write_text(json.dumps(store, indent=2, ensure_ascii=False), encoding="utf-8")
+        file_writes.write_text_now(_store_path(workspace_dir), json.dumps(store, indent=2, ensure_ascii=False))
+    except Exception as exc:
+        log_event("plugin:companion", "contacts_store_save_failed", error=str(exc))
+
+
+async def save_store_async(workspace_dir: str, store: dict[str, Any]) -> None:
+    """The sync loop's save (2026-12-23): serialised and written on a worker thread, and only when the text changed --
+    the whole store written inside the event loop held it (app/file_writes.py)."""
+    from app import file_writes
+
+    try:
+        await file_writes.write_json(_store_path(workspace_dir), store, indent=2, ensure_ascii=False)
     except Exception as exc:
         log_event("plugin:companion", "contacts_store_save_failed", error=str(exc))
 

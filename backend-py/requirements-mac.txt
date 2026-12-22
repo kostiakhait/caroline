@@ -16,6 +16,7 @@ cffi==2.1.1
 charset-normalizer==3.5.3
 claude-agent-sdk==0.2.174
 click==8.5.1
+cryptg==0.6.1
 cryptography==51.0.0; platform_machine == "arm64"
 cryptography==48.0.1; platform_machine == "x86_64"   # Intel: the newest with a wheel
 ctranslate2==4.9.1

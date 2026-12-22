@@ -96,8 +96,8 @@ from app.login_api import get_v2_session, is_logged_in
 from app.logging_setup import log_event
 from app.plugins.companion_contacts_store import load_store as load_contacts_store
 from app.plugins.companion_contacts_store import replace_device_contacts
-from app.plugins.companion_contacts_store import save_store as save_contacts_store
-from app.plugins.companion_sms_store import load_store, merge_messages, save_store, since_cursor
+from app.plugins.companion_contacts_store import save_store_async as save_contacts_store_async
+from app.plugins.companion_sms_store import load_store, merge_messages, save_store_async, since_cursor
 from app.plugins.sw_api import SessionExpiredError, SwApiError, call_v2
 from app.task_supervisor import supervise
 
@@ -1181,13 +1181,14 @@ async def _sms_sync_tick(workspace_dir: str) -> None:
         return
     if not devices:
         return
-    store = load_store(workspace_dir)
+    # Read and written off the event loop (2026-12-23): the whole store, a megabyte and more, held the loop.
+    store = await asyncio.to_thread(load_store, workspace_dir)
     changed = False
     for device in devices:
         if await _sms_sync_one_device(store, device["deviceId"], device.get("phoneNumber")):
             changed = True
     if changed:
-        save_store(workspace_dir, store)
+        await save_store_async(workspace_dir, store)
 
 
 async def _sms_sync_one_device(store: dict[str, Any], device_id: str, phone_number: str | None) -> bool:
@@ -1313,13 +1314,13 @@ async def _contacts_sync_tick(workspace_dir: str) -> None:
         return
     if not devices:
         return
-    store = load_contacts_store(workspace_dir)
+    store = await asyncio.to_thread(load_contacts_store, workspace_dir)
     changed = False
     for device in devices:
         if await _contacts_sync_one_device(store, device["deviceId"], device.get("phoneNumber")):
             changed = True
     if changed:
-        save_contacts_store(workspace_dir, store)
+        await save_contacts_store_async(workspace_dir, store)
 
 
 async def _contacts_sync_one_device(store: dict[str, Any], device_id: str, phone_number: str | None) -> bool:
