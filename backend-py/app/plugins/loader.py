@@ -160,9 +160,10 @@ def _envelope_to_mcp_response(envelope: dict[str, Any], tool: str = "", call_key
 
 def explain_missing_parameter(envelope: dict[str, Any], plugin_tool: PluginTool, args: dict[str, Any]) -> dict[str, Any]:
     """A call that failed because a parameter was not passed says so. The handler's KeyError alone reads "'path'" (2026-12-19: a
-    model repeated read_file({}) 400 times on "failed: 'path'"). A KeyError about anything else is left as it is."""
+    model repeated read_file({}) 400 times on "failed: 'path'"). A KeyError about anything else is left as it is. A parameter
+    passed as null is not passed either (2026-12-22: email_get_message with "uid": null failed with a bare "'uid'")."""
     key = envelope.get("missing_key")
-    if envelope.get("status") != "error" or not isinstance(key, str) or key in args:
+    if envelope.get("status") != "error" or not isinstance(key, str) or args.get(key) is not None:
         return envelope
     schema = _sdk_build_input_schema(SdkMcpTool(name="", description="", input_schema=schema_with_optionals(plugin_tool.input_schema), handler=None))
     if key not in (schema.get("properties") or {}):
@@ -187,7 +188,7 @@ def wrap_tool(plugin_name: str, plugin_tool: PluginTool) -> SdkMcpTool[Any]:
     async def dispatching_handler(args: dict[str, Any]) -> dict[str, Any]:
         if left_out_ok:
             args = {**{k: None for k in left_out_ok}, **args}  # what a model passing null would have sent
-        envelope = explain_missing_parameter(await dispatch(plugin_name, plugin_tool.name, plugin_tool.handler, args), plugin_tool, args)
+        envelope = explain_missing_parameter(await dispatch(plugin_name, plugin_tool.name, plugin_tool.handler, args, plugin_tool=plugin_tool), plugin_tool, args)
         call_key = f"{plugin_tool.name} {json.dumps(args, ensure_ascii=False, sort_keys=True, default=str)}"
         response = _envelope_to_mcp_response(envelope, plugin_tool.name, call_key)
         if envelope.get("memory_note"):

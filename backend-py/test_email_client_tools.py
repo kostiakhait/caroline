@@ -89,3 +89,23 @@ def test_every_tool_has_a_schema():
     assert {"email_discover", "email_save_draft", "email_wait_for_new_mail"} <= names
     saved = next(t for t in email_plugin.PLUGIN.tools if t.name == "email_save_draft")
     assert schema_with_optionals(saved.input_schema)["required"] == ["address"]
+
+
+@pytest.mark.parametrize("tool", ["email_get_message", "email_get_thread", "email_download_attachment"])
+def test_a_letter_call_without_uid_says_what_it_needs_and_where_to_get_it(calls, monkeypatch, tool):
+    """22.12: email_get_message without `uid` failed with a bare "'uid'"."""
+    monkeypatch.setattr(email_credentials, "fill", _same)
+    handler = getattr(email_plugin, tool)
+    with pytest.raises(ValueError) as err:
+        asyncio.run(handler({**IMAP, "folder": "INBOX", "uid": None}, None))
+    assert "`uid`" in str(err.value) and "email_list_messages" in str(err.value)
+    assert not calls[0]   # nothing was asked of the server
+
+
+def test_email_send_says_at_once_that_an_answer_goes_through_email_send_reply():
+    send = next(t for t in email_plugin.PLUGIN.tools if t.name == "email_send")
+    assert send.description.startswith("Sends a NEW email. An answer to a letter is never sent with this tool: use email_send_reply")
+
+
+async def _same(args):
+    return args

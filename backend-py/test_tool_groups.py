@@ -166,3 +166,11 @@ def test_a_missing_parameter_is_named():
     # a KeyError that is not about a parameter stays what it is
     out = asyncio.run(loader.wrap_tool("files", PluginTool("other", "x", {"path": str}, broken)).handler({"path": "a"}))
     assert "jobId" in out["content"][0]["text"] and "was not passed" not in out["content"][0]["text"]
+
+
+def test_a_parameter_passed_as_null_is_named_as_not_passed():
+    async def handler(args, report_progress):
+        return {"text": args["path"] or {}["path"]}
+
+    out = asyncio.run(loader.wrap_tool("files", PluginTool("read_file", "reads", {"path": str}, handler)).handler({"path": None}))
+    assert out["isError"] and '"path" of read_file was not passed' in out["content"][0]["text"]

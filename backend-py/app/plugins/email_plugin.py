@@ -132,6 +132,18 @@ def _uids(args: dict[str, Any]) -> list[Any]:
     return many
 
 
+def _need_letter(args: dict[str, Any], tool: str) -> None:
+    """A call about one letter says what it needs and where to get it (2026-12-22: email_get_message without `uid` failed
+    with a bare "'uid'")."""
+    missing = [name for name in ("folder", "uid") if args.get(name) in (None, "")]
+    if missing:
+        raise ValueError(
+            f"{tool} needs {' and '.join(f'`{m}`' for m in missing)} of the letter: take the letter's `uid` from "
+            "email_list_messages (or email_read_range / email_list_messages_batch) of that mailbox, and `folder` from "
+            "the same listing (e.g. \"INBOX\")."
+        )
+
+
 def _target(uids: list[Any]) -> dict[str, Any]:
     return {"uid": uids[0]} if len(uids) == 1 else {"uids": uids}
 
@@ -291,6 +303,7 @@ async def email_calendar_parts(args: dict[str, Any], _rp: Any) -> dict[str, Any]
 
 @_with_saved_credentials
 async def email_get_message(args: dict[str, Any], _rp: Any) -> dict[str, Any]:
+    _need_letter(args, "email_get_message")
     async def do(session: str) -> Any:
         result = await call_v2("email:getMessage", session=session, folder=args["folder"], uid=args["uid"], **_creds_kwargs(args))
         return {k: v for k, v in result.items() if k not in (".status", ".msgid")}
@@ -339,6 +352,7 @@ _ALL_MATCHES = 100_000  # listMessages' own default is 20; a thread is read whol
 async def email_get_thread(args: dict[str, Any], _rp: Any) -> dict[str, Any]:
     """The whole correspondence a letter belongs to (app/email_thread.py has the why): the inbox and Sent searched by the
     subject, kept when the subject key and the other side match, read in full, oldest first, each with its author."""
+    _need_letter(args, "email_get_thread")
     from app import email_thread
 
     mailbox = str(args.get("address") or "")
@@ -481,6 +495,7 @@ async def email_delete_folder(args: dict[str, Any], _rp: Any) -> dict[str, Any]:
 
 @_with_saved_credentials
 async def email_download_attachment(args: dict[str, Any], _rp: Any) -> dict[str, Any]:
+    _need_letter(args, "email_download_attachment")
     async def do(session: str) -> Any:
         return await call_v2(
             "email:downloadAttachment", session=session, folder=args["folder"], uid=args["uid"],
@@ -950,7 +965,8 @@ PLUGIN = Plugin(
         ),
         PluginTool(
             "email_send",
-            "Sends an email via Camerlengo. To authenticate as one of YOUR OWN mailboxes (own SMTP creds, own "
+            "Sends a NEW email. An answer to a letter is never sent with this tool: use email_send_reply (folder + uid "
+            "of the letter you answer). Sends via Camerlengo. To authenticate as one of YOUR OWN mailboxes (own SMTP creds, own "
             "From, a Sent-folder copy), pass ALL of address/password/imapHost/smtpHost together -- these are "
             "not independently optional, and smtpHost is NOT the same host as imapHost for real providers "
             "(e.g. Gmail: imap.gmail.com vs. smtp.gmail.com). For a mailbox that has worked before, `address` "
