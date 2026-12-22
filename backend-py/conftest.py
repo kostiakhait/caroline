@@ -13,3 +13,12 @@ def _server_reachable_at_start():
 
     sw_reach.answered()
     yield
+
+
+@pytest.fixture(autouse=True)
+def _tools_change_nothing_unless_said(monkeypatch):
+    """operations.dispatch asks sw.tool.effect (a model, over the network) whether a tool changes something
+    (app/action_outcome.py). A test never asks a model: its tools change nothing unless the test says otherwise."""
+    from app import operations
+
+    monkeypatch.setattr(operations, "_tool_changes", lambda plugin_tool, tab_id: False)

@@ -67,6 +67,7 @@ See `permission_guard.py` for a compact example (schema, prompt, verify, `llm_ag
 
 **SW cascade advisors and checks:** `sw.memory.need`, `sw.tier.advice`, `sw.task.tags`,
 `sw.tools.groups` / `sw.tools.calls` (tool advisor), `sw.tool.effect`, `sw.action.scope`,
+`sw.action.check` / `sw.action.verify` (was a changing call whose answer never came done? app/action_outcome.py),
 `sw.account.consistency`, `sw.task.on_behalf`, `sw.content.extract` / `sw.content.grounding`,
 `sw.result.evidence` / `sw.result.complete`, `sw.attempt.progress`, `sw.history.compact`,
 `sw.turn.tools.summarize`. Web research uses the `web.*` agents in `web_research_agents.py`.

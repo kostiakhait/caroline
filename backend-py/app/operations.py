@@ -364,6 +364,7 @@ def _notify_operation_completed(plugin_name: str, op: Operation) -> None:
 
 async def dispatch(
     plugin_name: str, tool_name: str, handler: ToolHandler, args: dict[str, Any], wait_to_end: bool = False,
+    plugin_tool: Any = None,
 ) -> dict[str, Any]:
     """Runs one tool call through the uniform start/status/stop contract.
     Always logs call/result/error/duration at the engine level (see
@@ -391,6 +392,10 @@ async def dispatch(
     turn (see get_permission_block's own caller-side docstring) -- the
     real handler is never invoked for a blocked call, belt-and-suspenders
     on top of that stop.
+
+    `plugin_tool` (2026-12-23): the tool itself, for its description. A tool that changes something
+    (sw.tool.effect) is run once, never repeated by itself, and an answer that never came is checked --
+    see app/action_outcome.py.
 
     Only a guarded action (see _guarded_action) consults that check: anything
     else runs, and the pending block stays armed for the action itself."""
@@ -439,6 +444,13 @@ async def dispatch(
         if file_blocked_reason:
             log_event(f"plugin:{plugin_name}", "operation_blocked_file_transfer", tool=tool_name, reason=file_blocked_reason)
             return {"operation_id": "", "status": "error", "error": f"Blocked: {file_blocked_reason}"}
+    if plugin_tool is not None and await asyncio.to_thread(_tool_changes, plugin_tool, tab_id):
+        from app import action_outcome
+
+        instead = await action_outcome.before_repeat(tab_id, plugin_name, tool_name, args)
+        if instead is not None:
+            return instead
+        handler = action_outcome.guard(plugin_name, tool_name, handler, tab_id)
     op = REGISTRY.create(tool_name, tab_id=tab_id)
     op.args_preview = json.dumps(args, ensure_ascii=False, default=str)[:200] if args else ""
     op.call_key = f"{tool_name} {json.dumps(args or {}, ensure_ascii=False, sort_keys=True, default=str)}"
@@ -566,6 +578,13 @@ def _record_finished_send(tab_id: str | None, tool_name: str, args: dict[str, An
         asyncio.get_running_loop().create_task(save())
     except Exception as exc:  # noqa: BLE001
         log_event("engine", "action_record_failed", tool=tool_name, error=str(exc)[:200])
+
+
+def _tool_changes(plugin_tool: Any, tab_id: str | None) -> bool:
+    """sw.tool.effect for this tool (kept per tool by small_model_engine._changes_something). Blocking: run on a thread."""
+    from app.small_model_engine import _changes_something
+
+    return _changes_something(plugin_tool.name, plugin_tool.description, plugin_tool.input_schema, tab_id)
 
 
 def _with_note(envelope: dict[str, Any], memory_note: str | None) -> dict[str, Any]:
