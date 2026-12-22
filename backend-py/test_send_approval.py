@@ -185,3 +185,28 @@ def test_the_judge_sees_the_question_the_owner_answered(session, monkeypatch):
                                    "USER: Send from 222"]
     assert seen[0]["answers"] == ["Yes, from 111 if possible", "Send from 222"]
     assert "Or send from 222?" in sa.prompt_shown(seen[0], None)
+
+
+def test_a_go_with_a_copy_added_is_a_yes_when_the_call_carries_that_copy(monkeypatch):
+    """22.12: "Yes, send it with a copy to <address>" was judged "changes", and the owner had to say yes again."""
+    seen = []
+
+    async def fake(name, module, agent_input):
+        seen.append(agent_input)
+        return {"status": "ok", "output": {"decision": "yes", "words": "Yes, send it with a copy to b@example.org",
+                                           "addressing": "a copy to b@example.org", "changes": ""}}
+
+    monkeypatch.setattr(voice_api, "_run_local_microagent", fake)
+    call = "tool: email_send_reply\nto: a@example.org\ncc: b@example.org"
+    assert run(voice_api.check_shown_approval("draft", ["Yes, send it with a copy to b@example.org"], call)) is True
+    assert seen[0]["call"] == call
+    assert sa.verify_shown({"answers": ["Yes, send it with a copy to b@example.org"]},
+                           {"decision": "yes", "words": "Yes, send it with a copy to b@example.org",
+                            "addressing": "a copy to b@example.org", "changes": ""}) is None
+
+
+def test_the_judge_is_told_a_go_with_an_addressing_change_is_a_yes_and_a_text_change_is_not():
+    prompt = sa.prompt_shown({"shown": "draft", "exchange": ["USER: yes, with a copy to b@example.org"], "call": "c"}, None)
+    assert "change of the ADDRESSING in the same answer" in prompt and "`addressing`" in prompt
+    assert "change the TEXT or the SUBJECT" in prompt and "has to be shown first" in prompt
+    assert "the copy missing or to another address" in prompt
