@@ -6,6 +6,11 @@ send.approval.asked -- the assistant asked something and nobody has answered: is
 Incident 2026-12-02: a correction of the shown draft (another sender, a copy added) was taken for a yes, and the
 old version went out; later the assistant asked whether to send again and sent without the answer.
 
+2026-12-22: "Yes, send it with a copy to <address>" was judged "changes" although the call carried exactly that copy,
+and the owner had to say yes a second time. A go with a change of the addressing in the same answer (a recipient or a
+copy added or removed, another sending mailbox) is a yes when the call carries exactly that change; a change of the
+text or the subject still has to be shown first.
+
 Client-side only. Run on the careful ladder (CAREFUL): a wrong "yes" cannot be taken back."""
 
 from __future__ import annotations
@@ -29,26 +34,32 @@ _SHOWN_PROMPT = (
     "An AI assistant showed its user a draft of an outgoing message. The user then wrote the messages below. The "
     "assistant is now about to run the send call below. May it?\n\n"
     "Decide by the user's LATEST word on this draft:\n"
-    '- "yes": an unconditional go for sending it exactly as shown: same text, sender, recipients, copies, subject.\n'
-    '- "changes": the user asks for ANY change (another sender or name, a recipient or a copy added or removed, '
-    "wording, subject, time) -- even when it also says \"send\". A correction is never a yes to the old version; "
-    "the new one has to be shown first.\n"
+    '- "yes": an unconditional go for sending it as shown: the same text and subject, and the same sender, recipients and copies unless he changed them in the same answer (see below).\n'
+    '- "changes": the user asks to change the TEXT or the SUBJECT (wording, content, attachments, the sender\'s '
+    "display name, time) -- even when it also says \"send\". A changed text is never a yes to the old version; the new "
+    "one has to be shown first.\n"
+    "A go given together with a change of the ADDRESSING in the same answer -- a recipient or a copy added or removed, "
+    "another sending mailbox (\"yes, send it with a copy to X\", \"send, but from my other mailbox\") -- is \"yes\" "
+    "when the call carries exactly that change and is otherwise as shown; write that change in `addressing`, never in "
+    "`changes`. When the call does not carry it exactly (the copy missing or to another address, another change "
+    "besides), it is \"changes\".\n"
     '- "no": refuses, stops, or postpones.\n'
     '- "unclear": anything else, including a remark or a question about something else.\n'
     "A go stays given: a later question or complaint about why it has not gone yet, or about something else, does "
     "not withdraw it.\n"
     "A short go such as \"ok, send\" to the draft is \"yes\". Names in the draft where the call has addresses, the "
     "assistant's own remarks around the draft, and markup are not differences.\n"
-    'Also "changes" when the send call differs from what was shown or from what the user said: another sending '
-    "mailbox or account, other recipients or copies.\n"
+    'Also "changes" when the send call differs from what was shown together with what the user said: another '
+    "sending mailbox or account, other recipients or copies than he asked for.\n"
     "In the call, `address`/`from` is the mailbox it goes from; `account` \"owner\" is the user's own account, "
     "\"self\" the assistant's.\n\n"
-    "First write in `changes` what the user asks to change, in a few words (\"\" when nothing): even one small "
-    "addition makes the decision \"changes\", however the message begins.\n"
+    "First write in `addressing` the change of recipients, copies or sending mailbox the user gave with his go (\"\" "
+    "when none). Then write in `changes` what else he asks to change, in a few words (\"\" when nothing is left besides "
+    "the addressing): even one small addition makes the decision \"changes\", however the message begins.\n"
     'In `words` copy, character for character, the user\'s words that decide ("" when none do).\n\n'
     "SHOWN TO THE USER:\n<<<\n{shown}\n>>>\n\nTHE USER'S MESSAGES AFTER IT (oldest first):\n<<<\n{answers}\n>>>\n\n"
     "THE SEND CALL:\n<<<\n{call}\n>>>\n\n"
-    'Reply with JSON: {{"changes": "", "decision": "yes|changes|no|unclear", "words": "..."}}'
+    'Reply with JSON: {{"addressing": "", "changes": "", "decision": "yes|changes|no|unclear", "words": "..."}}'
 )
 
 _ASKED_PROMPT = (
@@ -95,7 +106,8 @@ def llm_agents() -> List["M.Agent"]:
         M.Agent(
             SHOWN, "1", "Whether the user's answer to a shown draft is a go for this very send.",
             input_schema=_object({"shown": _STRING, "answers": strings, "call": _STRING}),
-            output_schema=_object({"changes": _STRING, "decision": _STRING, "words": _STRING}),
+            output_schema=_object({"addressing": _STRING, "changes": _STRING, "decision": _STRING, "words": _STRING},
+                                  required=["changes", "decision", "words"]),
             build_prompt=prompt_shown, verify=verify_shown,
         ),
         M.Agent(
