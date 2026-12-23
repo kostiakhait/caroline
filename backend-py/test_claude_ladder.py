@@ -55,7 +55,8 @@ class Session(LadderMixin):
     async def send(self, envelope):
         self.sent.append(envelope)
 
-    async def _translate_wire_visible_text(self, wire):
+    async def _translate_wire_visible_text(self, wire, must_show=False):
+        self.must_show = must_show
         return wire
 
 
@@ -559,21 +560,37 @@ def test_stuck_only_on_the_top_rung_and_only_for_repeated_failed_calls():
 
 
 @pytest.mark.parametrize("engine", ["claude", "openai"])
-def test_the_stuck_top_rung_is_interrupted_once_and_the_user_is_told(engine):
+def test_the_stuck_top_rung_is_stopped_once_with_a_report_of_why(engine, monkeypatch):
+    """2026-12-23, owner: a task goes on openly with the narrator, or stops with a report of why it did not work."""
     session = Session()
     session.engine_kind = engine
-    stops = []
+    stops, cancelled = [], []
 
     async def interrupt():
         stops.append(1)
 
     session.client.interrupt = interrupt
-    session._ladder = turn = cl.LadderTurn(user_text="x", rung=2, real_user=False)
+    monkeypatch.setattr("app.chat_session_mixins.ladder.REGISTRY.cancel_for_tab", lambda tab: cancelled.append(tab) or 2)
+    session._ladder = turn = cl.LadderTurn(user_text="x", rung=2, real_user=True)
     for n in range(cl.STUCK_REPEATS + 1):
-        call(turn, n, name="read_file", content="failed: 'path'", args={})
+        call(turn, n, name="mcp__caroline__call_tool", content="Error: 502 Bad Gateway\nmore", args={"name": "notes_search"})
     run(session._ladder_stall_check())
     run(session._ladder_stall_check())
     assert stops == [1] and turn.gave_up
     assert run(session._ladder_on_result(object())) is False                 # the turn ends as usual ...
-    assert [e["message"]["message"]["content"][0]["text"] for e in session.sent] == [cl.GAVE_UP_TEXT]
-    assert not session.queue and not turn.active and session._post_turn_checks_halted   # ... and nothing starts it again
+    [report] = [e["message"]["message"]["content"][0]["text"] for e in session.sent]
+    assert "- notes_search: Error: 502 Bad Gateway\n" in report              # ... with the tool that failed and its answer,
+    assert session.must_show                                                 # which no reply check may withhold,
+    assert cancelled == ["t"]                                                # its operations do not take it up again,
+    assert not session.queue and not turn.active and session._post_turn_checks_halted   # and nothing starts it again
+
+
+def test_the_stop_report_names_each_failing_tool_once_by_its_own_name():
+    turn = cl.LadderTurn(user_text="x", rung=2)
+    call(turn, 1, name="mcp__caroline__run_command", content="failed: missing 'command'", args={})
+    call(turn, 2, name="mcp__caroline__run_command", content="failed: missing 'command' again", args={})
+    call(turn, 3, name="mcp__caroline__call_tool", content="Error: 502 Bad Gateway", args={"name": "notes_search"})
+    report = cl.gave_up_text(turn)
+    assert report.count("run_command") == 1 and "missing 'command' again" in report and "- notes_search: Error: 502" in report
+    call(turn, 4, name="read_file", content="the text")                     # something worked: the failures before it are gone
+    assert "What failed" not in cl.gave_up_text(turn)

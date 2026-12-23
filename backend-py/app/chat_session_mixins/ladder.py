@@ -175,12 +175,20 @@ class LadderMixin:
         if wire is not None:
             await self.send({"type": "sdk_message", "message": wire, "isVoice": self.turn_is_voice})
 
-    async def _send_gave_up(self) -> None:
+    async def _send_gave_up(self, turn: claude_ladder.LadderTurn) -> None:
+        # The stopped task is stopped for good (owner, 2026-12-23: a task goes on openly with the narrator, or stops with a
+        # report -- never on in internal turns). Its operations still running are cancelled like on Stop: their completion
+        # notes used to start turns of their own that took the task up again with no narrator (live: a failed request_info).
+        cancelled = REGISTRY.cancel_for_tab(self.tab_id)
+        if cancelled:
+            log_event("engine", "claude_ladder_gave_up_cancelled_operations", tab_id=self.tab_id, count=cancelled)
         try:
+            # must_show: the report of why the task stopped is never withheld by the reply checks (live 2026-12-23: the
+            # review turned the old fixed line into [[NO_UPDATE]] and the owner was never told).
             wire = await self._translate_wire_visible_text({
                 "type": "assistant", "parent_tool_use_id": None,
-                "message": {"role": "assistant", "content": [{"type": "text", "text": claude_ladder.GAVE_UP_TEXT}]},
-            })
+                "message": {"role": "assistant", "content": [{"type": "text", "text": claude_ladder.gave_up_text(turn)}]},
+            }, must_show=True)
             if wire is None:
                 return
             await self.send({"type": "sdk_message", "message": wire, "isVoice": self.turn_is_voice})
@@ -337,11 +345,11 @@ class LadderMixin:
             log_event("engine", "claude_ladder_result_dropped_after_stop", tab_id=self.tab_id)
             return True
         if turn.gave_up:
-            # The top model was stopped for repeating failed calls (_ladder_stall_check): the user hears that it is not done.
+            # The top model was stopped for repeating failed calls (_ladder_stall_check): the user hears that it is not done, and why.
             # The check after the turn ("did you finish?") would send the same model back into the same loop.
             turn.active, turn.held = False, []
             self._post_turn_checks_halted = True
-            await self._send_gave_up()
+            await self._send_gave_up(turn)
             return False
         if turn.restart_note:
             # The stall guard stopped this Codex turn: nothing of it is shown, the top model goes on in the same thread.

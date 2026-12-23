@@ -212,6 +212,39 @@ def test_the_reply_of_a_new_tab_is_not_translated_into_english(workspace, monkey
     assert asked == ["Russian"]
 
 
+def test_a_message_that_must_be_shown_is_never_withheld_but_still_translated(workspace, monkeypatch):
+    """2026-12-23, live: the review turned the report of why a task stopped into [[NO_UPDATE]] and the owner never saw it."""
+    shared, ws = workspace
+    from app.chat_session import ChatSession
+
+    reviewed, asked = [], []
+
+    async def silencing_review(text, task=None):
+        reviewed.append(text)
+        return "[[NO_UPDATE]]"
+
+    async def fake_translate(text, language, **kwargs):
+        asked.append(language)
+        return "Я остановила задачу."
+
+    async def nothing(*args, **kwargs):
+        return False
+
+    monkeypatch.setattr("app.plugins.voice_api.review_reply", silencing_review)
+    monkeypatch.setattr("app.plugins.voice_api.translate_text", fake_translate)
+    session = ChatSession(tab_id="2", workspace_dir=ws, send=nothing)
+    for name in ("_check_permission_guard", "_check_question_already_answered", "_check_delivery_completeness",
+                 "_only_repeats", "_without_repeated_reminders"):
+        monkeypatch.setattr(session, name, nothing)
+    monkeypatch.setattr(session, "_narration_task", lambda: "task")
+    dl.append(ws, "2", dl.USER, "Найди документы юриста")
+    wire = lambda: {"type": "assistant", "message": {"content": [{"type": "text", "text": "I stopped this task."}]}}
+    assert asyncio.run(session._translate_wire_visible_text(wire())) is None          # an ordinary message: the review silences it
+    shown = asyncio.run(session._translate_wire_visible_text(wire(), must_show=True))
+    assert shown["message"]["content"][0]["text"] == "Я остановила задачу."          # this one: shown, in the user's language
+    assert reviewed == ["I stopped this task."] and asked == ["Russian"]              # the review was not even asked for it
+
+
 def test_a_tab_without_a_language_or_user_messages_speaks_the_language_resolved_elsewhere(workspace):
     """2026-12-17: after the workspace was swapped, a tab with no message of the owner answered reminders in English."""
     shared, ws = workspace

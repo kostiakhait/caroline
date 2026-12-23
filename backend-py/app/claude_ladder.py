@@ -86,7 +86,9 @@ class LadderTurn:
     # For stuck_reason: the calls that failed since one last worked, and how many times one of them was made again and failed.
     failed_calls: set[str] = field(default_factory=set)
     failed_repeats: int = 0
-    # Why the top rung was stopped (stuck_reason); the turn's result then ends it with a word to the user (ladder.py).
+    # The same calls by tool: the tool's name -> what its last failure answered, for the stop report (gave_up_text).
+    failed_errors: dict[str, str] = field(default_factory=dict)
+    # Why the top rung was stopped (stuck_reason); the turn's result then ends it with a report to the user (ladder.py).
     gave_up: str = ""
     # Tools this rung looked up (describe_tool) and tools it really called, for unused_lookup.
     described: set[str] = field(default_factory=set)
@@ -142,6 +144,7 @@ class LadderTurn:
                         made = f"{name} {args}"
                         self.failed_repeats += made in self.failed_calls
                         self.failed_calls.add(made)
+                        self.failed_errors[_tool_label(name, args)] = _first_line(_result_text(block.get("content")))
                 else:
                     self._worked()
                 self.trace.append(f"- {name}({args}) -> {_result_text(block.get('content'))[:TRACE_RESULT_CHARS]}")
@@ -150,6 +153,7 @@ class LadderTurn:
     def _worked(self) -> None:
         self.failed_calls = set()
         self.failed_repeats = 0
+        self.failed_errors = {}
 
     def stuck_reason(self) -> str:
         """Why the top rung's turn is to be ended ("" when it is not): it only repeats calls that have already failed."""
@@ -339,11 +343,40 @@ def ladder_enabled(model_override: str | None, engine_kind: str, setting: Any = 
     return engine_kind in ("claude", "openai") and not model_override and setting is not False
 
 
-# What the user is told when the top rung was stopped (stuck_reason), translated on the way out like any other reply.
-GAVE_UP_TEXT = (
-    "I did not finish this and stopped: I kept repeating the same steps and every one of them failed. Part of the work may be "
-    "missing, so please do not count on it as done. Tell me if you want me to try again."
-)
+# The stop report (gave_up_text): how many tools it names, and how much of each one's error.
+GAVE_UP_TOOLS = 6
+GAVE_UP_ERROR_CHARS = 200
+
+
+def gave_up_text(turn: LadderTurn) -> str:
+    """What the user is told when the top rung was stopped (stuck_reason): that the task is stopped, and why -- the tools that
+    kept failing and what each answered (owner, 2026-12-23: a task either goes on, openly and with the narrator, or stops with a
+    report of why it did not work; live the reason was lost access to the tools: the notes answered 502). Translated on the way
+    out like any other reply, and never withheld (ladder.py)."""
+    items = list(turn.failed_errors.items())[-GAVE_UP_TOOLS:]
+    why = "\n".join(f"- {tool}: {error[:GAVE_UP_ERROR_CHARS] or 'failed'}" for tool, error in items)
+    return (
+        "I stopped this task without finishing it: the tools it needs kept failing, and trying them again did not help.\n"
+        + (f"What failed:\n{why}\n" if why else "")
+        + "Do not count on the task as done. Tell me when to try again."
+    )
+
+
+def _tool_label(name: str, args: str) -> str:
+    """The tool's own name: call_tool's `name` argument, otherwise the name without its mcp__server__ prefix."""
+    short = name.rsplit("__", 1)[-1]
+    if short == "call_tool":
+        try:
+            wanted = (json.loads(args) or {}).get("name")
+        except (ValueError, AttributeError):
+            wanted = None
+        if wanted:
+            return str(wanted)
+    return short
+
+
+def _first_line(text: str) -> str:
+    return next((line.strip() for line in (text or "").splitlines() if line.strip()), "")
 
 
 def restart_note(reason: str) -> str:
