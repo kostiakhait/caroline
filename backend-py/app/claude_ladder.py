@@ -41,15 +41,10 @@ STALL_REPEATS = 6                  # the same tool called this many times (an at
 STALL_REPEAT_AFTER_S = 240         # ... after at least this long
 STALL_LONG_S = 480                 # a turn this long, with at least STALL_LONG_CALLS calls, and a failure or a loop in it
 STALL_LONG_CALLS = 25
-# The top rung has nobody above it: a turn there is interrupted when it only repeats calls that have already failed (2026-12-19, SW:
-# the strongest model made the same failing calls 400 times and only a person's stop ended it). Hard work with failures in it goes
-# on: any call that works starts the count again, and a new call is not a repeat. The task itself is never dropped there (owner,
-# 2026-12-23: "задачи не бросались, а продолжались с нарратором"): the same turn goes on, told which calls failed and not to make
-# them again (stuck_note), so it stays the owner's turn and keeps its narrator.
+# The top rung has nobody above it: a turn there is ended when it only repeats calls that have already failed (2026-12-19, SW: the
+# strongest model made the same failing calls 400 times and only a person's stop ended it). Hard work with failures in it goes on:
+# any call that works starts the count again, and a new call is not a repeat.
 STUCK_REPEATS = 8
-# How many of the failed calls the note names (the latest ones; each cut to its first characters).
-STUCK_NOTE_CALLS = 6
-STUCK_NOTE_CALL_CHARS = 300
 # What a tool result that did not work looks like (its first lines only).
 _FAILED_RESULT = re.compile(
     r'"ok"\s*:\s*false|\btimed out\b|\bunknown command\b|\bHTTP [45]\d\d\b|^\s*error\b|\bnot found\b|\bis outside the project\b'
@@ -91,9 +86,8 @@ class LadderTurn:
     # For stuck_reason: the calls that failed since one last worked, and how many times one of them was made again and failed.
     failed_calls: set[str] = field(default_factory=set)
     failed_repeats: int = 0
-    # Why the top rung was interrupted (stuck_reason); the turn's result then starts the same work again with stuck_note
-    # (ladder.py), it does not end the turn.
-    stuck: str = ""
+    # Why the top rung was stopped (stuck_reason); the turn's result then ends it with a word to the user (ladder.py).
+    gave_up: str = ""
     # Tools this rung looked up (describe_tool) and tools it really called, for unused_lookup.
     described: set[str] = field(default_factory=set)
     called: set[str] = field(default_factory=set)
@@ -158,22 +152,10 @@ class LadderTurn:
         self.failed_repeats = 0
 
     def stuck_reason(self) -> str:
-        """Why the top rung's turn is to be interrupted and set on another way ("" when it is not): it only repeats calls that
-        have already failed."""
-        if not self.is_top or not self.active or self.stuck or self.failed_repeats < STUCK_REPEATS:
+        """Why the top rung's turn is to be ended ("" when it is not): it only repeats calls that have already failed."""
+        if not self.is_top or not self.active or self.gave_up or self.failed_repeats < STUCK_REPEATS:
             return ""
         return f"{self.failed_repeats} repeats of calls that had already failed, none working in between"
-
-    def go_on_after_stuck(self) -> str:
-        """The interrupted top rung goes on with the same task: returns what it is told (stuck_note) and starts the count of
-        repeats again, so the guard can interrupt it once more if it falls back into the same calls."""
-        note = stuck_note(self.stuck, sorted(self.failed_calls)[-STUCK_NOTE_CALLS:])
-        self.escalations.append(f"{self.model}: stuck ({self.stuck}), goes on")
-        self.stuck = ""
-        self.held = []
-        self.open_calls = {}
-        self._worked()
-        return note
 
     def unused_lookup(self) -> str:
         """Why an attempt that nobody is waiting on (a reminder, a report) did not do its work: it looked up how to use a tool and
@@ -357,18 +339,11 @@ def ladder_enabled(model_override: str | None, engine_kind: str, setting: Any = 
     return engine_kind in ("claude", "openai") and not model_override and setting is not False
 
 
-def stuck_note(reason: str, failed_calls: list[str]) -> str:
-    """What the top rung is told when it was interrupted for repeating failed calls (stuck_reason): the same task goes on in
-    the same session, with the calls that failed named so that it takes another way instead of making them again."""
-    calls = "\n".join(f"- {c[:STUCK_NOTE_CALL_CHARS]}" for c in failed_calls) or "- (not recorded)"
-    return (
-        f"[Internal: your work on the user's request was interrupted because it was going round in circles: {reason}. "
-        f"These calls failed and were made again unchanged:\n{calls}\n"
-        f"Do not make them again as they are. Read why each failed (its result is above), then go on with the same task "
-        f"another way: other parameters, another tool, or another route to the same result. The task is not dropped: "
-        f"finish everything that can be done, and in your answer say plainly what could not be done and why. "
-        f"Do not mention this note.]"
-    )
+# What the user is told when the top rung was stopped (stuck_reason), translated on the way out like any other reply.
+GAVE_UP_TEXT = (
+    "I did not finish this and stopped: I kept repeating the same steps and every one of them failed. Part of the work may be "
+    "missing, so please do not count on it as done. Tell me if you want me to try again."
+)
 
 
 def restart_note(reason: str) -> str:
