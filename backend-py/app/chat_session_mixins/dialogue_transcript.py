@@ -136,7 +136,7 @@ class DialogueTranscriptMixin:
             lines.append(f"User: {question}")
 
         return "\n".join(lines[-limit:])
-    async def _translate_wire_visible_text(self, wire: dict[str, Any]) -> dict[str, Any] | None:
+    async def _translate_wire_visible_text(self, wire: dict[str, Any], must_show: bool = False) -> dict[str, Any] | None:
         """Per explicit instruction (2026-09-15): forced translation used
         to be narration-only (generate_progress_comment) -- confirmed live
         this left a real gap: the real Claude model itself dropped a terse
@@ -179,7 +179,12 @@ class DialogueTranscriptMixin:
         already does for the model's OWN [[NO_UPDATE]] replies; if that
         empties the message of everything worth showing, returns None --
         callers must check for that the same way they already do for
-        _strip_no_update_from_wire's own result."""
+        _strip_no_update_from_wire's own result.
+
+        must_show (2026-12-23, the owner's order): a message Caroline's own code says the user must read -- the report of why
+        a task stopped -- is translated and put in the persona's gender like any other, but no check withholds or rewrites it
+        (review, repeat, already-answered, reminders). Live: the review turned the stop report into [[NO_UPDATE]], and the
+        owner never learned his task had been dropped."""
         if wire.get("type") != "assistant":
             return wire
         content_blocks = wire.get("message", {}).get("content") or []
@@ -220,7 +225,7 @@ class DialogueTranscriptMixin:
                 continue
             original_text = text
             try:
-                reviewed = await review_reply(text, task=task)
+                reviewed = None if must_show else await review_reply(text, task=task)
             except Exception as exc:
                 log_event("engine", "review_reply_failed", tab_id=self.tab_id, error=str(exc))
                 reviewed = None
@@ -244,10 +249,10 @@ class DialogueTranscriptMixin:
                 )
                 text = reviewed
                 block["text"] = text
-            is_silent = _NO_UPDATE_SENTINEL in text or _is_silent_reply_paraphrase(text)
+            is_silent = not must_show and (_NO_UPDATE_SENTINEL in text or _is_silent_reply_paraphrase(text))
             # A reply to an internal message (a finished background task, a check) that only repeats what the user was told
             # a moment ago is not shown (2026-10-26: one finished job was reported three times in 40 seconds).
-            if not is_silent and await self._only_repeats(text, self.pending_is_real_user):
+            if not is_silent and not must_show and await self._only_repeats(text, self.pending_is_real_user):
                 log_event("engine", "repeat_reply_suppressed", tab_id=self.tab_id, text=text[:300])
                 is_silent = True
             # Per explicit instruction (2026-10-13): current_language_name(tab_id)
@@ -316,14 +321,14 @@ class DialogueTranscriptMixin:
             # BEFORE delivery-completeness (and suppresses it if it fires):
             # a message about to be hidden from the user has nothing worth
             # checking for completeness.
-            if not is_silent:
+            if not is_silent and not must_show:
                 remainder = await self._check_question_already_answered(text)
                 if remainder == "":
                     is_silent = True
                 elif remainder:
                     text = remainder
                     block["text"] = text
-            if not is_silent:
+            if not is_silent and not must_show:
                 left = await self._without_repeated_reminders(block["text"], self.pending_is_real_user)
                 if not left:
                     is_silent = True
