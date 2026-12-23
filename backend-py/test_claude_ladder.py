@@ -559,7 +559,8 @@ def test_stuck_only_on_the_top_rung_and_only_for_repeated_failed_calls():
 
 
 @pytest.mark.parametrize("engine", ["claude", "openai"])
-def test_the_stuck_top_rung_is_interrupted_once_and_the_user_is_told(engine):
+def test_the_stuck_top_rung_is_interrupted_once_and_the_task_goes_on(engine):
+    """2026-12-23, owner: "задачи не бросались, а продолжались с нарратором" -- the same turn goes on, never ends."""
     session = Session()
     session.engine_kind = engine
     stops = []
@@ -568,12 +569,18 @@ def test_the_stuck_top_rung_is_interrupted_once_and_the_user_is_told(engine):
         stops.append(1)
 
     session.client.interrupt = interrupt
-    session._ladder = turn = cl.LadderTurn(user_text="x", rung=2, real_user=False)
+    session._ladder = turn = cl.LadderTurn(user_text="x", rung=2, real_user=True)
     for n in range(cl.STUCK_REPEATS + 1):
         call(turn, n, name="read_file", content="failed: 'path'", args={})
     run(session._ladder_stall_check())
     run(session._ladder_stall_check())
-    assert stops == [1] and turn.gave_up
-    assert run(session._ladder_on_result(object())) is False                 # the turn ends as usual ...
-    assert [e["message"]["message"]["content"][0]["text"] for e in session.sent] == [cl.GAVE_UP_TEXT]
-    assert not session.queue and not turn.active and session._post_turn_checks_halted   # ... and nothing starts it again
+    assert stops == [1] and turn.stuck
+    assert run(session._ladder_on_result(object())) is True                  # the result is swallowed: the turn goes on ...
+    assert not session.sent and turn.active and not turn.stuck               # ... nothing is shown, nothing ended
+    assert len(session.queue) == 1 and session.queue[0]["ladder_continuation"]
+    note = session.queue[0]["message"]["message"]["content"][0]["text"]
+    assert "read_file" in note and "another way" in note                     # told which call failed, and to change course
+    assert turn.stuck_reason() == ""                                         # the count of repeats starts again ...
+    for n in range(cl.STUCK_REPEATS + 1):
+        call(turn, 100 + n, name="read_file", content="failed: 'path'", args={})
+    assert turn.stuck_reason()                                               # ... so falling back into it is caught again
