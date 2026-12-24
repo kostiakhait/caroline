@@ -363,3 +363,48 @@ def test_a_failed_mailbox_creation_is_reported(page, monkeypatch):
     monkeypatch.setattr(ratatosk_own_account, "_create_mailbox", create)
     answer = page.post("/api/mail/create", json={"address": "x@navlink.net", "password": "longenough1"})
     assert answer.status_code == 502 and answer.json() == {"error": "no room"}
+
+
+def test_a_slow_mailbox_keeps_its_folders_instead_of_dropping_off_the_page(page, monkeypatch):
+    import asyncio
+
+    client, made = page
+    assert {f["account"] for f in client.get("/api/mail/folders").json()["folders"]} == {"a@x.org", "b@x.org"}
+    first = email_plugin.call_v2
+
+    async def slow(command, **params):
+        if command == "email:listFolders" and params.get("protocol") != "pop3":
+            raise asyncio.TimeoutError()
+        return await first(command, **params)
+
+    async def no_sleep(_s):
+        return None
+
+    monkeypatch.setattr(email_plugin, "call_v2", slow)
+    monkeypatch.setattr(mail_api.asyncio, "sleep", no_sleep)
+    mail_api._state["at"] = 0.0
+    data = client.get("/api/mail/accounts").json()
+    assert data["problems"] == {}                       # it worked a minute ago: no trouble shown for one slow answer
+    assert {f["account"] for f in client.get("/api/mail/folders").json()["folders"]} == {"a@x.org", "b@x.org"}
+
+
+def test_the_edit_form_gets_the_servers_but_never_the_password(page):
+    client, made = page
+    kept = client.post("/api/mail/account", json={"id": "a@x.org"}).json()
+    assert kept["hasPassword"] is True and "password" not in kept
+    assert kept["incoming"]["host"] == "imap.x.org" and kept["incoming"]["port"] == 993 and kept["incoming"]["user"] == "a@x.org"
+    pop = client.post("/api/mail/account", json={"id": "b@x.org"}).json()
+    assert pop["incoming"]["kind"] == "pop3" and pop["incoming"]["port"] == 995
+
+
+def test_an_edit_without_a_new_password_keeps_the_saved_one_and_the_role(page, monkeypatch):
+    client, made = page
+    touched = []
+    monkeypatch.setattr(mail_api, "_watch", lambda address, watched: touched.append(("watch", address)))
+    monkeypatch.setattr(mail_api, "_set_hidden", lambda address, hidden: touched.append(("hidden", address)))
+    setup = {"incoming": {"kind": "imap", "host": "imap2.x.org", "port": 143, "security": "starttls", "user": "a@x.org"},
+             "outgoing": {"kind": "smtp", "host": "smtp2.x.org", "port": 587, "security": "starttls", "user": "a@x.org"}}
+    assert client.post("/api/mail/add", json={"address": "a@x.org", "password": "", "setup": setup, "edit": True}).json() == {"ok": True}
+    signed = [p for c, p in made if c == "email:listFolders" and p.get("imapServer") == "imap2.x.org"]
+    assert signed and signed[0]["password"] == "p" and signed[0]["imapPort"] == 143 and signed[0]["smtpServer"] == "smtp2.x.org"
+    assert touched == []

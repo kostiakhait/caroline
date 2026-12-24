@@ -186,8 +186,14 @@ async def _refresh() -> None:
 
             counts[address] = await retrying(look, address)
         except Exception as exc:  # noqa: BLE001 -- one mailbox's trouble is shown beside it
-            problems[address] = str(exc)[:200] or "The mail server did not answer in time; it is asked again"
             log_event("engine", "mail_page_refresh_failed", address=address, error=str(exc)[:200])
+            before = _state["counts"].get(address)
+            if before and transient(exc):
+                # a slow or restarting server (khait@multi-portal.org answers in 5-30 s) does not take a working mailbox
+                # off the page: its folders stay as they were and it is asked again at the next look
+                counts[address] = before
+            else:
+                problems[address] = str(exc)[:200] or "The mail server did not answer in time; it is asked again"
         _state["loading"]["done"] += 1
         if time.monotonic() - started > 5:
             log_event("engine", "mail_page_refresh_took", address=address, seconds=round(time.monotonic() - started, 1))
@@ -448,17 +454,52 @@ class _Body:
         return self.value
 
 
+def _kept_setup(kept: dict[str, Any], address: str) -> dict[str, Any]:
+    """A mailbox's kept credentials -> the page's two server rows (the password is never given out)."""
+    pop = bool(kept.get("popHost")) and not kept.get("imapHost")
+    prefix = "pop" if pop else "imap"
+    port = int(kept.get(f"{prefix}Port") or (995 if pop else 993))
+    smtp_port = int(kept.get("smtpPort") or 465)
+    user = kept.get("user") or address
+    return {
+        "incoming": {"kind": "pop3" if pop else "imap", "host": kept.get(f"{prefix}Host", ""), "port": port,
+                     "security": kept.get(f"{prefix}Security") or ("tls" if port in (993, 995) else "starttls"), "user": user},
+        "outgoing": {"kind": "smtp", "host": kept.get("smtpHost", ""), "port": smtp_port,
+                     "security": "tls" if smtp_port == 465 else "starttls", "user": user},
+    }
+
+
+@router.post("/account")
+async def account(request: Request) -> Any:
+    """The servers and login of a mailbox on the page, for its edit form: what is kept here or in its vault note."""
+    address = str((await request.json()).get("id") or "").strip().lower()
+    try:
+        kept = await _creds(address)
+    except Exception as exc:  # noqa: BLE001 -- no password kept: the form is empty and asks for everything
+        if not _has_no_credentials(exc):
+            return _fail(exc)
+        return {"address": address, "hasPassword": False, **_setup({}, address)}
+    return {"address": address, "hasPassword": bool(kept.get("password")), **_kept_setup(kept, address)}
+
+
 @router.post("/add")
 async def add(request: Request) -> Any:
+    """Adds a mailbox, or changes one already on the page (its edit form): without a new password the kept one is used."""
     body = await request.json()
     address = str(body.get("address") or "").strip().lower()
     setup = body.get("setup") or {}
     incoming, outgoing = setup.get("incoming") or {}, setup.get("outgoing") or {}
-    if "@" not in address or not body.get("password") or not incoming.get("host"):
+    password = str(body.get("password") or "")
+    if not password and "@" in address:
+        try:
+            password = str((await _creds(address)).get("password") or "")
+        except Exception:  # noqa: BLE001 -- nothing kept: the password is asked for below
+            password = ""
+    if "@" not in address or not password or not incoming.get("host"):
         return JSONResponse({"error": "the address, the password and the incoming server are needed"}, status_code=400)
     prefix = "pop" if incoming.get("kind") == "pop3" else "imap"
     creds: dict[str, Any] = {
-        "address": address, "password": body["password"], f"{prefix}Host": incoming["host"], f"{prefix}Port": int(incoming["port"]),
+        "address": address, "password": password, f"{prefix}Host": incoming["host"], f"{prefix}Port": int(incoming["port"]),
         "smtpHost": outgoing.get("host"), "smtpPort": int(outgoing.get("port") or 465),
     }
     if incoming.get("security") == "starttls":
@@ -467,8 +508,9 @@ async def add(request: Request) -> Any:
         creds["user"] = incoming["user"]
     try:
         await _server("email:listFolders", creds)          # signs in; what works is kept
-        _set_hidden(address, False)
-        _watch(address, True)
+        if not body.get("edit"):                           # a mailbox changed in its edit form keeps its place and its role
+            _set_hidden(address, False)
+            _watch(address, True)
         if body.get("name"):
             kept = mail_compose.identities().get(address, {})
             await mail_compose.identity(_Body({"id": address, "name": body["name"], "signature": kept.get("signature", "")}))
