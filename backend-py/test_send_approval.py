@@ -52,6 +52,28 @@ def test_an_unanswered_question_about_the_send_holds_it_under_any_identity(sessi
     assert seen[0][0] == ["Shall I send a second letter from my own address?"] and "to: a@example.org" in seen[0][1]
 
 
+def test_her_own_send_is_never_held_by_an_unanswered_question(session, monkeypatch):
+    # 2026-12-24: her own reply to Olga was held over her earlier question about another message, and she asked the
+    # owner for leave to send from her own account.
+    seen = _judge(monkeypatch, True)
+    _say(session, dialogue_log.ASSISTANT, "Send the text to Olga now or wait for the result?", dialogue_log.SHOWN)
+    args = {"chat": "177714379", "text": "Got both sides, thank you.", "account": "self"}
+    assert run(session._check_action_before_send("telegram_send_message", args)) is None and not seen
+
+
+def test_the_hold_tells_her_not_to_ask_again_nor_to_report_a_failed_send(session, monkeypatch):
+    _judge(monkeypatch, True)
+    _say(session, dialogue_log.ASSISTANT, "Shall I send it?", dialogue_log.SHOWN)
+    reason = run(session._unanswered_question_reason("email_send", ARGS))
+    assert "already on the user's screen" in reason and "never tell the user" in reason
+    assert "tell the user it has not gone yet" not in reason
+
+
+def test_the_judge_is_told_another_message_to_the_same_person_is_not_this_send():
+    prompt = sa.prompt_asked({"messages": ["Send the request to Olga?"], "call": "c"}, None)
+    assert "Another message to the same person is not it" in prompt
+
+
 def test_after_the_users_reply_nothing_is_held_and_no_model_is_asked(session, monkeypatch):
     seen = _judge(monkeypatch, True)
     _say(session, dialogue_log.ASSISTANT, "Shall I send it?", dialogue_log.SHOWN)

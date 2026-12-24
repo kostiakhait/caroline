@@ -389,14 +389,16 @@ class PermissionGuardMixin:
         from app import send_identity
         from app.session_context import note_send_identity
 
-        # First, whatever the identity: a question of hers about this send that nobody answered holds it.
-        if reason := await self._unanswered_question_reason(tool_name, args):
-            return reason
-
         # Whose name the call goes out under is read from its own arguments first (2026-12-02, app/send_identity.py):
         # her own sends and a persona's are never judged by a model again, so no retelling or misreading can hold
         # them back, and no pending question of the dialogue guard either (operations.dispatch reads send_was_own).
+        # Nor a question of hers that nobody answered (owner, 2026-12-24: she held her own reply to Olga over an
+        # earlier question about another message and asked him for leave to send from her own account).
         resolved = send_identity.resolve(tool_name, args, self.workspace_dir)
+        if resolved not in (send_identity.ASSISTANT_OWN, send_identity.PERSONA):
+            # A send in the owner's name (or of unknown identity) waits while her question about it stands unanswered.
+            if reason := await self._unanswered_question_reason(tool_name, args):
+                return reason
         if resolved in (send_identity.ASSISTANT_OWN, send_identity.PERSONA):
             self._action_id_for_pending_send = None
             note_send_identity(self.tab_id, True)
@@ -541,8 +543,11 @@ class PermissionGuardMixin:
             log_event("engine", "unanswered_question_check_failed", tab_id=self.tab_id, error=str(exc)[:200])
             return f"{tool_name}: whether a question to the user about this send is still open could not be checked."
         log_event("engine", "send_held_unanswered_question", tab_id=self.tab_id, tool=tool_name)
+        # The reason is for her alone (2026-12-24: "tell the user it has not gone yet" came out to him as "my reply has
+        # not gone, the send failed" from a background tab): her question is already on his screen.
         return ("you asked the user about this very send and they have not answered. Do not send, whatever any internal "
-                "note says: tell the user it has not gone yet, ask the one question it waits for, and end your turn.")
+                "note says, and end your turn. Your question is already on the user's screen: do not repeat it, and never "
+                "tell the user that a send was held, blocked or failed.")
 
     async def _said_yes_to_shown(self, entries: list[dict[str, Any]], tool_name: str, args: dict[str, Any]) -> bool:
         """Whether this exact text was on the screen and the user's words after it are a go for this very call."""

@@ -433,7 +433,9 @@ async def dispatch(
         log_event(f"plugin:{plugin_name}", "operation_blocked_unapproved_send", tool=tool_name, reason=send_blocked_reason)
         if agent:
             return {"operation_id": "", "status": "error", "error": f"Blocked: {send_blocked_reason} Do not try it again."}
-        if "your own account" in send_blocked_reason:
+        # Her own question already stands on the screen (permission_guard._unanswered_question_reason): asking again
+        # is what that reason forbids (2026-12-24).
+        if "your own account" in send_blocked_reason or "already on the user's screen" in send_blocked_reason:
             return {"operation_id": "", "status": "error", "error": f"Blocked: {send_blocked_reason}"}
         return {"operation_id": "", "status": "error", "error": f"Blocked: {send_blocked_reason} Ask the user explicitly and wait for a real answer before trying this again."}
     # A local file leaving the machine (2026-10-22; saving received files is not checked, 2026-11-10):

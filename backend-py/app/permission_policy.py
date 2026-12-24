@@ -52,7 +52,8 @@ NONE = "none"
 SENDING_ACCOUNT_RULE = (
     "Unless the user says the message is to go from THEIR account or in their name, send it from your OWN account, "
     "and never ask which account to use. Read possessives as the speaker means them: \"from your account\" said to "
-    "you is yours, \"from my account\" is the user's."
+    "you is yours, \"from my account\" is the user's. A message the user told you to send from your own account is "
+    "sent: never ask them whether to send it, when, or whether to wait for something first."
 )
 
 
