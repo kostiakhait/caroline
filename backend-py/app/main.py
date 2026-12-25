@@ -536,6 +536,10 @@ def _rules_first() -> str:
             "where they differ, follow the instructions.\n\n")
 
 
+# Follow-ups held while their tab was working (see _on_reminder_due): their firing is told to do only what is left.
+_DEFERRED_WHILE_TAB_WORKED: set[str] = set()
+
+
 def _on_reminder_due(reminder: dict[str, Any]) -> bool:
     """Ported from server.ts's startDueCheckLoop callback. Reminders are
     Caroline's own proactive behavior (memory backup, checking things), not
@@ -554,6 +558,16 @@ def _on_reminder_due(reminder: dict[str, Any]) -> bool:
     real_tab_id = reminder.get("tabId") or PRIMARY_TAB_ID
     owner = sessions.get(real_tab_id)
     if reminder.get("priority") == "background" and owner is not None and owner.has_live_dialog():
+        return False
+    # A follow-up of hers waits while the tab itself is working (2026-12-25, live: her 01:45 and 02:00 returns to the
+    # Play Console upload fired while the owner's own message about it was being worked on, and two of her worked on
+    # the same thing at once -- four browser opens in seven seconds). The scheduler asks again on its next tick; the
+    # firing then does only what the conversation left (_DEFERRED_WHILE_TAB_WORKED). A recurring routine is not held.
+    event_kind = reminder.get("eventType") or ("service" if reminder.get("kind") == BACKUP_KIND else "user")
+    if event_kind == "user" and not reminder.get("cron") and owner is not None and owner.turn_pending:
+        if reminder.get("id") and reminder["id"] not in _DEFERRED_WHILE_TAB_WORKED:
+            _DEFERRED_WHILE_TAB_WORKED.add(reminder["id"])
+            log_event("engine", "reminder_deferred_tab_working", reminder_id=reminder["id"], tab_id=real_tab_id)
         return False
     # The previous firing of this same reminder is still waiting out a usage
     # cap in its own session (pseudo_tab.is_waiting_on_retry): that turn
@@ -646,11 +660,18 @@ def _on_reminder_due(reminder: dict[str, Any]) -> bool:
             waiting_messages += message_reports.report_block(WORKSPACE_DIR)
         except Exception as exc:  # noqa: BLE001 -- the report still runs
             log_event("engine", "reminder_waiting_messages_failed", error=str(exc)[:200])
+    worked_meanwhile = (
+        "\n\nWhile this came due, your conversation with the owner was itself working, very likely on this same thing. "
+        "First see in that dialogue and in the real state what is already done; do only what is still left, never a "
+        "step twice. If nothing is left, answer [[NO_UPDATE]]."
+        if reminder.get("id") in _DEFERRED_WHILE_TAB_WORKED else ""
+    )
     delivered = pseudo.inject_proactive(
-        f"{_rules_first()}⏰ Reminder due ({when}): {reminder.get('note')}{previous}{owner_dialogue}{waiting_messages}\n\n{instruction}",
+        f"{_rules_first()}⏰ Reminder due ({when}): {reminder.get('note')}{previous}{owner_dialogue}{waiting_messages}{worked_meanwhile}\n\n{instruction}",
         suppress_narration=True,
     )
     if delivered:
+        _DEFERRED_WHILE_TAB_WORKED.discard(reminder.get("id"))
         log_event("engine", "reminder_delivered", reminder_id=reminder.get("id"))
         # Marked as running until its reply gets through (pseudo_tab clears the mark then): a restart, an update or a
         # crash in the middle of the turn no longer loses the firing -- the next start runs it once more (2026-12-02,
