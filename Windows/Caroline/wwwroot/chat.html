@@ -325,5 +325,9 @@
   <script>
     document.write('<script src="chat.js?v=' + encodeURIComponent(assetsVersion) + '"><\/script>');
   </script>
+  <script>
+// Every password field gets an eye that shows and hides what is typed, also the fields made later.
+(function () { function add(i) { if (i.dataset.eye) return; i.dataset.eye = '1'; var w = document.createElement('span'); w.style.cssText = 'position:relative;display:block'; i.parentNode.insertBefore(w, i); w.appendChild(i); i.style.paddingRight = '34px'; i.style.width = '100%'; i.style.boxSizing = 'border-box'; var b = document.createElement('button'); b.type = 'button'; b.tabIndex = -1; b.title = 'Show'; b.setAttribute('aria-label', 'Show'); b.textContent = '\u{1F441}'; b.style.cssText = 'position:absolute;right:4px;top:0;bottom:0;margin:0;background:none;border:0;box-shadow:none;cursor:pointer;opacity:.8;color:#888;font-size:16px;padding:0 4px;width:auto;min-width:0'; b.onclick = function (e) { e.preventDefault(); var s = i.type === 'password'; i.type = s ? 'text' : 'password'; b.style.opacity = s ? 1 : .8; i.focus(); }; w.appendChild(b); } function scan() { document.querySelectorAll('input[type=password]').forEach(add); } scan(); new MutationObserver(scan).observe(document.documentElement, { childList: true, subtree: true }); })();
+  </script>
 </body>
 </html>
