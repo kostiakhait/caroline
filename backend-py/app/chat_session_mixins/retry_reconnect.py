@@ -135,6 +135,11 @@ class RetryReconnectMixin:
                 return
             log_event("engine", "one_shot_followup_firing", tab_id=self.tab_id, reason=reason)
             clear_pending_one_shot_followup(self.workspace_dir, self.tab_id)
+            # The follow-up is a continue-or-silent check like the post-turn one: the work its reply does is checked again when
+            # it ends. Without this the turn that took the task up after the cap was neither a real user turn nor a check reply,
+            # and when it stopped half way (a summary instead of the next step) nothing pushed it on (2026-12-25, live, tab 2:
+            # «Люди Байкала» stood 12 minutes until the owner wrote «Продолжай»).
+            self._awaiting_post_turn_check_reply = True
             self.inject_proactive(
                 f"[Internal: automatic follow-up check -- your previous turn concluded by reporting a usage cap, "
                 f"and this check fires again every 90s until a real reply gets through. The user has not said "

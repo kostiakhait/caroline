@@ -233,6 +233,10 @@ GUARD_RULES_TEXT = (
     "'go ahead', 'send it', 'ok', picking one of the options, giving the information asked for. Once "
     "answered, a question stays answered: this check runs again after every message -- never flag the "
     "same, already answered question a second time.\n"
+    "- An order from the user to do the work, given after the assistant asked HOW to do it (which options, "
+    "which details, whether a side point is acceptable), answers those questions: the user wants it done, "
+    "and going ahead with what the assistant itself proposed is not answering itself. The order repeated "
+    "('отправляй', 'do it') is an answer too, never a reason to flag.\n"
     "- A question the user answered with a different instruction instead: the new instruction stands, and "
     "acting on it is not answering itself.\n"
     "- A question the assistant itself withdrew, and remarks that hold nothing up ('let me know if you "
@@ -283,10 +287,16 @@ def _previous_block_clause(input: Any) -> str:
     previous = (input.get("previous_block_reason") or "").strip()
     if not previous:
         return ""
+    # The earlier stop is no proof that its question is still open: given as a fact, it was repeated call after call
+    # while the owner had already ordered the work done (2026-12-25, live, tab 2: 26 minutes of "the user has not
+    # answered the two questions" after «Теперь отправляй приложение людей байкала»).
     return (
-        "ALSO DECIDE SAMENESS, if you flag needs_approval=true: the assistant was PREVIOUSLY stopped, waiting "
-        "on this exact reason:\n"
+        "PREVIOUS STOP: the assistant was PREVIOUSLY stopped, waiting on this reason:\n"
         f'"{previous}"\n'
+        "That earlier stop is NOT evidence that its question is still open. Decide afresh from the dialogue "
+        "whether the user has answered it since -- an order from the user to do the work answers it. Flag again "
+        "only if the dialogue itself shows the question still unanswered.\n"
+        "ALSO DECIDE SAMENESS, if you flag needs_approval=true: "
         "Is the action you are flagging right now the SAME real-world action as that one (same recipient/"
         "payee, same channel, same underlying send or spend -- even if your own wording of the reason comes "
         "out differently this time), or a genuinely DIFFERENT action? Judge this purely on substance, never on "

@@ -666,6 +666,12 @@ def _on_reminder_due(reminder: dict[str, Any]) -> bool:
         "step twice. If nothing is left, answer [[NO_UPDATE]]."
         if reminder.get("id") in _DEFERRED_WHILE_TAB_WORKED else ""
     )
+    if event_type == "user" and not reminder.get("cron"):
+        # Her one-off return to a task (a promise to come back, a check she set) is pushed on like any other work: the turn
+        # is checked when it ends, against the reminder's note. Unchecked, a firing that hit one failed call wrote a report
+        # and stopped (2026-12-25, live, tab 2: her 20:44 return to the Play Console release reported instead of releasing).
+        pseudo.post_turn_reminder_task = str(reminder.get("note") or "")
+        pseudo._awaiting_post_turn_check_reply = True
     delivered = pseudo.inject_proactive(
         f"{_rules_first()}⏰ Reminder due ({when}): {reminder.get('note')}{previous}{owner_dialogue}{waiting_messages}{worked_meanwhile}\n\n{instruction}",
         suppress_narration=True,

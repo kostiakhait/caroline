@@ -324,8 +324,13 @@ class WatchdogMixin:
             log_event("engine", "post_turn_completion_check_skipped_repeat", tab_id=self.tab_id)
             return
         asyncio.ensure_future(self._post_turn_microagent_verdict(
-            nudge, (self.last_real_user_question or "").strip(), shown, trace,
+            nudge, self._post_turn_task(), shown, trace,
         ))
+
+    def _post_turn_task(self) -> str:
+        """What the check judges the work against: the owner's request, or, in a reminder's own session, which has no owner
+        message of its own, the reminder's note (her promise to come back and do something)."""
+        return (self.last_real_user_question or getattr(self, "post_turn_reminder_task", "") or "").strip()
     async def _post_turn_microagent_verdict(self, nudge: str, task: str, reply: str, trace: list[str]) -> None:
         try:
             from app.small_model_engine import verify_claude_attempt
@@ -337,7 +342,7 @@ class WatchdogMixin:
             return
         if self.ended or self._post_turn_checks_halted:
             return
-        if self._held_user_messages or (self.last_real_user_question or "").strip() != task:
+        if self._held_user_messages or self._post_turn_task() != task:
             # The user has written since: what was judged is no longer their latest request.
             log_event("engine", "post_turn_microagent_verdict_overtaken", tab_id=self.tab_id)
             return
