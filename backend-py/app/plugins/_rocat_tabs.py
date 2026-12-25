@@ -67,30 +67,59 @@ def _remember(label: str, entry: dict[str, str] | None) -> None:
 
 
 FAIL_MEMORY_S = 10.0   # a connect that failed is not tried again at once: the same wait of 15 s again and again helps nobody
-CONNECT_TIMEOUT_MS = 45000   # right after RoCat starts its restored tabs are still loading and answer slowly
+# Owner's values 2026-12-25: the machine is under load in its normal work, and right after RoCat starts its restored tabs
+# answer slowly -- not hung (measured: 0-4 s each, one at a time, while a 3 s check in parallel called live tabs hung).
+# A tab has TAB_ANSWER_S to answer; attaching, which waits for every tab, has that much per tab.
+TAB_ANSWER_S = 20.0
+LIST_TIMEOUT_S = 5.0
 _failed: tuple[float, str] | None = None
 
 
+def _devtools() -> tuple[str, dict[str, str]]:
+    return os.environ["CAROLINE_ROCAT_CDP_PORT"], {"x-rocat-token": os.environ["CAROLINE_ROCAT_CDP_TOKEN"]}
+
+
+async def _page_targets(http: Any) -> list[dict[str, Any]]:
+    import aiohttp  # noqa: PLC0415
+
+    port, _ = _devtools()
+    async with http.get(f"http://127.0.0.1:{port}/json/list", timeout=aiohttp.ClientTimeout(total=LIST_TIMEOUT_S)) as resp:
+        targets = await resp.json()
+    return [t for t in targets if t.get("type") == "page" and t.get("webSocketDebuggerUrl")]
+
+
+async def connect_timeout_ms() -> float:
+    """TAB_ANSWER_S for every tab of the browser (at least one): Playwright waits for each tab it meets."""
+    import aiohttp  # noqa: PLC0415
+
+    try:
+        async with aiohttp.ClientSession(headers=_devtools()[1]) as http:
+            count = len(await _page_targets(http))
+    except Exception:  # noqa: BLE001 -- the list is not there: the connect will say why
+        count = 0
+    return max(count, 1) * TAB_ANSWER_S * 1000
+
+
 async def _hung_tabs() -> list[str]:
-    """Titles of the tabs that do not answer DevTools at all (a hung renderer): Playwright waits for every tab it meets."""
+    """Titles of the tabs that do not answer DevTools within TAB_ANSWER_S: Playwright waits for every tab it meets."""
     import aiohttp  # noqa: PLC0415 -- only on the failure path
 
-    port, headers = os.environ["CAROLINE_ROCAT_CDP_PORT"], {"x-rocat-token": os.environ["CAROLINE_ROCAT_CDP_TOKEN"]}
     out: list[str] = []
     try:
-        async with aiohttp.ClientSession(headers=headers) as http:
-            async with http.get(f"http://127.0.0.1:{port}/json/list", timeout=aiohttp.ClientTimeout(total=5)) as resp:
-                targets = await resp.json()
+        async with aiohttp.ClientSession(headers=_devtools()[1]) as http:
+            targets = await _page_targets(http)
 
             async def alive(target: dict[str, Any]) -> None:
-                try:
-                    async with http.ws_connect(target["webSocketDebuggerUrl"], timeout=3) as ws:
+                async def ask() -> None:
+                    async with http.ws_connect(target["webSocketDebuggerUrl"]) as ws:
                         await ws.send_json({"id": 1, "method": "Runtime.evaluate", "params": {"expression": "1"}})
-                        await asyncio.wait_for(ws.receive(), 3)
+                        await ws.receive()
+                try:
+                    await asyncio.wait_for(ask(), TAB_ANSWER_S)
                 except Exception:  # noqa: BLE001 -- no answer
                     out.append(f"{target.get('title') or target.get('url')} ({target.get('url', '')[:80]})")
 
-            await asyncio.gather(*(alive(t) for t in targets if t.get("type") == "page" and t.get("webSocketDebuggerUrl")))
+            await asyncio.gather(*(alive(t) for t in targets))
     except Exception:  # noqa: BLE001 -- the list itself is not there: nothing more to say
         pass
     return out
@@ -106,7 +135,7 @@ async def browser(playwright: Any) -> Any:
             try:
                 _browser = await playwright.chromium.connect_over_cdp(
                     f"http://127.0.0.1:{os.environ['CAROLINE_ROCAT_CDP_PORT']}",
-                    headers={"x-rocat-token": os.environ["CAROLINE_ROCAT_CDP_TOKEN"]}, no_defaults=True, timeout=CONNECT_TIMEOUT_MS)
+                    headers={"x-rocat-token": os.environ["CAROLINE_ROCAT_CDP_TOKEN"]}, no_defaults=True, timeout=await connect_timeout_ms())
             except Exception as exc:
                 hung = await _hung_tabs()
                 why = ("RoCat is busy: these tabs did not answer in time (still loading or hung), so I cannot attach to the browser yet: "
