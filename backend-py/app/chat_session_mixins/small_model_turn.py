@@ -473,4 +473,5 @@ class SmallModelTurnMixin:
         self.consecutive_narration_count = 0
         clear_pending_turn(self.workspace_dir, self.tab_id)
         self.turn_pending = False
+        self._fire_promised_return_check()
         self._end_small_model_turn()

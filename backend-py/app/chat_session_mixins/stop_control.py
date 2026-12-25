@@ -14,6 +14,7 @@ class StopControlMixin:
         from app import durability, memory_advisor
 
         ws, tab = self.workspace_dir, self.tab_id
+        self.__dict__.pop("_turn_shown_texts", None)   # a promise of the stopped turn is not kept (_keep_promised_return)
         durability.clear_pending_turn(ws, tab)
         durability.clear_all_pending_operations(ws, tab)
         durability.clear_pending_api_retry(ws, tab)

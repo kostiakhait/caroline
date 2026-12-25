@@ -351,6 +351,63 @@ async def cancel_reminder(args: dict[str, Any], _rp: Any) -> dict[str, Any]:
     return {"text": f"Cancelled {args['id']}.{_INTERNAL}" if removed else f"No pending reminder with id {args['id']}."}
 
 
+def pending_of_tab(tab_id: str) -> list[dict[str, Any]]:
+    """The one-off and recurring reminders still to fire for a real tab (the service backup is nobody's promise)."""
+    return [r for r in _load_reminders()
+            if not r.get("fired") and r.get("kind") != BACKUP_KIND and str(r.get("tabId") or _DEFAULT_TAB_ID) == tab_id]
+
+
+def keep_promise(tab_id: str, note: str, due_iso: str, covered_by: str) -> str:
+    """Owner's order 2026-12-25: a promise of hers to come back is kept for certain, at the time her words named.
+    covered_by -- her pending reminder about the same work (turn.promise.return): kept when it fires no later than
+    promised, brought forward to the promised time when it is later. Otherwise the backend schedules the return itself.
+    -> "kept" | "moved" | "created"."""
+    due = datetime.fromisoformat(due_iso)
+    if due.tzinfo is None:
+        due = due.astimezone()
+    now = datetime.now().astimezone()
+    if due < now:
+        due = now   # the promised moment has already come while the turn was being read: the return is due at once
+    reminders = _load_reminders()
+    existing = next((r for r in reminders if covered_by and r.get("id") == covered_by and not r.get("fired")), None)
+    if existing is not None:
+        try:
+            when = datetime.fromisoformat(str(existing.get("dueAtIso")))
+            when = when if when.tzinfo else when.astimezone()
+        except (TypeError, ValueError):
+            when = None
+        if when is not None and when <= due:
+            return "kept"
+        if existing.get("cron"):
+            # A recurring reminder keeps its own rhythm: the promised return is a one-off of its own.
+            existing = None
+        else:
+            existing["dueAtIso"] = due.isoformat()
+            existing["updatedAtIso"] = datetime.now(timezone.utc).isoformat().replace("+00:00", "Z")
+            _save_reminders(reminders)
+            forget_event_by_reminder_id(WORKSPACE_DIR, existing["id"])
+            remember_event(WORKSPACE_DIR, text=existing.get("note") or note, due_at_iso=existing["dueAtIso"], source="promised_return", reminder_id=existing["id"])
+            log_event("engine", "promised_return_moved", tab_id=tab_id, reminder_id=existing["id"], due_at=existing["dueAtIso"], was=str(when))
+            return "moved"
+    reminder = {
+        "id": uuid.uuid4().hex,
+        "dueAtIso": due.isoformat(),
+        "note": note,
+        "createdAtIso": datetime.now(timezone.utc).isoformat().replace("+00:00", "Z"),
+        "fired": False,
+        "priority": "priority",
+        "cron": None,
+        "eventType": "user",
+        "tabId": tab_id,
+        "source": "promised_return",
+    }
+    reminders.append(reminder)
+    _save_reminders(reminders)
+    remember_event(WORKSPACE_DIR, text=note, due_at_iso=reminder["dueAtIso"], source="promised_return", reminder_id=reminder["id"])
+    log_event("engine", "promised_return_scheduled", tab_id=tab_id, reminder_id=reminder["id"], due_at=reminder["dueAtIso"], note=note[:300])
+    return "created"
+
+
 # Reminders already resumed in this process (see set_reminder_awaiting_retry).
 _resumed_this_process: set[str] = set()
 

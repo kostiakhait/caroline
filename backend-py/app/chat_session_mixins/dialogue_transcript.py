@@ -344,6 +344,9 @@ class DialogueTranscriptMixin:
             if not is_silent:
                 # It never blocks the send (it only corrects afterwards), so the message does not wait for it.
                 self._run_beside(self._check_delivery_completeness(text))
+                # What the turn showed, read for a promise to come back once the turn ends (_keep_promised_return).
+                if not self.headless:
+                    self.__dict__.setdefault("_turn_shown_texts", []).append(text)
             if is_silent:
                 log_event("engine", "review_reply_produced_no_update", tab_id=self.tab_id, text=text)
                 if not self.headless:
@@ -445,6 +448,55 @@ class DialogueTranscriptMixin:
                 f"that answer now; do not ask it again.]"
             )
         return remainder
+    def _fire_promised_return_check(self) -> None:
+        """At the end of a turn: what it showed is read for a promise to come back (owner's order 2026-12-25, see
+        _keep_promised_return). Read at the END, so a reminder she schedules herself after her text is seen."""
+        shown = self.__dict__.pop("_turn_shown_texts", None)
+        if shown and not self.headless:
+            self._run_beside(self._keep_promised_return("\n\n".join(shown)))
+
+    async def _keep_promised_return(self, shown: str) -> None:
+        """Owner's order 2026-12-25: when she says she will come back to the work by herself ("I'll try again in a few
+        minutes", "around 02:00"), the return is certain. Writing schedule_reminder was hers alone, and the words and the
+        schedule parted (live: "in a couple of minutes" with the only reminder thirteen minutes later; the owner asked
+        before it fired). turn.promise.return reads the words; scheduler_plugin.keep_promise schedules the return at the
+        time the words named, or brings her own reminder about the same work forward to it. Nothing is told to the
+        owner: the return itself is what he sees. A failed reading is logged; it never stops the turn."""
+        from app import pseudo_tab, standing_agents
+        from app.plugins import scheduler_plugin
+        from app.plugins.voice_api import _run_local_microagent
+        from app.microagents.promised_return import PROMISED_RETURN
+
+        if pseudo_tab.is_pseudo_tab_id(self.tab_id) and standing_agents.is_agent_activity(pseudo_tab.activity_id_from_pseudo(self.tab_id)):
+            return   # a standing agent is woken by its own record (agent_set_run), never by a reminder
+        tab = pseudo_tab.real_tab_id_from_pseudo(self.tab_id)
+        pending = scheduler_plugin.pending_of_tab(tab)
+        reminders = [{"id": r["id"], "note": r.get("note") or "", "schedule": scheduler_plugin._schedule_text(r.get("cron"), r.get("dueAtIso"))}
+                     for r in pending]
+        try:
+            result = await _run_local_microagent(PROMISED_RETURN, "app.microagents.promised_return", {
+                "now_iso": datetime.now().astimezone().isoformat(timespec="seconds"), "reminders": reminders,
+                "recent_dialogue": self._gather_recent_dialogue_for_permission_guard(), "final_text": shown})
+        except Exception as exc:  # noqa: BLE001
+            log_event("engine", "promised_return_check_failed", tab_id=self.tab_id, error=str(exc)[:200])
+            return
+        if not result or result.get("status") != "ok":
+            log_event("engine", "promised_return_check_failed", tab_id=self.tab_id, error=(result or {}).get("error"))
+            return
+        out = result.get("output") or {}
+        if not out.get("promises"):
+            return
+        if getattr(self, "_post_turn_checks_halted", False):
+            log_event("engine", "promised_return_not_kept_after_stop", tab_id=self.tab_id)
+            return   # the owner's Stop came while the words were read: the stopped work has no way back
+        try:
+            kept = scheduler_plugin.keep_promise(tab, str(out["note"]), str(out["due_at_iso"]), str(out.get("covered_by") or ""))
+        except Exception as exc:  # noqa: BLE001
+            log_event("engine", "promised_return_keep_failed", tab_id=self.tab_id, error=str(exc)[:200])
+            return
+        log_event("engine", "promised_return", tab_id=self.tab_id, outcome=kept, pointer=str(out.get("pointer"))[:200],
+                  due_at=out.get("due_at_iso"), covered_by=out.get("covered_by"))
+
     async def _check_delivery_completeness(self, final_text: str) -> None:
         """Per explicit instruction (2026-10-18), after a real incident:
         Caroline narrated having shown the user a Chinese email draft for

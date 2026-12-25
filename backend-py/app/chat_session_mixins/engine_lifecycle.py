@@ -1447,6 +1447,8 @@ class EngineLifecycleMixin:
                             # actually finish?" (or re-nudging a resumed question) against a request the
                             # provider keeps rejecting is what looped forever on a bad API key.
                             error_result = bool(getattr(message, "is_error", False))
+                            # A promise of hers to come back, made in this turn, is kept by the backend (2026-12-25).
+                            self._fire_promised_return_check()
                             resumed_nudged = False
                             if self.resumed_unanswered_question is not None and not error_result:
                                 if self.turn_saw_any_visible_text:
