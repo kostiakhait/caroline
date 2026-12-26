@@ -43,8 +43,9 @@ def claude_project_dir(workspace_dir: str) -> Path:
     under ~/.local, Caroline looked for every transcript in a directory that
     doesn't exist. Same failure on Windows for any path with a space, dot or
     underscore in it."""
-    encoded = re.sub(r"[^A-Za-z0-9]", "-", workspace_dir)
-    return Path.home() / ".claude" / "projects" / encoded
+    from app.claude_home import claude_config_dir, project_slug
+
+    return claude_config_dir(workspace_dir) / "projects" / project_slug(workspace_dir)
 
 
 # edition:cut openai transcripts

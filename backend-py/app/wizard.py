@@ -9,7 +9,7 @@ Three steps, in this order:
 
 What the user answers is kept in <workspace>/wizard.json, which the settings mirror (settings_mirror.py)
 writes to Notes -- so a reinstall that logs in gets the answers back and the wizard has nothing left to ask.
-The sign-in tokens of Claude and Codex are NOT kept there (they stay in ~/.claude and ~/.codex).
+The sign-in tokens of Claude and Codex are NOT kept there (they stay in her own Claude home, <workspace>/claude-config, and ~/.codex).
 
 Nothing here logs a password; the secrets go to the same stores the rest of Caroline already uses."""
 

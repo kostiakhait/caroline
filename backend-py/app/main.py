@@ -3178,5 +3178,8 @@ if __name__ == "__main__":
     # ._pth-sensitive sys.path dance run_server.py exists for.
     import uvicorn
 
+    from app import claude_home
+
+    claude_home.apply(WORKSPACE_DIR)  # her own Claude Code home, before any claude.exe starts
     log_event("engine", "starting", port=PORT, remote_port=REMOTE_PORT, workspace_dir=WORKSPACE_DIR)
     uvicorn.run(app, host="127.0.0.1", port=PORT)
