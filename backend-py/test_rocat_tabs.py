@@ -2,9 +2,11 @@
 for by the bundled Chromium with a DevTools port. Run: python -m pytest test_rocat_tabs.py -q"""
 
 import asyncio
+import json
 import socket
 import subprocess
 
+import aiohttp
 import pytest
 
 from app.plugins import _chromium_app_browser as b
@@ -181,3 +183,59 @@ def test_her_tabs_are_reused_on_the_same_site_and_closed_at_the_task_end(tmp_pat
         b._playwright_instance = None
         _stop(host)
         web.shutdown()
+
+
+def test_a_minimized_window_is_told_refuses_a_screenshot_and_is_restored(tmp_path, monkeypatch):
+    """The owner's order 2026-12-26: her tools tell the state of RoCat's windows and restore a minimized one, and a screenshot
+    of a tab in a minimized window is refused until it is restored. A real window (off screen): a headless one never minimizes."""
+    from app.plugins import rocat_tabs_plugin as tools
+
+    port = _free_port()
+    monkeypatch.setenv("CAROLINE_ROCAT_CDP_PORT", str(port))
+    monkeypatch.setenv("CAROLINE_ROCAT_CDP_TOKEN", "t")
+    monkeypatch.setattr(rocat, "_TABS_FILE", tmp_path / "rocat_tabs.json")
+    monkeypatch.setattr(rocat, "_browser", None)
+    monkeypatch.setattr(b, "_playwright_instance", None)   # an earlier test may have stopped its Playwright
+    host = subprocess.Popen([str(bundled_chromium_path()), f"--remote-debugging-port={port}", "--window-position=-3000,-3000",
+                             "--window-size=800,600", f"--user-data-dir={tmp_path / 'profile'}", "--no-first-run",
+                             "--no-default-browser-check", "about:blank"])
+
+    async def state() -> dict:
+        return json.loads((await tools.rocat_window_state({}, None))["text"])
+
+    async def go():
+        playwright = await b._get_playwright()
+        for _ in range(60):
+            try:
+                await rocat.browser(playwright)
+                break
+            except Exception as exc:
+                last = exc
+                await asyncio.sleep(0.5)
+        else:
+            raise AssertionError(f"no browser to attach to: {last}")
+        await b.open_window("site", PAGE)
+        first = await state()
+        assert not first["minimized"] and len(first["windows"]) == 1 and len(first["windows"][0]["tabs"]) == 2
+        window_id = first["windows"][0]["window_id"]
+
+        async with aiohttp.ClientSession(headers={"x-rocat-token": "t"}) as http:
+            await rocat._browser_calls(http, [("Browser.setWindowBounds", {"windowId": window_id, "bounds": {"windowState": "minimized"}})])
+        assert (await state())["minimized"]
+        with pytest.raises(RuntimeError, match="rocat_window_restore"):
+            await b.screenshot("site", None, None, None, None, 200)
+
+        restored = json.loads((await tools.rocat_window_restore({}, None))["text"])
+        assert restored["windows"][0]["state"] != "minimized" and not (await state())["minimized"]
+        assert (await b.screenshot("site", None, None, None, None, 200))["imageBase64"]
+        with pytest.raises(ValueError, match="no window"):
+            await tools.rocat_window_restore({"window_id": window_id + 999}, None)
+        await playwright.stop()
+
+    try:
+        asyncio.run(go())
+    finally:
+        b._windows.clear()
+        cdp._cache.clear()
+        b._playwright_instance = None
+        _stop(host)

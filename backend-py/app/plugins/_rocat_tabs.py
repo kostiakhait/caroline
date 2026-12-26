@@ -103,6 +103,73 @@ async def _page_targets(http: Any) -> list[dict[str, Any]]:
     return [t for t in targets if t.get("type") == "page" and t.get("webSocketDebuggerUrl")]
 
 
+async def _browser_calls(http: Any, calls: list[tuple[str, dict[str, Any]]]) -> list[dict[str, Any]]:
+    """Browser-level DevTools commands over the browser's own socket (not Playwright: it waits for every tab).
+    -> one result per call; a call the browser refused gives {"error": its message}."""
+    import aiohttp  # noqa: PLC0415
+
+    port, _ = _devtools()
+    async with http.get(f"http://127.0.0.1:{port}/json/version", timeout=aiohttp.ClientTimeout(total=LIST_TIMEOUT_S)) as resp:
+        url = (await resp.json())["webSocketDebuggerUrl"]
+    out: list[dict[str, Any]] = []
+    async with http.ws_connect(url, timeout=aiohttp.ClientWSTimeout(ws_close=LIST_TIMEOUT_S), max_msg_size=0) as ws:
+        for number, (method, params) in enumerate(calls, 1):
+            await ws.send_json({"id": number, "method": method, "params": params})
+            async with asyncio.timeout(LIST_TIMEOUT_S):
+                while (message := await ws.receive_json()).get("id") != number:
+                    pass
+            out.append({"error": message["error"].get("message", "refused")} if "error" in message else message.get("result", {}))
+    return out
+
+
+async def windows() -> list[dict[str, Any]]:
+    """The windows of RoCat: id, state (normal, maximized, minimized, fullscreen), place and size, the tabs in each."""
+    import aiohttp  # noqa: PLC0415
+
+    async with aiohttp.ClientSession(headers=_devtools()[1]) as http:
+        targets = await _page_targets(http)
+        found = await _browser_calls(http, [("Browser.getWindowForTarget", {"targetId": t["id"]}) for t in targets])
+    out: dict[int, dict[str, Any]] = {}
+    for target, got in zip(targets, found):
+        if "windowId" not in got:
+            continue   # a page that is not in a window of tabs (her own panel, a background page)
+        bounds = got.get("bounds", {})
+        window = out.setdefault(got["windowId"], {
+            "window_id": got["windowId"], "state": bounds.get("windowState", "normal"),
+            **{k: bounds[k] for k in ("left", "top", "width", "height") if k in bounds}, "tabs": []})
+        window["tabs"].append({"id": target["id"], "title": target.get("title", ""), "url": target.get("url", "")})
+    return list(out.values())
+
+
+async def restore(window_id: int | None = None) -> list[dict[str, Any]]:
+    """Brings a minimized window back (the one with `window_id`; every minimized one without it), as it was before it was
+    minimized: "normal" on a minimized window shows it again, a maximized one stays maximized. -> the windows after it."""
+    import aiohttp  # noqa: PLC0415
+
+    before = await windows()
+    if window_id is not None and all(w["window_id"] != window_id for w in before):
+        raise ValueError(f"no window {window_id}: call rocat_window_state for the current ones")
+    chosen = [w["window_id"] for w in before if w["state"] == "minimized" and window_id in (None, w["window_id"])]
+    if chosen:
+        async with aiohttp.ClientSession(headers=_devtools()[1]) as http:
+            done = await _browser_calls(http, [("Browser.setWindowBounds", {"windowId": i, "bounds": {"windowState": "normal"}})
+                                               for i in chosen])
+        refused = [r["error"] for r in done if "error" in r]
+        if refused:
+            raise RuntimeError("RoCat did not restore the window: " + "; ".join(refused))
+        log_event("plugin:rocat-tabs", "window_restored", windows=chosen)
+    return await windows()
+
+
+async def _minimized(page: Page) -> bool:
+    """The window that holds the tab is minimized."""
+    target = await target_id(page)
+    for window in await windows():
+        if any(tab["id"] == target for tab in window["tabs"]):
+            return window["state"] == "minimized"
+    return False
+
+
 async def connect_timeout_ms() -> float:
     """TAB_ANSWER_S for every tab of the browser (at least one): Playwright waits for each tab it meets."""
     import aiohttp  # noqa: PLC0415
@@ -341,7 +408,11 @@ async def close_session_tabs(playwright: Any, session: str) -> list[str]:
 
 
 async def screenshot(page: Page, clip: dict[str, int] | None, max_width: int | None) -> str:
-    """A tab has no viewport of Playwright's to shrink: the capture itself is scaled."""
+    """A tab has no viewport of Playwright's to shrink: the capture itself is scaled. A tab in a minimized window is not
+    drawn and its capture hangs: the window is to be restored first (rocat_window_restore), the owner's order 2026-12-26."""
+    if await _minimized(page):
+        raise RuntimeError("The RoCat window that holds this tab is minimized: a screenshot of it hangs. "
+                           "Restore it first with rocat_window_restore, then take the screenshot again.")
     if clip is None:
         width, height, x, y = await page.evaluate("[innerWidth, innerHeight, scrollX, scrollY]")
     else:
