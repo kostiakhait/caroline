@@ -1734,7 +1734,8 @@ def refresh_language_in_background(session_id: str | None, tab_id: str) -> None:
 # workspace, not per query() -- re-checked cheaply every call in case the
 # file is ever missing (a fresh install, a cleared workspace).
 _SETTINGS_FILE_NAME = "caroline-settings.json"
-_SETTINGS_FILE_CONTENT = json.dumps({"autoCompactEnabled": True})
+# autoMemoryEnabled: Caroline's memory is her own (Notes), never the CLI's auto-memory -- see app/claude_home.py.
+_SETTINGS_FILE_CONTENT = json.dumps({"autoCompactEnabled": True, "autoMemoryEnabled": False})
 
 # Bug fix (2026-09-14), per explicit instruction: "caroline-browser" is a
 # leftover from the old Node backend (workspace.ts's ensureWorkspace()) --

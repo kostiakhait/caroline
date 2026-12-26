@@ -11,7 +11,7 @@ convention already used for mailboxes (plugins/email_credentials.py):
 A note is its title line, then the JSON of the file (the format _note_creds() reads for mailboxes).
 
 NOT mirrored, on purpose: the SquirrelWisdom login itself (Notes cannot be read without it -- it is typed
-once after a reinstall), the Claude and Codex sign-in tokens (~/.claude, ~/.codex -- decided 2026-10-25 not
+once after a reinstall), the Claude and Codex sign-in tokens (<workspace>/claude-config, ~/.codex -- decided 2026-10-25 not
 to leave them on the server), messenger sessions, window geometry. Mailbox passwords already have their
 own vault notes (email_credentials.py).
 

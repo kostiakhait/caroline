@@ -105,7 +105,7 @@ async def _select_via_claude(query: str, candidates: list[dict[str, Any]]) -> li
     from claude_agent_sdk import query as sdk_query
 
     options = ClaudeAgentOptions(
-        cwd=WORKSPACE_DIR, model="haiku", max_turns=1, mcp_servers={},
+        cwd=WORKSPACE_DIR, model="haiku", max_turns=1, mcp_servers={}, setting_sources=[],
         permission_mode="bypassPermissions", extra_args={"strict-mcp-config": None},
     )
     answer = ""

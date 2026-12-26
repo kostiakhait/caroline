@@ -20,6 +20,11 @@ if sys.platform == "darwin":
     end_with_parent()  # the supervisor going away takes the backend with it
 
 from app.workspace_dir import WORKSPACE_DIR  # noqa: E402
+
+from app import claude_home  # noqa: E402
+
+claude_home.apply(WORKSPACE_DIR)  # her own Claude Code home (app/claude_home.py), before any claude.exe starts
+
 from app.main import PORT, REMOTE_PORT, app  # noqa: E402
 from app.logging_setup import log_event  # noqa: E402
 from app.skills_seed import seed_skills  # noqa: E402

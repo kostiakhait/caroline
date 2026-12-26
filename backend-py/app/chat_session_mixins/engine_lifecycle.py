@@ -884,6 +884,8 @@ class EngineLifecycleMixin:
                 options_kwargs: dict[str, Any] = {
                     "cwd": self.workspace_dir,
                     "permission_mode": "bypassPermissions",
+                    # No user or project settings / CLAUDE.md: Caroline obeys only her own rules -- see app/claude_home.py.
+                    "setting_sources": [],
                     "mcp_servers": mcp_servers,
                     # ScheduleWakeup/CronCreate/CronList/CronDelete (2026-10-19, per explicit
                     # instruction, confirmed live): the underlying Claude Agent SDK/CLI's own

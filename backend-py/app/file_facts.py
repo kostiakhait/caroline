@@ -17,6 +17,7 @@ import re
 from pathlib import Path
 from typing import Any
 
+from app.claude_home import claude_config_dir
 from app.workspace_dir import WORKSPACE_DIR
 
 _HOME = Path.home()
@@ -39,6 +40,7 @@ def _places() -> list[tuple[Path, str]]:
         (_HOME / ".mcp-notes", "the folder holding the SquirrelWisdom login (email and password)"),
         (_HOME / ".ssh", "the user's SSH keys folder"),
         (_HOME / ".claude", "the folder of Claude Code's own settings and login"),
+        (claude_config_dir(WORKSPACE_DIR), "the folder of Caroline's own Claude Code settings and her sign-in to the subscription"),
         (_HOME / ".config", "a folder of program settings and logins"),
         (_LOCAL / "Google" / "Chrome" / "User Data", "Chrome's profile (its saved logins and cookies)"),
         (_LOCAL / "Microsoft" / "Edge" / "User Data", "Edge's profile (its saved logins and cookies)"),
