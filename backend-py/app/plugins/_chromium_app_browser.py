@@ -249,6 +249,25 @@ async def close_window(label: str) -> dict[str, Any]:
     return {"label": label, "closed": window is not None}
 
 
+async def close_task_tabs(session: str) -> list[str]:
+    """The end of a task in RoCat: the tabs the session worked in close (_rocat_tabs.close_session_tabs). -> the labels."""
+    if not rocat.active():
+        return []
+    async with _open_lock:
+        closed = await rocat.close_session_tabs(await _get_playwright(), session)
+        for label in closed:
+            window = _windows.pop(label, None)
+            _modes.pop(label, None)
+            if window is not None:
+                cdp._cache.pop(window.port, None)
+        # another name of a closed tab
+        for label, window in list(_windows.items()):
+            if window.page.is_closed():
+                _windows.pop(label, None)
+                cdp._cache.pop(window.port, None)
+    return closed
+
+
 async def list_windows() -> list[dict[str, Any]]:
     result = []
     for label, window in list(_windows.items()):

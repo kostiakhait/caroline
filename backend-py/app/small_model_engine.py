@@ -2333,10 +2333,22 @@ async def verify_claude_attempt(
     no answer, an error or a timeout all mean "done", exactly as the cascade's own verifier
     falls back to its candidate. The reply is never rewritten here; a correction found by the
     verifier is a reason to escalate, not text to send."""
+    action, note, _certain = await verify_claude_attempt_certain(
+        user_text, candidate_text, trace, can_escalate, tab_id, recent_dialogue, model, can_retry)
+    return action, note
+
+
+async def verify_claude_attempt_certain(
+    user_text: str, candidate_text: str, trace: list[str], can_escalate: bool, tab_id: str, recent_dialogue: str = "",
+    model: str | None = None, can_retry: bool = False,
+) -> tuple[str, str, bool]:
+    """verify_claude_attempt, and whether the verifier itself said the work is finished (True only for its explicit OK:
+    no key, no answer, an error, a timeout or an unreadable reply are "done" too, but nobody judged the work done). What
+    ends the task's own things (her working tabs, 2026-12-25) waits for the certain "done"."""
     try:
         ai = await _model_ai()
         if ai is None:
-            return "done", ""
+            return "done", "", False
         cfg = camerlengo_ai.Config
         tracker = _TurnTracker()
         messages: list[dict[str, Any]] = [
@@ -2369,8 +2381,9 @@ async def verify_claude_attempt(
         raise
     except Exception as exc:  # noqa: BLE001 -- the verdict is advice; the reply must still go out
         log_event("engine", "claude_ladder_verifier_failed", tab_id=tab_id, error=str(exc)[:200], error_type=type(exc).__name__)
-        return "done", ""
-    return read_claude_attempt_verdict(reply, can_escalate, can_retry)
+        return "done", "", False
+    action, note = read_claude_attempt_verdict(reply, can_escalate, can_retry)
+    return action, note, action == "done" and bool(_VERIFIER_OK.match((reply or "").strip()))
 
 
 def read_claude_attempt_verdict(reply: str, can_escalate: bool, can_retry: bool = False) -> tuple[str, str]:

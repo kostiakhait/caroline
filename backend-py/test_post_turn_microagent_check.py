@@ -36,7 +36,12 @@ def verdict(monkeypatch, answer):
             raise answer
         return answer
 
+    async def fake_certain(*args, **kw):
+        got = await fake(*args, **kw)
+        return got if len(got) == 3 else (*got, False)
+
     monkeypatch.setattr(sme, "verify_claude_attempt", fake)
+    monkeypatch.setattr(sme, "verify_claude_attempt_certain", fake_certain)
 
 
 def run(tab):
@@ -140,3 +145,49 @@ def test_a_reply_that_only_repeats_what_was_just_shown_is_not_checked_again(monk
     tab._post_turn_check_rounds = 0
     asyncio.run(go())
     assert len(asked) == 1
+
+
+def _closing(monkeypatch, tab):
+    closed = []
+
+    async def close():
+        closed.append(tab.tab_id)
+
+    monkeypatch.setattr(tab, "_close_task_tabs", close)
+    return closed
+
+
+def test_work_the_checker_calls_finished_closes_the_task_tabs(monkeypatch):
+    tab = Tab()
+    closed = _closing(monkeypatch, tab)
+    verdict(monkeypatch, ("done", "", True))
+
+    async def go():
+        await tab._post_turn_microagent_verdict("NUDGE", "task", "reply", ["- Bash -> ok"])
+        await asyncio.sleep(0)
+    asyncio.run(go())
+    assert closed == ["t"] and tab.injected == []
+
+
+def test_a_done_without_the_checker_saying_so_keeps_the_tabs(monkeypatch):
+    tab = Tab()
+    closed = _closing(monkeypatch, tab)
+    verdict(monkeypatch, ("done", "", False))
+
+    async def go():
+        await tab._post_turn_microagent_verdict("NUDGE", "task", "reply", ["- Bash -> ok"])
+        await asyncio.sleep(0)
+    asyncio.run(go())
+    assert closed == []
+
+
+def test_unfinished_work_keeps_the_tabs(monkeypatch):
+    tab = Tab()
+    closed = _closing(monkeypatch, tab)
+    verdict(monkeypatch, ("up", "not done", False))
+
+    async def go():
+        await tab._post_turn_microagent_verdict("NUDGE", "task", "reply", ["- Bash -> ok"])
+        await asyncio.sleep(0)
+    asyncio.run(go())
+    assert closed == [] and tab.injected

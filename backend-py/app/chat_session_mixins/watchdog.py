@@ -331,11 +331,19 @@ class WatchdogMixin:
         """What the check judges the work against: the owner's request, or, in a reminder's own session, which has no owner
         message of its own, the reminder's note (her promise to come back and do something)."""
         return (self.last_real_user_question or getattr(self, "post_turn_reminder_task", "") or "").strip()
+    async def _close_task_tabs(self) -> None:
+        try:
+            from app.plugins._chromium_app_browser import close_task_tabs
+
+            await close_task_tabs(self.tab_id)
+        except Exception as exc:  # noqa: BLE001 -- a tab left open is no reason to disturb anything
+            log_event("engine", "task_tabs_close_failed", tab_id=self.tab_id, error=str(exc)[:200])
+
     async def _post_turn_microagent_verdict(self, nudge: str, task: str, reply: str, trace: list[str]) -> None:
         try:
-            from app.small_model_engine import verify_claude_attempt
+            from app.small_model_engine import verify_claude_attempt_certain
 
-            action, note = await verify_claude_attempt(task, reply, trace, True, self.tab_id, self._ladder_recent_dialogue(),
+            action, note, certain = await verify_claude_attempt_certain(task, reply, trace, True, self.tab_id, self._ladder_recent_dialogue(),
                 **({"model": aux_models.verifier()} if aux_models.verifier() else {}))
         except Exception as exc:  # noqa: BLE001 -- no verdict is "finished": nothing is sent to the model
             log_event("engine", "post_turn_microagent_check_failed", tab_id=self.tab_id, error=str(exc)[:200])
@@ -346,8 +354,12 @@ class WatchdogMixin:
             # The user has written since: what was judged is no longer their latest request.
             log_event("engine", "post_turn_microagent_verdict_overtaken", tab_id=self.tab_id)
             return
-        log_event("engine", "post_turn_microagent_verdict", tab_id=self.tab_id, action=action, note=note[:200])
+        log_event("engine", "post_turn_microagent_verdict", tab_id=self.tab_id, action=action, note=note[:200], certain=certain)
         if action != "up":
+            if certain:
+                # The task is done: the tabs she worked in go (owner, 2026-12-25: «в конце задачи закрывать»). Only on the
+                # checker's own "finished": a failed or silent check says nothing about the work.
+                asyncio.ensure_future(self._close_task_tabs())
             return
         self._awaiting_post_turn_check_reply = True
         self._owe_content()

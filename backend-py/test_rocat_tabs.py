@@ -17,6 +17,15 @@ pytestmark = pytest.mark.skipif(bundled_chromium_path() is None, reason="the bun
 PAGE = "data:text/html,<button onclick=\"this.textContent='done'\">go</button>"
 
 
+def _stop(host: subprocess.Popen) -> None:
+    """The stand-in browser and every process it started: a kill of its first process left its children holding the profile."""
+    if host.poll() is None:
+        subprocess.run(["taskkill", "/F", "/T", "/PID", str(host.pid)], capture_output=True)
+    try:
+        host.wait(10)
+    except subprocess.TimeoutExpired:
+        host.kill()
+
 def _free_port() -> int:
     with socket.socket() as s:
         s.bind(("127.0.0.1", 0))
@@ -66,8 +75,7 @@ def test_a_label_is_a_tab_behind_the_persons(tmp_path, monkeypatch):
         b._windows.clear()
         cdp._cache.clear()
         b._playwright_instance = None
-        host.kill()
-        host.wait(10)
+        _stop(host)
 
 
 def test_a_dialog_of_the_persons_tab_is_left_to_the_person(tmp_path, monkeypatch):
@@ -109,4 +117,67 @@ def test_a_dialog_of_the_persons_tab_is_left_to_the_person(tmp_path, monkeypatch
     try:
         asyncio.run(go())
     finally:
-        host.kill()
+        _stop(host)
+
+
+def test_her_tabs_are_reused_on_the_same_site_and_closed_at_the_task_end(tmp_path, monkeypatch):
+    """A new label for a site she already has a tab of in this chat is that tab; the task's end closes the tabs the
+    session worked in, but not one she showed to the person (owner, 2026-12-25)."""
+    import http.server
+    import threading
+
+    from app.session_context import set_tab_id
+
+    web = http.server.ThreadingHTTPServer(("127.0.0.1", 0), http.server.SimpleHTTPRequestHandler)
+    threading.Thread(target=web.serve_forever, daemon=True).start()
+    site = f"http://127.0.0.1:{web.server_address[1]}"
+    other = f"http://localhost:{web.server_address[1]}"
+    port = _free_port()
+    monkeypatch.setenv("CAROLINE_ROCAT_CDP_PORT", str(port))
+    monkeypatch.setenv("CAROLINE_ROCAT_CDP_TOKEN", "t")
+    monkeypatch.setattr(rocat, "_TABS_FILE", tmp_path / "rocat_tabs.json")
+    monkeypatch.setattr(rocat, "_browser", None)
+    monkeypatch.setattr(b, "_playwright_instance", None)   # an earlier test may have stopped its Playwright
+    host = subprocess.Popen([str(bundled_chromium_path()), "--headless=new", f"--remote-debugging-port={port}",
+                             f"--user-data-dir={tmp_path / 'profile'}", "--no-first-run", "about:blank"])
+
+    async def go():
+        playwright = await b._get_playwright()
+        for _ in range(60):
+            try:
+                connected = await rocat.browser(playwright)
+                break
+            except Exception as exc:
+                last = exc
+                await asyncio.sleep(0.5)
+        else:
+            raise AssertionError(f"no browser to attach to: {last}")
+        tabs = lambda: len(connected.contexts[0].pages)  # noqa: E731 -- a fresh count each time
+        set_tab_id("2")
+        await b.open_window("console-1", site + "/")
+        await b.open_window("console-2", site + "/?again")           # a new name, the same site: no new tab
+        assert tabs() == 2
+        assert rocat.remembered()["console-1"]["target"] == rocat.remembered()["console-2"]["target"]
+        await b.open_window("elsewhere", other + "/")                 # another site: its own tab
+        assert tabs() == 3
+
+        set_tab_id("3")                                               # another chat keeps its own tabs
+        await b.open_window("mine-3", site + "/")
+        assert tabs() == 4
+
+        assert sorted(await b.close_task_tabs("2")) == ["console-1", "console-2", "elsewhere"]
+        assert tabs() == 2 and list(rocat.remembered()) == ["mine-3"]
+
+        await b.open_window("shown", other + "/", on_screen=True)    # put in front of the person: his now
+        assert await b.close_task_tabs("3") == ["mine-3"]
+        assert list(rocat.remembered()) == ["shown"] and tabs() == 2
+        await playwright.stop()
+
+    try:
+        asyncio.run(go())
+    finally:
+        b._windows.clear()
+        cdp._cache.clear()
+        b._playwright_instance = None
+        _stop(host)
+        web.shutdown()

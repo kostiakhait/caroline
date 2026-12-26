@@ -54,7 +54,22 @@ def remembered() -> dict[str, Any]:
         return {}
 
 
-def _remember(label: str, entry: dict[str, str] | None) -> None:
+def _owner() -> tuple[str, str]:
+    """(her chat tab, the session working in it) of the call: a reminder's or an agent's own session works for the chat tab
+    it belongs to. Kept with every tab of hers, on disk: whichever engine or account answers next knows her tabs."""
+    from app import pseudo_tab
+    from app.session_context import get_tab_id
+
+    session = get_tab_id() or ""
+    chat = pseudo_tab.real_tab_id_from_pseudo(session) if session and pseudo_tab.is_pseudo_tab_id(session) else session
+    return chat, session
+
+
+def _host(url: str | None) -> str:
+    return urllib.parse.urlsplit(url or "").netloc.lower()
+
+
+def _remember(label: str, entry: dict[str, Any] | None) -> None:
     data = remembered()
     if entry is None:
         data.pop(label, None)
@@ -214,6 +229,13 @@ async def open_tab(playwright: Any, label: str, url: str | None) -> Page:
     if page is None and entry.get("url", "").startswith(("http://", "https://")):
         # RoCat was restarted and restored its tabs: theirs are new targets with the old addresses.
         page = next((p for p in context.pages if not p.is_closed() and p.url == entry["url"]), None)
+    if page is None and not entry and _host(url):
+        # A new name for work on a site she already has a tab of in this chat: that tab, not one more. She used to open a
+        # tab per new label and leave the old ones (2026-12-25, live: play-console-1 ... -5 side by side, and again after
+        # a switch of the account that answers).
+        page = await _own_tab_on(context, _host(url))
+        if page is not None:
+            log_event("plugin:appbrowser", "rocat_tab_reused", label=label, host=_host(url))
     if page is None:
         wanted = url or entry.get("url") or "about:blank"
         created = (await _browser_session.send("Target.createTarget", {"url": wanted, "background": True}))["targetId"]
@@ -237,13 +259,30 @@ async def open_tab(playwright: Any, label: str, url: str | None) -> Page:
     return page
 
 
+async def _own_tab_on(context: Any, host: str) -> Page | None:
+    chat, _session = _owner()
+    for entry in remembered().values():
+        if isinstance(entry, dict) and entry.get("chat") == chat and _host(entry.get("url")) == host and entry.get("target"):
+            page = await _page_of(context, entry["target"])
+            if page is not None:
+                return page
+    return None
+
+
 async def note(label: str, page: Page) -> None:
-    _remember(label, {"target": await target_id(page), "url": page.url})
+    chat, session = _owner()
+    target = await target_id(page)
+    shown = any(isinstance(e, dict) and e.get("target") == target and e.get("shown") for e in remembered().values())
+    _remember(label, {"target": target, "url": page.url, "chat": chat, "session": session, "used": time.time(), "shown": shown})
 
 
 async def show(page: Page) -> None:
     """Bring the tab to the person: in front of its window, the window out of the tray or the taskbar."""
-    window_id = (await _browser_session.send("Browser.getWindowForTarget", {"targetId": await target_id(page)}))["windowId"]
+    target = await target_id(page)
+    for label, entry in remembered().items():
+        if isinstance(entry, dict) and entry.get("target") == target and not entry.get("shown"):
+            _remember(label, {**entry, "shown": True})   # a tab she put in front of the person is his now: never closed for him
+    window_id = (await _browser_session.send("Browser.getWindowForTarget", {"targetId": target}))["windowId"]
     bounds = (await _browser_session.send("Browser.getWindowBounds", {"windowId": window_id}))["bounds"]
     if bounds.get("windowState") == "minimized":
         await _browser_session.send("Browser.setWindowBounds", {"windowId": window_id, "bounds": {"windowState": "normal"}})
@@ -271,7 +310,34 @@ async def close(label: str, page: Page) -> None:
     _awake.pop(page, None)
     _remember(label, None)
     if not page.is_closed():
+        try:
+            target = await target_id(page)
+        except Exception:  # noqa: BLE001 -- closing anyway
+            target = ""
+        for other, entry in remembered().items():
+            if target and isinstance(entry, dict) and entry.get("target") == target:
+                _remember(other, None)   # every name of the same tab goes with it
         await page.close()
+
+
+async def close_session_tabs(playwright: Any, session: str) -> list[str]:
+    """At the end of a task: the tabs this session worked in are closed (2026-12-25, owner: «в конце задачи закрывать»).
+    Not one she showed to the person, not one another session of hers used last. -> the labels closed."""
+    mine = {label: e for label, e in remembered().items() if isinstance(e, dict) and e.get("session") == session and not e.get("shown")}
+    if not mine:
+        return []
+    context = (await browser(playwright)).contexts[0]
+    closed: list[str] = []
+    for label, entry in mine.items():
+        page = await _page_of(context, entry.get("target", "")) if entry.get("target") else None
+        if page is not None:
+            await close(label, page)
+        else:
+            _remember(label, None)
+        closed.append(label)
+    if closed:
+        log_event("plugin:appbrowser", "rocat_tabs_closed_at_task_end", session=session, labels=closed)
+    return closed
 
 
 async def screenshot(page: Page, clip: dict[str, int] | None, max_width: int | None) -> str:
