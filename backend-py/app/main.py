@@ -47,7 +47,7 @@ from app import closed_tabs, closing_flush, file_download, memory_nudge, setting
 from app.operations import REGISTRY
 from app.login_api import clear_credentials, is_logged_in, logged_in_email, open_login_request, register_and_save_login, take_login_request, verify_and_save_login
 from app.logging_setup import log_event
-from app.origin_guard import is_cross_origin_browser_request, is_foreign_host
+from app.origin_guard import host_allowed_origins, is_cross_origin_browser_request, is_foreign_host
 from app.mail_api import router as mail_router
 from app.persona import get_persona, get_persona_edit_state, get_persona_gender, reset_profile, save_custom_persona, save_profile_override, set_profile_key
 from app.plugins.files_plugin import open_file_with_default_app
@@ -192,6 +192,22 @@ async def _require_remote_owner_session(request: Request, call_next):
         if is_foreign_host(request.headers.get("host")):
             log_event("engine", "local_api_rejected_foreign_host", host=request.headers.get("host"), path=request.url.path)
             return JSONResponse({"ok": False, "error": "Requests must address 127.0.0.1 or localhost."}, status_code=403)
+        # The host's own page (chrome://caroline in RoCat) is another origin: its JSON POSTs come after a preflight, and it
+        # reads the answers. Without these headers the preflight got 405 and nothing it sent arrived (closing a tab, the
+        # tab list, the remote tabs): seen 2026-12-27, a closed tab came back with its conversation. Only the host's exact
+        # origins (CAROLINE_ALLOWED_ORIGINS) get them.
+        origin = (request.headers.get("origin") or "").rstrip("/")
+        if origin and origin in host_allowed_origins():
+            cors = {"Access-Control-Allow-Origin": origin, "Vary": "Origin"}
+            if request.method == "OPTIONS" and request.headers.get("access-control-request-method"):
+                cors.update({"Access-Control-Allow-Methods": "GET, POST, OPTIONS", "Access-Control-Allow-Headers": "Content-Type",
+                             "Access-Control-Max-Age": "600"})
+                if request.headers.get("access-control-request-private-network"):
+                    cors["Access-Control-Allow-Private-Network"] = "true"
+                return Response(status_code=204, headers=cors)
+            response = await call_next(request)
+            response.headers.update(cors)
+            return response
         return await call_next(request)
 
     rejection = await _remote_owner_rejection(request.headers.get("authorization") or "")
