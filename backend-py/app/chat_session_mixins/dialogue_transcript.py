@@ -627,8 +627,7 @@ class DialogueTranscriptMixin:
             return
         log_event("engine", "transcript_patch_empty_file", tab_id=self.tab_id)
     # edition:end
-    async def deliver_relayed_reply(self, text: str, task: str | None = None, is_voice: bool = False, always: bool = False,
-                                    reminder: str | None = None) -> None:
+    async def deliver_relayed_reply(self, text: str, task: str | None = None, is_voice: bool = False, always: bool = False) -> None:
         """Per explicit instruction (2026-10-13), "Фоновые задачи... должны
         мержиться только на уровне вывода пользователю": delivers a reply that
         was generated and already reviewed inside a DIFFERENT (headless)
@@ -658,16 +657,10 @@ class DialogueTranscriptMixin:
         separate, dedicated check for that; runs before translation so a
         suppressed message costs nothing further.
 
-        `reminder` (2026-11-27): the note of a one-off reminder that came due. The message is marked as a reminder by code,
-        and when its turn produced no text the note itself is shown: a reminder that fires is always seen."""
+        Her own reminder's note is never shown in place of what her turn said, nor is her report marked as a reminder
+        to the owner (2026-12-27): her reminders are hers (2026-12-09); whatever the owner is to be told, she tells him."""
         from app.plugins.voice_api import check_background_relay_worth, translate_text
 
-        if reminder:
-            body = text or reminder
-            # The note of a reminder often starts with "Reminder:" itself: one label, not "Reminder: Reminder:".
-            text = body if re.match(r"\s*(?:⏰\s*)?(?:reminder|напоминание)\s*:", body, re.IGNORECASE) else f"⏰ Reminder: {body}"
-            if not text.startswith("⏰"):
-                text = f"⏰ {text.lstrip()}"
         # `always` goes past BOTH filters (2026-11-27, live: a reminder's result and a scheduled mail report with a new
         # letter in it were dropped here as "repeats", and the owner never saw either).
         if not always and self._recent_repeat_of(text):

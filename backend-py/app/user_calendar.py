@@ -201,6 +201,10 @@ def normalize(fields: dict[str, Any], base: dict[str, Any] | None = None) -> dic
         event["organizer"] = fields["organizer"] or None
     if fields.get("sequence") is not None:
         event["sequence"] = int(fields["sequence"])
+    # What she knows of the matter (app/matters.py): whether it matters to the owner, whether its date is his.
+    for key in ("importance", "importanceAskedAt", "dateKind", "dateConfirmed", "dateSource", "dateAskedAt"):
+        if key in fields and fields[key] is not None:
+            event[key] = fields[key]
     event.setdefault("attendees", [])
     event.setdefault("organizer", None)
     event.setdefault("alarms", None)
@@ -260,7 +264,8 @@ def _occurrence(event: dict[str, Any], first: datetime) -> dict[str, Any]:
             "location": event.get("location") or "", "description": event.get("description") or "",
             "recurring": bool(event.get("rrule")), "rrule": event.get("rrule") or "", "alarms": event.get("alarms"),
             "source": event.get("source") or "", "remote": event.get("remote"), "attendees": event.get("attendees") or [],
-            "organizer": event.get("organizer"), "myStatus": event.get("myStatus") or ""}
+            "organizer": event.get("organizer"), "myStatus": event.get("myStatus") or "",
+            "tentative": event.get("dateConfirmed") is False}
 
 
 def _to_local_aware(moment: datetime | date, end_of_day: bool = False) -> datetime:
@@ -621,5 +626,5 @@ def to_watch_events(workspace_dir: str, window_start: datetime, window_end: date
         out.append({"uid": occ["id"], "rid": occ["occurrence"] if occ["recurring"] else "", "summary": occ["title"],
                     "location": occ["location"], "start": start_v, "end": end_v, "allDay": occ["allDay"],
                     "alarms": [start_v - timedelta(minutes=m) for m in alarms] if alarms and isinstance(start_v, datetime) else [],
-                    "noReminder": alarms == [], "calendar": "", "account": "owner"})
+                    "noReminder": alarms == [], "calendar": "", "account": "owner", "tentative": bool(occ.get("tentative"))})
     return out

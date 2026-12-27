@@ -191,3 +191,30 @@ def test_unfinished_work_keeps_the_tabs(monkeypatch):
         await asyncio.sleep(0)
     asyncio.run(go())
     assert closed == [] and tab.injected
+
+
+# --- whoever waits for the work's end (her reminder's own session) is told when the check pushes no more (2026-12-27) ---
+
+def settled_after(monkeypatch, answer):
+    tab = Tab()
+    calls = []
+    tab._post_turn_verdict_pending = True
+    tab.on_post_turn_settled = lambda: calls.append(True)
+    verdict(monkeypatch, answer)
+    run(tab)
+    return tab, calls
+
+
+def test_finished_work_tells_the_waiting_session(monkeypatch):
+    tab, calls = settled_after(monkeypatch, ("done", ""))
+    assert calls == [True] and not tab._post_turn_verdict_pending and tab.on_post_turn_settled is None
+
+
+def test_a_failed_check_tells_the_waiting_session_too(monkeypatch):
+    tab, calls = settled_after(monkeypatch, RuntimeError("down"))
+    assert calls == [True] and not tab._post_turn_verdict_pending
+
+
+def test_unfinished_work_keeps_the_session_waiting_for_the_next_round(monkeypatch):
+    tab, calls = settled_after(monkeypatch, ("up", "the AAB was not uploaded"))
+    assert calls == [] and len(tab.injected) == 1 and not tab._post_turn_verdict_pending

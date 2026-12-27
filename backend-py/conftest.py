@@ -22,3 +22,36 @@ def _tools_change_nothing_unless_said(monkeypatch):
     from app import operations
 
     monkeypatch.setattr(operations, "_tool_changes", lambda plugin_tool, tab_id: False)
+
+
+@pytest.fixture(autouse=True)
+def _reminders_are_hers_unless_said(monkeypatch):
+    """scheduler_plugin asks reminder.whose (a model) whose a reminder is. A test never asks a model: a reminder is hers
+    unless the test says otherwise."""
+    from app.plugins import scheduler_plugin
+
+    async def hers(note, schedule):
+        return {"whose": "caroline", "title": "", "why": "test"}
+
+    monkeypatch.setattr(scheduler_plugin, "_whose", hers)
+
+
+@pytest.fixture(autouse=True)
+def _matters_and_wording_unless_said(monkeypatch):
+    """matter.check and memory.formulate are models too. In a test a matter has grounds, its time is her own wake-up,
+    and a rule or a note is kept as written, unless the test says otherwise."""
+    from app import instruction_capture, matters
+    from app.plugins import scheduler_plugin
+
+    async def grounded(workspace_dir, note, when, source, tab_id, written_at=None):
+        return {"grounds": True, "date_kind": "wakeup", "date_by_owner": False, "dismissed": False, "why": "test"}
+
+    async def as_written_note(note):
+        return note, ""
+
+    async def as_written_rule(text, context, stored):
+        return {"text": text}
+
+    monkeypatch.setattr(matters, "check", grounded)
+    monkeypatch.setattr(scheduler_plugin, "_formulate_note", as_written_note)
+    monkeypatch.setattr(instruction_capture, "formulate", as_written_rule)

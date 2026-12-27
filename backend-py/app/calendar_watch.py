@@ -227,7 +227,7 @@ def day_digest(events: list[dict[str, Any]], day: date) -> list[str]:
         if start_day <= day <= max(start_day, end_day):
             todays.append(event)
     todays.sort(key=lambda e: (not e["allDay"], e["start"].timestamp() if isinstance(e["start"], datetime) else 0.0))
-    return [("all day: " if e["allDay"] else f"{e['start'].strftime('%H:%M')}-{e['end'].strftime('%H:%M') if isinstance(e['end'], datetime) else ''}: ")
+    return [("(date not confirmed) " if e.get("tentative") else "") + ("all day: " if e["allDay"] else f"{e['start'].strftime('%H:%M')}-{e['end'].strftime('%H:%M') if isinstance(e['end'], datetime) else ''}: ")
             + e["summary"] + (f" ({e['location']})" if e["location"] else "") for e in todays]
 
 
@@ -282,6 +282,8 @@ async def tick(workspace_dir: str, deliver: Callable[[str], None], read: Callabl
             f"\"{event['summary']}\" starts at {event['start'].strftime('%H:%M')} ({_when(event['start'])}), {when}"
             f"{', at ' + event['location'] if event['location'] else ''}"
             + (" -- this reminder is late: Caroline was not running at its moment" if late else "")
+            + (" -- its date is not confirmed by the owner: say it is the expected date, not a certain one"
+               if event.get("tentative") else "")
             + ". Tell the owner now, in one short message.]")
     hh, mm = (int(p) for p in digest_time(workspace_dir).split(":"))
     today = now.date()

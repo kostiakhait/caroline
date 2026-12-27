@@ -179,6 +179,15 @@ async def consider(text: str, source: str, tab_id: str | None, workspace_dir: st
             if await _already_there(ws, fields):
                 log_event("engine", "auto_event_already_in_calendar", tab_id=tab_id, source=source[:60], note=fields["title"][:200])
                 continue
+            # Whether it matters to the owner and whether its date is his (owner's orders 2026-12-27, app/matters.py).
+            from app import matters
+
+            time_from = {"dialogue": "her dialogue with the owner", "message": "a message", "letter": "a letter"}[fields["source"]]
+            checked = await matters.check(ws, fields["title"], fields["start"], time_from, tab_id)
+            if checked and checked.get("dismissed"):
+                log_event("engine", "auto_event_dismissed_matter", tab_id=tab_id, note=fields["title"][:200])
+                continue
+            fields.update(matters.fields_of(checked, time_from))
             event, created = user_calendar.add(ws, fields)
             added += 1 if created else 0
             log_event("engine", "auto_event_added", tab_id=tab_id, source=source[:60], created=created, when=event["start"],

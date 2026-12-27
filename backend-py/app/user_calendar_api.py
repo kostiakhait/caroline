@@ -124,7 +124,10 @@ async def post_send(body: dict[str, Any] = Body(...)) -> JSONResponse:
 @router.post("/api/user-calendar/events")
 async def post_event(body: dict[str, Any] = Body(...)) -> JSONResponse:
     try:
-        event, created = user_calendar.add(WORKSPACE_DIR, {**_fields(body), "source": "page"})
+        from app import matters
+
+        # The owner put it there himself: it matters to him and its date is his (app/matters.py).
+        event, created = user_calendar.add(WORKSPACE_DIR, matters.owners_own({**_fields(body), "source": "page"}))
     except (ValueError, TypeError) as exc:
         return JSONResponse({"ok": False, "error": str(exc)}, status_code=400)
     log_event("engine", "user_calendar_page_add", id=event["id"], created=created)

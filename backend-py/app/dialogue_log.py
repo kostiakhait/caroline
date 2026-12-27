@@ -32,6 +32,8 @@ MATTER = "matter"   # a META entry: which matter (track) an earlier user message
 READ_TAIL_BYTES = 3_000_000
 DEFAULT_LIMIT = 30
 MAX_LIMIT = 200
+# The owner's dialogue a background turn is shown: the last day (main.py's reminder firing, app/matters.py).
+OWNER_DIALOGUE_WINDOW_MINUTES = 24 * 60
 MAX_OUTPUT_CHARS = 24_000
 
 

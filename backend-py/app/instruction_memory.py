@@ -116,11 +116,13 @@ def clamp_priority(value: object) -> int:
         return DEFAULT_PRIORITY
 
 
-def add_instruction(workspace_dir: str, text: str, priority: object = None, same_as: str | None = None) -> tuple[Instruction, list[Instruction], bool]:
+def add_instruction(workspace_dir: str, text: str, priority: object = None, same_as: str | None = None,
+                    merged: bool = False) -> tuple[Instruction, list[Instruction], bool]:
     """Returns (the stored instruction, whatever it pushed out, whether it was already there). The
     same instruction stated again (same text up to case/punctuation) is not duplicated: its use_count
     rises and its priority becomes the higher of the two. `same_as`: the id of a stored one that says this in
-    other words (judged by the caller); it counts as the same."""
+    other words (judged by the caller); it counts as the same. `merged`: `text` is the one instruction that holds both
+    (memory.formulate), and it replaces the stored wording."""
     text = " ".join((text or "").split())[:MAX_ITEM_CHARS]
     if not text:
         raise ValueError("An instruction needs text.")
@@ -132,6 +134,8 @@ def add_instruction(workspace_dir: str, text: str, priority: object = None, same
     if existing is not None:
         existing.use_count += 1
         existing.last_used_at = now
+        if merged:
+            existing.text = text
         if prio is not None:
             existing.priority = max(existing.priority, prio)
         item, repeated = existing, True

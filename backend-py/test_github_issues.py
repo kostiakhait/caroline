@@ -39,8 +39,8 @@ def test_an_invalid_date_is_refused_before_it_is_saved(schedule):
 def test_a_broken_saved_row_is_set_aside_and_the_valid_ones_fire(schedule):
     past = (datetime.now().astimezone() - timedelta(minutes=5)).isoformat()
     schedule.write_text(json.dumps([
-        {"id": "bad", "dueAtIso": "not-a-date", "note": "x", "fired": False},
-        {"id": "good", "dueAtIso": past, "note": "y", "fired": False},
+        {"id": "bad", "dueAtIso": "not-a-date", "note": "x", "fired": False, "whose": "caroline", "importance": "grounded"},
+        {"id": "good", "dueAtIso": past, "note": "y", "fired": False, "whose": "caroline", "importance": "grounded"},
     ]), encoding="utf-8")
     delivered = []
     _one_tick(lambda r: delivered.append(r["id"]) or True)

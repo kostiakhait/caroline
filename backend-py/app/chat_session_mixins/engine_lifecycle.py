@@ -1360,6 +1360,7 @@ class EngineLifecycleMixin:
                         # block that sets them, raised UnboundLocalError and restarted the session.
                         was_real_user_turn = False
                         was_awaiting_post_turn_check_reply = False
+                        was_task_turn = False
                         result_is_stale = not result_is_fake and self._result_precedes_pending_input()
                         if not result_is_fake and not result_is_stale:
                             was_real_user_turn = self.pending_is_real_user
@@ -1369,6 +1370,8 @@ class EngineLifecycleMixin:
                             # nudge's reply re-trigger itself.
                             was_awaiting_post_turn_check_reply = self._awaiting_post_turn_check_reply
                             self._awaiting_post_turn_check_reply = False
+                            was_task_turn = self._check_turn_as_task
+                            self._check_turn_as_task = False
                             self.turn_pending = False
                             # Reverted (2026-10-20), per explicit instruction, after a
                             # confirmed live incident: the 2026-10-19 hard-cancel here (see
@@ -1478,7 +1481,7 @@ class EngineLifecycleMixin:
                                 pass
                             elif error_result:
                                 log_event("engine", "post_turn_completion_check_skipped_error_result", tab_id=self.tab_id)
-                            elif was_real_user_turn or (was_awaiting_post_turn_check_reply and self.turn_saw_any_visible_text):
+                            elif was_real_user_turn or was_task_turn or (was_awaiting_post_turn_check_reply and self.turn_saw_any_visible_text):
                                 self._fire_post_turn_completion_check()
                             elif not was_awaiting_post_turn_check_reply and not self.turn_saw_any_visible_text:
                                 # Per explicit instruction (2026-09-13), after a

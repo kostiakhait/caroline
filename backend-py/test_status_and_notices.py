@@ -244,23 +244,21 @@ def test_ready_reaches_the_window_after_the_settle(session):
     assert states(session) == ["working", "ready"]
 
 
-def test_a_reminder_is_never_dropped_as_a_repeat_and_is_marked(session, monkeypatch):
+def test_a_reminder_result_is_never_dropped_as_a_repeat(session, monkeypatch):
     """2026-11-27: a reminder's result and a scheduled mail report were dropped as repeats of an earlier message."""
     _stub_the_pipeline(session, monkeypatch)
     dl.append(session.workspace_dir, "2", dl.ASSISTANT, SHOWN, dl.SHOWN)
     run(session.deliver_relayed_reply(REPEAT, task="mail report", always=True))
-    run(session.deliver_relayed_reply("", task="x", always=True, reminder="Pick up Michelle at 13:00"))
     texts = [e["message"]["message"]["content"][0]["text"] for e in session.sent if e.get("type") == "sdk_message"]
-    assert len(texts) == 2 and texts[1].startswith("⏰") and "Michelle" in texts[1]
+    assert len(texts) == 1
 
 
-def test_a_reminder_note_that_starts_with_reminder_gets_one_label_only(session, monkeypatch):
-    """2026-12-17: the note was already "Reminder: ..." and the label was added again: "Reminder: Reminder: ..."."""
+def test_her_report_is_not_labelled_as_a_reminder_to_the_owner(session, monkeypatch):
+    """2026-12-27: her own reminder is hers; what her turn says is shown as it is, never as "⏰ Reminder: ..."."""
     _stub_the_pipeline(session, monkeypatch)
-    for note in ("Reminder: call Anna", "Напоминание: позвонить Ане", "call Bob"):
-        run(session.deliver_relayed_reply("", task="x", always=True, reminder=note))
+    run(session.deliver_relayed_reply("The AAB is uploaded.", task="Continue the release", always=True))
     texts = [e["message"]["message"]["content"][0]["text"] for e in session.sent if e.get("type") == "sdk_message"]
-    assert texts == ["⏰ Reminder: call Anna", "⏰ Напоминание: позвонить Ане", "⏰ Reminder: call Bob"]
+    assert texts == ["The AAB is uploaded."]
 
 
 def test_with_continuous_dialogue_on_a_report_or_reminder_is_spoken(session, monkeypatch):

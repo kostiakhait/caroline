@@ -29,7 +29,7 @@ from app.plugins.sw_api import SwApiError
 _EVENT_ARGS = {
     "title": str, "start": str, "end": str | None, "durationMinutes": int | None, "tzid": str | None,
     "allDay": bool | None, "location": str | None, "description": str | None, "rrule": str | None,
-    "remindMinutes": list | None, "participants": list | None,
+    "remindMinutes": list | None, "participants": list | None, "time_from": str | None,
 }
 
 _EVENT_HELP = (
@@ -91,8 +91,18 @@ def _untold(event: dict[str, Any]) -> str:
 
 
 async def owner_calendar_add(args: dict[str, Any], _rp: Any) -> dict[str, Any]:
+    from app import matters
+    from app.session_context import get_tab_id
+
+    # Whether it matters to him and whether its date is his own word (matter.check, owner's orders 2026-12-27).
+    time_from = str(args.get("time_from") or "").strip() or "her dialogue with the owner"
+    note = str(args.get("title") or "") + (f" -- {args['description']}" if args.get("description") else "")
+    checked = await matters.check(WORKSPACE_DIR, note, str(args.get("start") or ""), time_from, (get_tab_id() or "1").split("-bg-")[0])
+    if checked and checked.get("dismissed"):
+        return {"text": "Not added: the owner has said this matter does not matter to him. Do not take it up again."}
     try:
-        event, created = user_calendar.add(WORKSPACE_DIR, {**_fields(args), "source": "dialogue"})
+        event, created = user_calendar.add(WORKSPACE_DIR, {**_fields(args), "source": "dialogue",
+                                                           **matters.fields_of(checked, time_from)})
     except (ValueError, TypeError) as exc:
         return {"text": f"The event was not added: {exc}", "is_error": True}
     log_event("plugin:owner_calendar", "event_added" if created else "event_already_there", id=event["id"], source=event.get("source"))

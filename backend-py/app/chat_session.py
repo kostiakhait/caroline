@@ -205,6 +205,15 @@ class ChatSession(
         # Loop break state for _fire_post_turn_completion_check -- see POST_TURN_CHECK_MAX_ROUNDS.
         self._post_turn_check_rounds: int = 0
         self._post_turn_checks_halted: bool = False
+        # Her own one-off reminder's turn is checked as an owner's request is, whatever it said, even only
+        # [[NO_UPDATE]] (2026-12-27, live, tab 2: her return to the Play Console release wrote "Напоминаю о подготовке..."
+        # with [[NO_UPDATE]] and stopped; nothing checked it). Consumed when the turn's result comes.
+        self._check_turn_as_task: bool = False
+        # A check's verdict is still being made (its microagent runs after the result): a reminder's session waits for it
+        # instead of ending with its result (app/pseudo_tab.py). on_post_turn_settled is called once the check pushes
+        # nothing further.
+        self._post_turn_verdict_pending: bool = False
+        self.on_post_turn_settled: Any = None
 
         # Small-model primary path (2026-09-12, see small_model_engine.py's
         # own module docstring) -- an alternative to the SDK path above for

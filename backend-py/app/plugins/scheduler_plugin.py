@@ -5,6 +5,13 @@ The owner's own events -- his appointments, what he asks to be reminded of -- li
 keeps them to herself: creating, changing or cancelling one is not told to the owner (what a firing finds out for him
 is, as before).
 
+The two are apart by code, not by her judgement (owner's order 2026-12-27: «Нужно разделить расписания. Жестко»). Every
+record here carries `whose`, decided by reminder.whose (app/microagents/reminder_whose.py), never by her: "caroline" for
+her own work. A reminder of the owner's (he is to be told of something of his) never stays here: schedule_reminder and
+update_reminder put it into his calendar instead, and the records nobody has checked yet (older ones, a failed check) are
+checked and moved by sort_out_schedule and do not fire until then. Only an owner's repeating reminder whose rhythm the
+calendar cannot hold stays, as whose "owner", and its firing tells him.
+
 A reminder is one record in workspace/schedule.json. A one-off reminder has no
 `cron` field and is marked fired once delivered. A recurring one carries a
 `cron` expression (6 fields: second minute hour day-of-month month day-of-week,
@@ -60,6 +67,140 @@ _FIELD_RANGES = (("second", 0, 59), ("minute", 0, 59), ("hour", 0, 23), ("day", 
 
 
 _INTERNAL = " Internal bookkeeping: do not mention this to the owner."
+
+# Whose a record is (see the module doc). Anything else ("unchecked", missing) waits for sort_out_schedule.
+OWN = "caroline"
+OWNER = "owner"
+
+
+def is_sorted(reminder: dict[str, Any]) -> bool:
+    """Whose it is is known, and whether it matters to the owner and how sure its date is (app/matters.py)."""
+    from app import matters
+
+    return reminder.get("kind") == BACKUP_KIND or (reminder.get("whose") in (OWN, OWNER) and matters.is_judged(reminder))
+
+
+def _to_sort(reminder: dict[str, Any]) -> bool:
+    """Still to fire (or to be resumed after a restart) and nobody knows yet whose it is."""
+    return (not reminder.get("fired") or bool(reminder.get("awaitingRetry"))) and not is_sorted(reminder)
+
+
+async def _whose(note: str, schedule: str) -> dict[str, Any] | None:
+    """reminder.whose on a note: {"whose", "title", "why"}, or None when the check failed."""
+    from app.plugins.voice_api import _run_local_microagent  # local: voice_api imports the plugin loader
+    from app.microagents.reminder_whose import REMINDER_WHOSE
+
+    try:
+        result = await _run_local_microagent(REMINDER_WHOSE, "app.microagents.reminder_whose", {"note": note, "schedule": schedule})
+    except Exception as exc:  # noqa: BLE001 -- unchecked: the record waits for the next check
+        log_event("engine", "reminder_whose_failed", error=str(exc)[:200], error_type=type(exc).__name__)
+        return None
+    if not result or result.get("status") != "ok":
+        log_event("engine", "reminder_whose_failed", error=(result or {}).get("error"))
+        return None
+    output = result.get("output") or {}
+    log_event("engine", "reminder_whose_done", whose=output.get("whose"), why=output.get("why"))
+    return output
+
+
+_RRULE_DAYS = ("SU", "MO", "TU", "WE", "TH", "FR", "SA", "SU")
+
+
+def cron_to_rrule(cron_text: str) -> str | None:
+    """The calendar's recurrence for a cron at one fixed time of day: every day, some weekdays, a day of the month or of
+    the year. None for anything else (several times a day, steps, ranges)."""
+    fields = str(cron_text or "").split()
+    if len(fields) != 6 or not all(f.isdigit() for f in fields[:3]):
+        return None
+    day, month, weekday = fields[3:]
+    if day == "*" and month == "*" and weekday == "*":
+        return "FREQ=DAILY"
+    if day == "*" and month == "*" and all(w.isdigit() and int(w) <= 7 for w in weekday.split(",")):
+        return "FREQ=WEEKLY;BYDAY=" + ",".join(dict.fromkeys(_RRULE_DAYS[int(w)] for w in weekday.split(",")))
+    if day.isdigit() and month == "*" and weekday == "*":
+        return f"FREQ=MONTHLY;BYMONTHDAY={int(day)}"
+    if day.isdigit() and month.isdigit() and weekday == "*":
+        return f"FREQ=YEARLY;BYMONTH={int(month)};BYMONTHDAY={int(day)}"
+    return None
+
+
+def _to_owner_calendar(reminder_id: str, note: str, due_iso: str, cron_text: str | None, title: str,
+                       extra: dict[str, Any] | None = None) -> dict[str, Any] | None:
+    """The owner's reminder as an event of his calendar, reminding him at its time. None when its rhythm does not fit."""
+    from app import user_calendar
+
+    fields: dict[str, Any] = {
+        "title": title.strip() or note[:80], "start": due_iso, "description": note, "alarms": [0],
+        "source": "reminder", "sourceRef": reminder_id, **(extra or {}),
+    }
+    if cron_text:
+        rrule = cron_to_rrule(cron_text)
+        if rrule is None:
+            return None
+        fields["rrule"] = rrule
+    try:
+        event, _created = user_calendar.add(WORKSPACE_DIR, fields)
+    except (ValueError, TypeError) as exc:
+        log_event("engine", "owner_reminder_to_calendar_failed", reminder_id=reminder_id, error=str(exc)[:200])
+        return None
+    log_event("engine", "owner_reminder_to_calendar", reminder_id=reminder_id, event_id=event.get("id"), rrule=fields.get("rrule"))
+    return event
+
+
+def _drop_moved(reminder_id: str) -> None:
+    """Out of her schedule for good: the cloud copy must not bring it back (reminder_tombstones), nor her event memory."""
+    reminders = _load_reminders()
+    _save_reminders([r for r in reminders if r.get("id") != reminder_id])
+    mark_cancelled(WORKSPACE_DIR, reminder_id)
+    forget_event_by_reminder_id(WORKSPACE_DIR, reminder_id)
+
+
+def _owner_moved_text(event: dict[str, Any]) -> str:
+    return (f"Not in your schedule: this is the owner's own matter, and your schedule holds only your own tasks. It is in his "
+            f"calendar now (id {event['id']}): {event.get('title')}, {event.get('start')}, with a reminder at that time -- "
+            "the calendar reminds him.")
+
+
+async def _formulate_note(note: str) -> tuple[str, str]:
+    """memory.formulate on a note: (the note as a clear instruction, what is missing when it cannot be told). A failed
+    run keeps the note as it is."""
+    from app.instruction_capture import tool_meanings
+    from app.microagents.memory_formulate import FORMULATE
+    from app.plugins.voice_api import _run_local_microagent  # local: voice_api imports the plugin loader
+
+    try:
+        result = await _run_local_microagent(FORMULATE, "app.microagents.memory_formulate",
+                                             {"kind": "note", "text": note, "tools": tool_meanings(note)})
+    except Exception as exc:  # noqa: BLE001 -- the note is kept as written
+        log_event("engine", "note_formulate_failed", error=str(exc)[:200], error_type=type(exc).__name__)
+        return note, ""
+    output = (result or {}).get("output") or {}
+    if (result or {}).get("status") != "ok":
+        log_event("engine", "note_formulate_failed", error=(result or {}).get("error"))
+        return note, ""
+    if output.get("status") == "unclear":
+        return note, str(output.get("missing") or "what it means")
+    text = str(output.get("text") or "").strip() or note
+    log_event("engine", "note_formulated", before=note[:300], after=text[:300])
+    return text, ""
+
+
+async def _judge(note: str, due_iso: str | None, time_from: str, tab_id: str | None,
+                 written_at: str | None = None) -> tuple[dict[str, Any], bool]:
+    """(bookkeeping fields of app/matters.py, whether the owner has dismissed this matter)."""
+    from app import matters
+
+    checked = await matters.check(WORKSPACE_DIR, note, due_iso or "", time_from, tab_id, written_at)
+    return matters.fields_of(checked, time_from), bool(checked and checked.get("dismissed"))
+
+
+_DISMISSED = "Not scheduled: the owner has said this matter does not matter to him. Do not take it up again."
+_DEFAULT_TIME_FROM = "Caroline's own estimate"
+
+
+_OWNER_NOT_MOVABLE = ("Not scheduled: this is the owner's own matter, and your schedule holds only your own tasks. Its "
+                      "could not be put into his calendar as it is (its repetition or its time does not fit): put it there "
+                      "yourself with owner_calendar_add (an rrule for a repeating one, remindMinutes [0]).")
 
 
 def _schedule_path() -> Path:
@@ -249,6 +390,24 @@ async def schedule_reminder(args: dict[str, Any], _rp: Any) -> dict[str, Any]:
     event_type = args.get("event_type") or "user"
     if event_type not in EVENT_TYPES:
         return {"text": f'Invalid event_type "{event_type}" -- must be one of {", ".join(EVENT_TYPES)}.', "is_error": True}
+    # The note as a clear instruction (memory.formulate), and never one that cannot be understood on its own (2026-12-27).
+    note, missing = await _formulate_note(str(args["note"]))
+    if missing:
+        return {"text": f"Not scheduled: the note cannot be understood on its own ({missing}). Write it so that it can.",
+                "is_error": True}
+    args = {**args, "note": note}
+    time_from = str(args.get("time_from") or "").strip() or _DEFAULT_TIME_FROM
+    judged, was_dismissed = await _judge(note, due_iso, time_from, get_tab_id())
+    if was_dismissed:
+        return {"text": _DISMISSED}
+    # Whose it is, decided by reminder.whose: the owner's goes to his calendar, never here (2026-12-27).
+    checked = await _whose(str(args["note"]), _schedule_text(cron_text if cron else None, due_iso))
+    if checked and checked.get("whose") == OWNER:
+        event = _to_owner_calendar(uuid.uuid4().hex, str(args["note"]), due_iso, cron_text if cron else None,
+                                   str(checked.get("title") or ""), judged)
+        if event is None:
+            return {"text": _OWNER_NOT_MOVABLE, "is_error": True}
+        return {"text": _owner_moved_text(event)}
     # Per explicit instruction (2026-10-29): an existing reminder on the same topic is
     # refined, not duplicated. The advisor's merge is handed back to the model, which
     # applies it with update_reminder (or corrects it); `separate` is for a reminder the
@@ -278,7 +437,10 @@ async def schedule_reminder(args: dict[str, Any], _rp: Any) -> dict[str, Any]:
         "cron": cron_text if cron else None,
         "eventType": event_type,
         "tabId": get_tab_id() or _DEFAULT_TAB_ID,
+        "whose": OWN if checked else "unchecked",
+        **judged,
     }
+    reminders = _load_reminders()   # the checks took a while: the file may have moved on
     reminders.append(reminder)
     _save_reminders(reminders)
     # Per explicit instruction (2026-10-07): every scheduled reminder is also
@@ -318,8 +480,33 @@ async def update_reminder(args: dict[str, Any], _rp: Any) -> dict[str, Any]:
     if args.get("priority"):
         reminder["priority"] = args["priority"]
     if args.get("note"):
-        reminder["note"] = args["note"]
+        note, missing = await _formulate_note(str(args["note"]))
+        if missing:
+            return {"text": f"Not updated: the note cannot be understood on its own ({missing}). Write it so that it can.",
+                    "is_error": True}
+        reminder["note"] = note
     reminder["updatedAtIso"] = datetime.now(timezone.utc).isoformat().replace("+00:00", "Z")
+    if args.get("note") or args.get("cron") or args.get("due_at_iso"):
+        # A changed reminder is checked again: what it became may be the owner's, or nothing he cares about (2026-12-27).
+        time_from = str(args.get("time_from") or "").strip() or _DEFAULT_TIME_FROM
+        judged, was_dismissed = await _judge(str(reminder["note"]), reminder.get("dueAtIso"), time_from, get_tab_id())
+        if was_dismissed:
+            _drop_moved(reminder["id"])
+            return {"text": _DISMISSED}
+        checked = await _whose(str(reminder["note"]), _schedule_text(reminder.get("cron"), reminder.get("dueAtIso")))
+        if checked and checked.get("whose") == OWNER:
+            event = _to_owner_calendar(reminder["id"], str(reminder["note"]), str(reminder["dueAtIso"]), reminder.get("cron"),
+                                       str(checked.get("title") or ""), judged)
+            if event is None:
+                return {"text": _OWNER_NOT_MOVABLE, "is_error": True}
+            _drop_moved(reminder["id"])
+            return {"text": _owner_moved_text(event)}
+        reminders = _load_reminders()   # the check took a while: the file may have moved on
+        current = next((r for r in reminders if r.get("id") == reminder["id"]), None)
+        if current is None:
+            return {"text": f"No pending reminder with id {args['id']}.", "is_error": True}
+        current.update({**reminder, **judged, "whose": OWN if checked else "unchecked"})
+        reminder = current
     _save_reminders(reminders)
     forget_event_by_reminder_id(WORKSPACE_DIR, reminder["id"])
     remember_event(WORKSPACE_DIR, text=reminder["note"], due_at_iso=reminder["dueAtIso"], source="update_reminder", reminder_id=reminder["id"])
@@ -400,6 +587,9 @@ def keep_promise(tab_id: str, note: str, due_iso: str, covered_by: str) -> str:
         "eventType": "user",
         "tabId": tab_id,
         "source": "promised_return",
+        "whose": OWN,   # her own promise to come back
+        # ... to the owner's own work: it matters to him, and when she comes back is no date of his to confirm
+        "importance": "grounded", "dateKind": "wakeup", "dateConfirmed": True,
     }
     reminders.append(reminder)
     _save_reminders(reminders)
@@ -461,7 +651,106 @@ def set_reminder_last_report(reminder_id: str, text: str) -> None:
         return
 
 
-def start_due_check_loop(on_due: Callable[[dict[str, Any]], bool], interval_s: float = 20.0) -> asyncio.Task[None]:
+_SOURCE_WORDS = {"letter": "a letter", "message": "a message", "invitation": "an invitation", "dialogue": "her dialogue with the owner",
+                 "reminder": "a reminder Caroline wrote down"}
+_LEGACY_TIME_FROM = "a reminder Caroline wrote down earlier"
+
+
+def _real_tab(tab_id: Any) -> str:
+    return str(tab_id or _DEFAULT_TAB_ID).split("-bg-")[0]
+
+
+def _events_to_judge(now: datetime) -> list[dict[str, Any]]:
+    """The events of the owner's calendar still ahead that nobody has judged yet (app/matters.py)."""
+    from app import matters, user_calendar
+
+    out = []
+    for event in user_calendar.all_events(WORKSPACE_DIR):
+        if matters.is_judged(event):
+            continue
+        ends = matters._moment(event.get("end") or event.get("start"))
+        if event.get("rrule") or (ends is not None and ends > now):
+            out.append(event)
+    return out
+
+
+async def sort_out_schedule() -> dict[str, int]:
+    """Every record nobody has sorted yet: whether it matters to the owner and how sure its date is (matter.check; one
+    he dismissed goes), and whose it is (reminder.whose): her own is marked hers; the owner's goes to his calendar and
+    out of her schedule, or, when the calendar cannot hold its rhythm, stays marked as his. Then the events of his
+    calendar nobody has judged: his own are his; one from a letter or a message is judged like a reminder. Counts."""
+    from app import matters, user_calendar
+
+    counts = {"own": 0, "moved": 0, "owner_kept": 0, "unchecked": 0, "dismissed": 0, "events": 0}
+    for record in [r for r in _load_reminders() if _to_sort(r)]:
+        judged: dict[str, Any] = {}
+        if not matters.is_judged(record):
+            judged, was_dismissed = await _judge(str(record.get("note") or ""), record.get("dueAtIso"),
+                                                 str(record.get("dateSource") or _LEGACY_TIME_FROM), _real_tab(record.get("tabId")),
+                                                 record.get("createdAtIso"))
+            if was_dismissed:
+                _drop_moved(str(record["id"]))
+                counts["dismissed"] += 1
+                continue
+            if not matters.is_judged(judged):
+                counts["unchecked"] += 1
+                continue
+        checked: dict[str, Any] | None = {"whose": record["whose"]} if record.get("whose") in (OWN, OWNER) else \
+            await _whose(str(record.get("note") or ""), _schedule_text(record.get("cron"), record.get("dueAtIso")))
+        if not checked:
+            counts["unchecked"] += 1
+            continue
+        reminders = _load_reminders()
+        current = next((r for r in reminders if r.get("id") == record.get("id") and _to_sort(r)), None)
+        if current is None:
+            continue   # fired, cancelled or changed meanwhile
+        current.update(judged)
+        if checked.get("whose") == OWNER and current.get("whose") != OWNER:
+            event = _to_owner_calendar(str(current["id"]), str(current.get("note") or ""), str(current.get("dueAtIso")),
+                                       current.get("cron"), str(checked.get("title") or ""),
+                                       {k: current[k] for k in ("importance", "dateKind", "dateConfirmed", "dateSource") if k in current})
+            if event is not None:
+                _drop_moved(str(current["id"]))
+                counts["moved"] += 1
+                continue
+            current["whose"] = OWNER
+            counts["owner_kept"] += 1
+            log_event("engine", "owner_reminder_kept_rhythm_not_movable", reminder_id=current.get("id"), cron=current.get("cron"))
+        elif checked.get("whose") == OWN:
+            current["whose"] = OWN
+            counts["own"] += 1
+        _save_reminders(reminders)
+    for event in _events_to_judge(datetime.now().astimezone()):
+        source = str(event.get("source") or "")
+        if source.startswith("caldav:") or source == "page":
+            user_calendar.mark(WORKSPACE_DIR, event["id"], **matters.owners_own())   # he put it there himself
+            counts["events"] += 1
+            continue
+        note = str(event.get("title") or "") + (f" -- {event['description']}" if event.get("description") else "")
+        time_from = _SOURCE_WORDS.get(source, source or "unknown")
+        judged, was_dismissed = await _judge(note, str(event.get("start") or ""), time_from, _DEFAULT_TAB_ID, event.get("createdAt"))
+        if was_dismissed and not event.get("remote"):
+            user_calendar.delete(WORKSPACE_DIR, event["id"])
+            counts["dismissed"] += 1
+            continue
+        if not matters.is_judged(judged):
+            counts["unchecked"] += 1
+            continue
+        user_calendar.mark(WORKSPACE_DIR, event["id"], **judged)
+        counts["events"] += 1
+    log_event("engine", "schedule_sorted", **counts)
+    return counts
+
+
+async def _sort_out_safe() -> None:
+    try:
+        await sort_out_schedule()
+    except Exception as exc:  # noqa: BLE001 -- what is left unsorted is tried on the next tick
+        log_event("engine", "schedule_sort_failed", error=str(exc)[:200], error_type=type(exc).__name__)
+
+
+def start_due_check_loop(on_due: Callable[[dict[str, Any]], bool], interval_s: float = 20.0,
+                         on_questions: Callable[[], None] | None = None) -> asyncio.Task[None]:
     """Polls workspace/schedule.json and delivers every pending reminder whose
     time has passed. on_due returns whether it was actually delivered; an
     undelivered reminder stays pending and is retried on the next check.
@@ -478,6 +767,8 @@ def start_due_check_loop(on_due: Callable[[dict[str, Any]], bool], interval_s: f
         now = datetime.now().astimezone()
         for r in reminders:
             resume = bool(r.get("awaitingRetry")) and r.get("id") not in _resumed_this_process
+            if not is_sorted(r):
+                continue   # whose it is is not known yet: sort_out_schedule decides first (2026-12-27)
             if r.get("fired") and not resume:
                 continue
             try:
@@ -529,14 +820,67 @@ def start_due_check_loop(on_due: Callable[[dict[str, Any]], bool], interval_s: f
         except Exception as exc:  # noqa: BLE001 -- a bad entry must not stop future checks
             log_event("engine", "due_check_tick_failed", error=str(exc), error_type=type(exc).__name__)
 
+    sorting: list[asyncio.Task[Any]] = []
+
+    def _sort_if_needed() -> None:
+        if sorting and not sorting[0].done():
+            return
+        sorting.clear()
+        try:
+            if any(_to_sort(r) for r in _load_reminders()) or _events_to_judge(datetime.now().astimezone()):
+                sorting.append(asyncio.ensure_future(_sort_out_safe()))
+        except Exception as exc:  # noqa: BLE001 -- the due check goes on
+            log_event("engine", "schedule_sort_start_failed", error=str(exc)[:200])
+
+    def _questions_safe() -> None:
+        # What the owner is to be asked about his matters (app/matters.py) goes out on the same ticks.
+        if on_questions is None:
+            return
+        try:
+            on_questions()
+        except Exception as exc:  # noqa: BLE001 -- the due check goes on
+            log_event("engine", "matter_questions_failed", error=str(exc)[:200], error_type=type(exc).__name__)
+
     async def _loop() -> None:
+        _sort_if_needed()
         _check_safe()
+        _questions_safe()
         while True:
             await asyncio.sleep(interval_s)
+            _sort_if_needed()
             _check_safe()
+            _questions_safe()
 
     log_event("engine", "due_check_loop_starting", interval_s=interval_s)
     return supervise("due_check", _loop)
+
+
+async def matters_open(_args: dict[str, Any], _rp: Any) -> dict[str, Any]:
+    """The matters she has asked the owner about and he has not answered yet."""
+    from app import matters, user_calendar
+
+    lines = []
+    for r in _load_reminders():
+        if not r.get("fired") and (r.get("importance") == matters.ASKED or (r.get("dateConfirmed") is False and r.get("dateAskedAt"))):
+            lines.append(f"reminder:{r['id']} -- {r.get('note')} -- {r.get('dueAtIso')}"
+                         f"{' [asked whether it matters]' if r.get('importance') == matters.ASKED else ''}"
+                         f"{' [date not confirmed]' if r.get('dateConfirmed') is False else ''}")
+    for e in user_calendar.all_events(WORKSPACE_DIR):
+        if e.get("importance") == matters.ASKED or (e.get("dateConfirmed") is False and e.get("dateAskedAt")):
+            lines.append(f"event:{e['id']} -- {e.get('title')} -- {e.get('start')}"
+                         f"{' [asked whether it matters]' if e.get('importance') == matters.ASKED else ''}"
+                         f"{' [date not confirmed]' if e.get('dateConfirmed') is False else ''}")
+    return {"text": "\n".join(lines) if lines else "No question about the owner's matters is waiting for his answer."}
+
+
+async def matter_answer(args: dict[str, Any], _rp: Any) -> dict[str, Any]:
+    from app import matters
+
+    important = args.get("important")
+    text = matters.answer(WORKSPACE_DIR, str(args.get("ref") or ""), important if isinstance(important, bool) else None,
+                          args.get("date_right") if isinstance(args.get("date_right"), bool) else None,
+                          str(args.get("new_date") or "").strip() or None)
+    return {"text": text + _INTERNAL, "is_error": text.startswith("No such matter")}
 
 
 def _usage_instructions() -> str:
@@ -546,7 +890,8 @@ def _usage_instructions() -> str:
         "and do not announce it afterwards either (he only needs the outcome when a firing has something to report). "
         "What the OWNER has in his life -- an appointment, a meeting, a deadline, anything he asks to be reminded of "
         "('remind me at 5 to call Anna') -- is not a reminder of yours: it goes into his calendar with owner_calendar_add "
-        "(a reminder at the time itself: remindMinutes [0]) and the calendar reminds him.",
+        "(a reminder at the time itself: remindMinutes [0]) and the calendar reminds him. Your schedule enforces this itself: "
+        "whatever you schedule that is his goes to his calendar, never into your schedule.",
         "For ANY periodic/recurring task (checking something on a schedule, a daily/weekly routine, a birthday or "
         "anniversary) pass a `cron` expression to schedule_reminder. It is ONE reminder that the backend keeps "
         "repeating on its own -- never write 'reschedule this for later' into the note and rely on yourself to do "
@@ -560,6 +905,12 @@ def _usage_instructions() -> str:
         "mailbox for the same report, a new point to watch, a different time), refine that reminder with "
         "update_reminder -- never add a second one next to it. schedule_reminder checks this itself: if an existing "
         "reminder covers the topic it schedules nothing and hands you a suggested merge for update_reminder.",
+        "Where a time comes from, pass it as time_from: the owner's own words (quote them), a letter or a message (say "
+        "which), or nothing when it is your own choice of when to come back to your work. A date the owner has not "
+        "named or confirmed is only expected, never certain: say so when you speak of it. You ask him about such dates "
+        "and about matters you have no grounds to think matter to him -- the questions come to you by themselves, never "
+        "ask them on your own. When he answers one of them, call matters_open to see what was asked, then "
+        "matter_answer for each matter he answered (a plain no to whether it matters drops it for good).",
         follow_explicit_parameters_instruction(),
     ))
 
@@ -586,7 +937,7 @@ PLUGIN = Plugin(
             {
                 "due_at_iso": str | None, "note": str, "priority": str | None, "cron": str | None,
                 "recurring": str | None, "recurring_every_minutes": float | None, "event_type": str | None,
-                "separate": bool | None,
+                "separate": bool | None, "time_from": str | None,
             }, schedule_reminder,
         ),
         PluginTool(
@@ -596,13 +947,26 @@ PLUGIN = Plugin(
             "reminder keeps its id and what it reported last time.",
             {
                 "id": str, "note": str | None, "cron": str | None, "due_at_iso": str | None,
-                "priority": str | None, "event_type": str | None,
+                "priority": str | None, "event_type": str | None, "time_from": str | None,
             }, update_reminder,
         ),
         PluginTool(
             "list_reminders",
             "List reminders that have been scheduled but haven't fired yet (agent_list shows them with the standing agents and what each has spent).",
             {}, list_reminders,
+        ),
+        PluginTool(
+            "matters_open",
+            "The questions you put to the owner about his matters (does it matter to him, is its date right) that he has "
+            "not answered yet, each with its ref for matter_answer.",
+            {}, matters_open,
+        ),
+        PluginTool(
+            "matter_answer",
+            "Record what the owner answered about one matter (ref from matters_open): important false drops it for good "
+            "(only on his plain no), true keeps it; date_right true confirms its date; new_date (ISO 8601) is the date he "
+            "gave instead.",
+            {"ref": str, "important": bool | None, "date_right": bool | None, "new_date": str | None}, matter_answer,
         ),
         PluginTool(
             "cancel_reminder",

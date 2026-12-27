@@ -323,6 +323,7 @@ class WatchdogMixin:
             # times in three minutes).
             log_event("engine", "post_turn_completion_check_skipped_repeat", tab_id=self.tab_id)
             return
+        self._post_turn_verdict_pending = True
         asyncio.ensure_future(self._post_turn_microagent_verdict(
             nudge, self._post_turn_task(), shown, trace,
         ))
@@ -340,6 +341,25 @@ class WatchdogMixin:
             log_event("engine", "task_tabs_close_failed", tab_id=self.tab_id, error=str(exc)[:200])
 
     async def _post_turn_microagent_verdict(self, nudge: str, task: str, reply: str, trace: list[str]) -> None:
+        pushed = False
+        try:
+            pushed = await self._post_turn_microagent_verdict_inner(nudge, task, reply, trace)
+        finally:
+            self._post_turn_verdict_pending = False
+            if not pushed:
+                self._post_turn_settled()
+
+    def _post_turn_settled(self) -> None:
+        """The check pushed no further turn: whoever waits for the work's end (a reminder's own session) is told."""
+        hook, self.on_post_turn_settled = getattr(self, "on_post_turn_settled", None), None
+        if hook is not None:
+            try:
+                hook()
+            except Exception as exc:  # noqa: BLE001 -- the session itself is not hurt by a broken waiter
+                log_event("engine", "post_turn_settled_hook_failed", tab_id=self.tab_id, error=str(exc)[:200])
+
+    async def _post_turn_microagent_verdict_inner(self, nudge: str, task: str, reply: str, trace: list[str]) -> bool:
+        """True when a further turn was pushed."""
         try:
             from app.small_model_engine import verify_claude_attempt_certain
 
@@ -347,23 +367,23 @@ class WatchdogMixin:
                 **({"model": aux_models.verifier()} if aux_models.verifier() else {}))
         except Exception as exc:  # noqa: BLE001 -- no verdict is "finished": nothing is sent to the model
             log_event("engine", "post_turn_microagent_check_failed", tab_id=self.tab_id, error=str(exc)[:200])
-            return
+            return False
         if self.ended or self._post_turn_checks_halted:
-            return
+            return False
         if self._held_user_messages or self._post_turn_task() != task:
             # The user has written since: what was judged is no longer their latest request.
             log_event("engine", "post_turn_microagent_verdict_overtaken", tab_id=self.tab_id)
-            return
+            return False
         log_event("engine", "post_turn_microagent_verdict", tab_id=self.tab_id, action=action, note=note[:200], certain=certain)
         if action != "up":
             if certain:
                 # The task is done: the tabs she worked in go (owner, 2026-12-25: «в конце задачи закрывать»). Only on the
                 # checker's own "finished": a failed or silent check says nothing about the work.
                 asyncio.ensure_future(self._close_task_tabs())
-            return
+            return False
         self._awaiting_post_turn_check_reply = True
         self._owe_content()
-        self.inject_proactive(f"{nudge}\n\nAn independent check found: {note or 'the work is not finished'}.")
+        return bool(self.inject_proactive(f"{nudge}\n\nAn independent check found: {note or 'the work is not finished'}."))
     # edition:end
     async def _check_hang(self) -> None:
         if sw_codex.small_model(load_chat_mode(self.workspace_dir, self.tab_id)):

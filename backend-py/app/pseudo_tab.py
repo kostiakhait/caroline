@@ -201,8 +201,8 @@ def set_pseudo_turn_always_relay(pseudo_id: str) -> None:
     _pseudo_turn_always_relay.add(pseudo_id)
 
 
-# The note of the one-off reminder a pseudo turn runs (2026-11-27): its result reaches the owner marked as a reminder,
-# and the note itself does when the turn says nothing.
+# The note of her own one-off reminder a pseudo turn runs: its session waits for the check of its work, and its result
+# reaches the first tab when its own is closed. The note itself is never shown to the owner (2026-12-27).
 _pseudo_turn_reminder: dict[str, str] = {}
 
 
@@ -285,26 +285,37 @@ def _make_pseudo_session_send(real_tab_id: str, pseudo_id: str, get_target_sessi
                 _mark_awaiting_retry(pseudo_id, True)
                 return
             _mark_awaiting_retry(pseudo_id, False)
-            text = _pseudo_turn_last_visible_text.pop(pseudo_id, None)
-            task = pop_pseudo_turn_task(pseudo_id)
-            always_relay = pseudo_id in _pseudo_turn_always_relay
-            _pseudo_turn_always_relay.discard(pseudo_id)
-            reminder = _pseudo_turn_reminder.pop(pseudo_id, None)
-            _dispose_pseudo_session(pseudo_id)
-            if not text and not reminder:
+            if session is not None and getattr(session, "_post_turn_verdict_pending", False) and pseudo_id in _pseudo_turn_reminder:
+                # Her own one-off reminder: the work is checked after its result, and an unfinished one is pushed on in this
+                # same session (2026-12-27, live: the session ended with its result, the check that was to push her on died
+                # with it, and the turn's "reminder" to the owner was all that came). It ends when the check pushes no more.
+                log_event("engine", "pseudo_session_kept_for_check", pseudo_id=pseudo_id)
+                session.on_post_turn_settled = lambda: asyncio.ensure_future(_finish(bool(event.get("isVoice"))))
                 return
-            if text:
-                _remember_last_report(pseudo_id, text)
-            target = get_target_session(real_tab_id)
-            if target is None and reminder:
-                target = get_target_session("1")  # its tab is closed: the first one still tells him
-            if target is None:
-                log_event("engine", "pseudo_reply_dropped_no_real_tab", real_tab_id=real_tab_id, pseudo_id=pseudo_id, text_len=len(text or ""))
-                return
-            extra: dict[str, Any] = {"always": True} if always_relay else {}
-            if reminder:
-                extra["reminder"] = reminder
-            asyncio.create_task(target.deliver_relayed_reply(text or "", task=task, is_voice=bool(event.get("isVoice")), **extra))
+            await _finish(bool(event.get("isVoice")))
+
+    async def _finish(is_voice: bool) -> None:
+        if _blocked(activity_id_from_pseudo(pseudo_id)):
+            return
+        text = _pseudo_turn_last_visible_text.pop(pseudo_id, None)
+        task = pop_pseudo_turn_task(pseudo_id)
+        always_relay = pseudo_id in _pseudo_turn_always_relay
+        _pseudo_turn_always_relay.discard(pseudo_id)
+        own_reminder = _pseudo_turn_reminder.pop(pseudo_id, None) is not None
+        _dispose_pseudo_session(pseudo_id)
+        if not text:
+            # Her reminder is hers (2026-12-09): its note is never shown to the owner in her place (2026-12-27, live: «Кэролайн
+            # вместо того, чтобы напомнить СЕБЕ и продолжить, зачем-то напоминает мне»). What he is to be told, she tells him.
+            return
+        _remember_last_report(pseudo_id, text)
+        target = get_target_session(real_tab_id)
+        if target is None and own_reminder:
+            target = get_target_session("1")  # its tab is closed: the first one still tells him
+        if target is None:
+            log_event("engine", "pseudo_reply_dropped_no_real_tab", real_tab_id=real_tab_id, pseudo_id=pseudo_id, text_len=len(text))
+            return
+        extra: dict[str, Any] = {"always": True} if always_relay else {}
+        asyncio.create_task(target.deliver_relayed_reply(text, task=task, is_voice=is_voice, **extra))
 
     return _send
 

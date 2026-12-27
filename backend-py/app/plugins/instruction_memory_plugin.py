@@ -18,8 +18,17 @@ def _dict(item: Any) -> dict[str, Any]:
 
 
 async def instruction_add(args: dict[str, Any], _rp: Any) -> dict[str, Any]:
+    from app import instruction_capture
+
+    # Kept as a clear, general instruction, merged with the one that already says it (owner's order 2026-12-27).
+    stored = [{"id": i.id, "text": i.text} for i in load_instructions(WORKSPACE_DIR)]
+    got = await instruction_capture.formulate(str(args.get("text") or ""), "", stored) if (args.get("text") or "").strip() else {"text": ""}
+    if "unclear" in got:
+        return {"text": f"Not kept: the rule cannot be understood on its own ({got['unclear']}). Ask the owner what it is about, "
+                        "or write it so that it can.", "is_error": True}
     try:
-        item, evicted, repeated = add_instruction(WORKSPACE_DIR, args.get("text") or "", args.get("priority"))
+        item, evicted, repeated = add_instruction(WORKSPACE_DIR, got["text"], args.get("priority"),
+                                                  same_as=got.get("same_as"), merged=bool(got.get("merged")))
     except ValueError as exc:
         return {"text": str(exc)}
     result: dict[str, Any] = {"stored": _dict(item), "alreadyKnown": repeated}

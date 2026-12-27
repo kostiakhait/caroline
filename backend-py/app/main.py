@@ -23,6 +23,7 @@ from fastapi.responses import FileResponse, JSONResponse, Response
 from pydantic import BaseModel
 
 from app import memory_turns
+from app import dialogue_log as dialogue_log_module
 from app import pseudo_tab
 from app.session_context import register_sessions_getter
 from app.chat_session import ChatSession, STARTUP_GREETING_NUDGE_TEMPLATE, clear_tab_disk_state, current_language_name, refresh_language_in_background
@@ -475,7 +476,7 @@ _forced_startup_compaction_for_tab: set[str] = set()
 _language_refreshed_for_tab: set[str] = set()
 
 
-REMINDER_DIALOGUE_WINDOW_MINUTES = 24 * 60
+REMINDER_DIALOGUE_WINDOW_MINUTES = dialogue_log_module.OWNER_DIALOGUE_WINDOW_MINUTES
 
 # 2026-11-27, live: the turn of a reminder about a shop discount read the dialogue, took up the owner's unfinished letter
 # and tried to send it.
@@ -619,6 +620,27 @@ def _on_reminder_due(reminder: dict[str, Any]) -> bool:
             "something is actually broken and needs the user's attention -- don't narrate or report on routine "
             "success."
         )
+    elif reminder.get("whose") == "owner":
+        # The owner's reminder that his calendar cannot hold (scheduler_plugin: a rhythm it has no rule for) -- the only
+        # owner's one left in her schedule (2026-12-27).
+        instruction = (
+            "Nobody prompted you for this -- it is the OWNER's reminder: he is to be reminded of something of his. Tell him "
+            "now, in your own words, addressed to him, in one clear message that begins by saying what you are reminding "
+            "him of. Do not take his matter on yourself. " + REMINDER_SCOPE_RULE
+        )
+    elif not reminder.get("cron"):
+        # Her own one-off reminder is a note to herself, not to the owner (2026-12-27, live: her return to the Play Console
+        # release told the owner "Напоминаю о подготовке..." instead of doing it; the instruction said to begin "by saying
+        # what you are reminding them of", from the days when these were the owner's reminders, before 2026-12-09).
+        instruction = (
+            "Nobody prompted you for this -- it is your own reminder to yourself, set on your own initiative. Its note is "
+            "addressed to YOU, not to the owner: do the work it names now, yourself, to the end, with your tools. Never pass "
+            "the note on to the owner and never remind him of your own work -- that is not doing it. Don't narrate what "
+            "you're doing while you work (no step-by-step \"now checking X\" commentary). When you're actually done, tell "
+            "the owner the outcome in one clear message; if the work stops at something only he can give (a decision, an "
+            "approval, a code), tell him exactly what you need. Where the note itself says to tell or remind the owner of "
+            "something of his, tell him that yourself, in your own words, addressed to him. " + REMINDER_SCOPE_RULE
+        )
     else:
         instruction = (
             "Nobody prompted you for this -- it's a self-scheduled follow-up, acting on your own initiative. Act "
@@ -670,8 +692,9 @@ def _on_reminder_due(reminder: dict[str, Any]) -> bool:
         # Her one-off return to a task (a promise to come back, a check she set) is pushed on like any other work: the turn
         # is checked when it ends, against the reminder's note. Unchecked, a firing that hit one failed call wrote a report
         # and stopped (2026-12-25, live, tab 2: her 20:44 return to the Play Console release reported instead of releasing).
+        # Checked as an owner's request is, whatever the turn said: a bare [[NO_UPDATE]] went unchecked (2026-12-27).
         pseudo.post_turn_reminder_task = str(reminder.get("note") or "")
-        pseudo._awaiting_post_turn_check_reply = True
+        pseudo._check_turn_as_task = True
     delivered = pseudo.inject_proactive(
         f"{_rules_first()}⏰ Reminder due ({when}): {reminder.get('note')}{previous}{owner_dialogue}{waiting_messages}{worked_meanwhile}\n\n{instruction}",
         suppress_narration=True,
@@ -686,6 +709,26 @@ def _on_reminder_due(reminder: dict[str, Any]) -> bool:
             from app.plugins.scheduler_plugin import mark_reminder_running
             mark_reminder_running(str(reminder["id"]))
     return delivered
+
+
+MATTER_QUESTIONS_ID = "matter-questions"
+
+
+def _ask_about_matters() -> None:
+    """The owner's matters she has to ask him about now -- whether one with no grounds matters to him at all (once),
+    whether a date he never confirmed is right (once a day, every two hours when near) -- in one message of hers, at a
+    quiet moment (owner's orders 2026-12-27, app/matters.py). Marked asked once the turn is on its way."""
+    from app import matters
+
+    now = datetime.now().astimezone()
+    items = matters.open_items(WORKSPACE_DIR, now)
+    if not items:
+        return
+    asking = {"id": MATTER_QUESTIONS_ID, "note": matters.questions_note(items), "dueAtIso": now.isoformat(),
+              "eventType": "user", "priority": "background", "tabId": PRIMARY_TAB_ID, "whose": "caroline"}
+    if _on_reminder_due(asking):
+        matters.mark_asked(WORKSPACE_DIR, items, now)
+        log_event("engine", "matter_questions_asked", refs=[i["ref"] for i in items])
 
 
 def _inject_companion_message(tab_id: str, text: str, attachments: list[dict[str, Any]] | None = None) -> bool:
@@ -892,7 +935,7 @@ async def _start_secretary_background() -> None:
     # Checked every 20s (plus once immediately, catching anything that came
     # due while the app was closed); a reminder is only marked fired once
     # it's actually been injected into a live session (see _on_reminder_due).
-    start_due_check_loop(_on_reminder_due)
+    start_due_check_loop(_on_reminder_due, on_questions=_ask_about_matters)
     asyncio.create_task(_migrate_past_instructions())
     # The sw cascade's tier statistics: merged into the account's Notes hourly (app/sw_tier_stats.py).
     start_tier_stats_sync_loop(WORKSPACE_DIR)
