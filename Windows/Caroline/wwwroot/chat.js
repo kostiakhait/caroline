@@ -322,7 +322,13 @@
     else if (carolineStatus === "working") color = "green-blink";
     else color = "green";
     lampBackend.className = "lamp lamp-" + color;
+    // The same lamp on this tab in the tab strip around the page (chrome://caroline), told when its colour changes.
+    if (color !== postedLamp) {
+      postedLamp = color;
+      if (window.chrome?.webview) window.chrome.webview.postMessage({ type: "tab_lamp", tabId, lamp: color });
+    }
   }
+  var postedLamp = null;   // var: updateBackendLamp may run before this line has (no temporal dead zone)
 
   // Tracks the actual WebSocket connection only -- NOT the same thing as
   // carolineStatus, which also goes "error" for in-app notices (a depleted
@@ -1920,6 +1926,12 @@
 
     if (evt.type === "companion_stop") {
       onCompanionStop();
+      return;
+    }
+
+    if (evt.type === "tabs_directory") {
+      // This machine's tabs and the other machines' ones (backend remote_tabs.py): for the tab strip around this page.
+      if (window.chrome?.webview) window.chrome.webview.postMessage(evt);
       return;
     }
 

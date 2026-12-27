@@ -15,7 +15,7 @@ import com.partnerssolutions.caroline.companion.util.Logger
  * meant to grow into: Room-DB-backed offline-first storage as the UI's
  * source of truth, a WorkManager-driven background sync against
  * Camerlengo's var:*Mine commands, an actual tab bar fed from the
- * backend-published `tabs_list` (never hardcoded).
+ * machines' own published `machines/<id>/info` (never hardcoded).
  */
 class CompanionApplication : Application() {
     override fun onCreate() {

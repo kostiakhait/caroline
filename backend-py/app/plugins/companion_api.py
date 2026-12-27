@@ -90,7 +90,7 @@ import traceback
 import uuid
 from datetime import datetime
 from pathlib import Path
-from typing import Any, Callable
+from typing import Any, Awaitable, Callable
 
 from app.login_api import get_v2_session, is_logged_in
 from app.logging_setup import log_event
@@ -799,10 +799,16 @@ GetActiveTabIds = Callable[[], list[str]]
 # session right now (e.g. between a companion inbox drain and the tab
 # actually starting up) -- nothing gets published for it that tick.
 TabStatusSnapshot = Callable[[str], dict[str, str] | None]
+# Each named tab's mode, available modes and lamp state ({"mode", "available", "state", "reason"}), for machines/<id>/info.
+TabDetails = Callable[["list[str]"], Awaitable["dict[str, dict[str, Any]]"]]
+# A command from another device to one of this machine's tabs ({"op": "mode" | "rename" | "clear" | "close", ...}). True
+# when it is done with (applied or refused for good), False to try it again on the next tick.
+TabCommand = Callable[[str, "dict[str, Any]"], Awaitable[bool]]
 
 
 def _history_cursor_path(workspace_dir: str) -> Path:
-    return Path(workspace_dir) / "companion-history-cursor.json"
+    # -v3: the history moved to machines/<id>/tabs/<tab>/ (2026-12-27), so every tab is sent there once again
+    return Path(workspace_dir) / "companion-history-cursor-v3.json"
 
 
 def _load_history_cursor(workspace_dir: str) -> dict[str, Any]:
@@ -860,6 +866,9 @@ async def _sync_history(workspace_dir: str, get_active_tab_ids: GetActiveTabIds,
     200-message window written key by key took minutes (confirmed live),
     while one value takes seconds regardless of window size. Only rewritten
     when the visible content actually changed."""
+    from app import remote_tabs
+    from app.machine import machine_id
+    me = machine_id(workspace_dir)
     try:
         cursors = _load_history_cursor(workspace_dir)
         for tab_id in get_active_tab_ids():
@@ -885,13 +894,13 @@ async def _sync_history(workspace_dir: str, get_active_tab_ids: GetActiveTabIds,
                         if att_id not in uploaded:
                             saved = _attachment_dir(workspace_dir, tab_id) / f"{att_id}.json"
                             if saved.exists():
-                                await set_mine(f"tabs/{tab_id}/att/{att_id}", json.loads(saved.read_text(encoding="utf-8")))
+                                await set_mine(remote_tabs.tab_key(me, tab_id, f"att/{att_id}"), json.loads(saved.read_text(encoding="utf-8")))
                                 uploaded.add(att_id)
                         if att_id in uploaded:
                             wire["attId"] = att_id
                     wire_atts.append(wire)
                 wire_entries.append({"role": entry.get("role"), "text": entry.get("text", ""), "ts": entry.get("ts"), "attachments": wire_atts})
-            await set_mine(f"tabs/{tab_id}/history_v2", {"v": 2, "entries": wire_entries})
+            await set_mine(remote_tabs.tab_key(me, tab_id, "history_v2"), {"v": 2, "entries": wire_entries})
             cursors[tab_id] = {"hash": digest, "uploaded": sorted(uploaded)}
             _save_history_cursor(workspace_dir, cursors)  # per tab: a later tab failing must not redo this one
             log_event("plugin:companion", "history_synced", tab_id=tab_id, total=len(wire_entries), attachments=len(uploaded))
@@ -899,28 +908,9 @@ async def _sync_history(workspace_dir: str, get_active_tab_ids: GetActiveTabIds,
         log_event("plugin:companion", "history_sync_failed", error=str(exc))
 
 
-async def _sync_status(get_active_tab_ids: GetActiveTabIds, tab_status_snapshot: TabStatusSnapshot) -> None:
-    """Mirrors the SAME lamp/status-bar state the desktop app's own
-    {type:"status"} WS message drives (chat_session.py's
-    _compute_public_status()) out to the phone, per tab -- per explicit
-    instruction (2026-09-15): the phone should show exactly what the desktop
-    shows, not just chat text. No cursor/dedup needed here (unlike history)
-    -- each status blob is tiny, and always overwriting the same key is
-    simpler and cheap.
-
-    Bug fix (2026-10-14): used to also publish a global "channel_status" key
-    (Ratatosk's own channel-poll lamp, matching the desktop's dedicated
-    status indicator) -- removed along with that desktop lamp for
-    consistency: no other messenger (Telegram, WhatsApp, Discord, Slack) got
-    one, desktop or phone, despite each having its own equivalent
-    *_channel_status control op."""
-    try:
-        for tab_id in get_active_tab_ids():
-            status = tab_status_snapshot(tab_id)
-            if status is not None:
-                await set_mine(f"tabs/{tab_id}/status", status)
-    except Exception as exc:  # noqa: BLE001 -- best effort, never break the loop
-        log_event("plugin:companion", "status_sync_failed", error=str(exc))
+# The lamp/status-bar state of each tab (chat_session.py's _compute_public_status(), the SAME state the desktop's own
+# {type:"status"} drives; explicit instruction 2026-09-15: the phone shows exactly what the desktop shows) is part of
+# machines/<id>/info since 2026-12-27 (_sync_machine_info): written when it changes, not every tick per tab.
 
 
 # --- tabs_list: desired-state publishing (explicit instruction, 2026-09-26) --
@@ -938,16 +928,48 @@ TAB_LIST_REFRESH_S = 300.0
 
 _tab_list_desired: "list[Any] | None" = None
 _tab_list_published_at: float | None = None  # monotonic; None = desired list not yet published
+_tab_list_listeners: "list[Callable[[], None]]" = []
 
 
 def _tab_list_path(workspace_dir: str) -> Path:
     return Path(workspace_dir) / "companion-tab-list.json"
 
 
-def request_tab_list_publish(workspace_dir: str, tabs: "list[Any]") -> None:
+def _clean_tab_list(tabs: Any) -> "list[dict[str, str]]":
+    out: list[dict[str, str]] = []
+    for t in tabs if isinstance(tabs, list) else []:
+        if isinstance(t, dict) and str(t.get("id", "")).isdigit() and all(o["id"] != str(t["id"]) for o in out):
+            out.append({"id": str(t["id"]), "name": str(t.get("name") or f"Tab {t['id']}")})
+    return out
+
+
+def on_tab_list_change(listener: "Callable[[], None]") -> None:
+    """Called after the tab list changed from here (a rename or a close from another device): the window adopts it."""
+    _tab_list_listeners.append(listener)
+
+
+def _tab_list_seq_path(workspace_dir: str) -> Path:
+    return Path(workspace_dir) / "companion-tab-list-seq.json"
+
+
+def tab_list_seq(workspace_dir: str) -> int:
+    """The number of the window's latest change of the list this backend has (the window counts its changes): a list the
+    window gets back with a smaller number was made before its latest change and is not taken."""
+    try:
+        return int(json.loads(_tab_list_seq_path(workspace_dir).read_text(encoding="utf-8")).get("seq") or 0)
+    except Exception:  # noqa: BLE001 -- none yet
+        return 0
+
+
+def request_tab_list_publish(workspace_dir: str, tabs: "list[Any]", seq: "int | None" = None) -> None:
     """Records the desktop's current tab list as the desired remote state.
-    Never talks to the network itself -- _sync_tab_list does that."""
+    Never talks to the network itself -- _sync_machine_info does that."""
     global _tab_list_desired, _tab_list_published_at
+    if isinstance(seq, int) and seq > tab_list_seq(workspace_dir):
+        try:
+            _tab_list_seq_path(workspace_dir).write_text(json.dumps({"seq": seq}) + "\n", encoding="utf-8")
+        except Exception as exc:  # noqa: BLE001
+            log_event("plugin:companion", "tab_list_seq_persist_failed", error=str(exc))
     if tabs == _tab_list_desired:
         return  # unchanged resend; keep the existing published/refresh state
     _tab_list_desired = tabs
@@ -956,6 +978,47 @@ def request_tab_list_publish(workspace_dir: str, tabs: "list[Any]") -> None:
         _tab_list_path(workspace_dir).write_text(json.dumps(tabs, ensure_ascii=False), encoding="utf-8")
     except Exception as exc:  # noqa: BLE001 -- persistence is a bonus, never fail the request
         log_event("plugin:companion", "tab_list_persist_failed", error=str(exc))
+
+
+def current_tab_list(workspace_dir: str) -> "list[dict[str, str]]":
+    """This machine's chat tabs as its window last said, or as changed from another device since."""
+    global _tab_list_desired
+    from_settings = _desktop_settings_tab_list()
+    if from_settings is not None:
+        return from_settings
+    if _tab_list_desired is None:
+        try:
+            _tab_list_desired = json.loads(_tab_list_path(workspace_dir).read_text(encoding="utf-8"))
+        except Exception:  # noqa: BLE001 -- no file or an unreadable one: no tabs known yet
+            return []
+    return _clean_tab_list(_tab_list_desired)
+
+
+def _changed_from_here(workspace_dir: str, tabs: "list[dict[str, str]]") -> None:
+    request_tab_list_publish(workspace_dir, tabs)
+    for listener in list(_tab_list_listeners):
+        try:
+            listener()
+        except Exception as exc:  # noqa: BLE001 -- a listener must never break the change
+            log_event("plugin:companion", "tab_list_listener_failed", error=str(exc)[:200])
+
+
+def rename_tab(workspace_dir: str, tab_id: str, name: str) -> bool:
+    tabs = current_tab_list(workspace_dir)
+    name = name.strip()[:80]
+    if not name or not any(t["id"] == tab_id for t in tabs):
+        return False
+    _changed_from_here(workspace_dir, [{**t, "name": name} if t["id"] == tab_id else t for t in tabs])
+    return True
+
+
+def remove_tab(workspace_dir: str, tab_id: str) -> bool:
+    """Takes a closed tab out of the list. The last tab stays: a machine always has one."""
+    tabs = current_tab_list(workspace_dir)
+    if len(tabs) <= 1 or not any(t["id"] == tab_id for t in tabs):
+        return False
+    _changed_from_here(workspace_dir, [t for t in tabs if t["id"] != tab_id])
+    return True
 
 
 def _visible_transcript_path(workspace_dir: str, tab_id: str) -> Path:
@@ -1034,34 +1097,67 @@ def _desktop_settings_tab_list() -> "list[dict[str, str]] | None":
         return None
 
 
-async def _sync_tab_list(workspace_dir: str) -> None:
-    global _tab_list_desired, _tab_list_published_at
-    from_settings = _desktop_settings_tab_list()
-    if from_settings is not None and from_settings != _tab_list_desired:
-        _tab_list_desired = from_settings
-        _tab_list_published_at = None
-    if _tab_list_desired is None:
-        path = _tab_list_path(workspace_dir)
-        if not path.exists():
+# What this machine last published as machines/<id>/info, without "seen": rewritten when it changes (a tab, a name, a mode,
+# a lamp) and every TAB_LIST_REFRESH_S anyway, so the other devices see the machine is there.
+_info_published: "dict[str, Any] | None" = None
+
+
+def machine_info(workspace_dir: str, tab_details: "dict[str, dict[str, Any]]") -> "dict[str, Any]":
+    """machines/<id>/info without its "seen": the machine's name and each tab with its name, mode, available modes and lamp
+    state (app/remote_tabs.py)."""
+    from app.machine import host
+    tabs = []
+    for t in current_tab_list(workspace_dir):
+        d = tab_details.get(t["id"]) or {}
+        tabs.append({"id": t["id"], "name": t["name"], "mode": d.get("mode") or "claude", "available": d.get("available") or {},
+                     "state": d.get("state") or "ready", "reason": d.get("reason") or ""})
+    return {"host": host(workspace_dir), "tabs": tabs}
+
+
+async def _sync_machine_info(workspace_dir: str, tab_details: "TabDetails") -> None:
+    global _info_published, _tab_list_published_at
+    from app import remote_tabs
+    from app.machine import machine_id
+    try:
+        ids = [t["id"] for t in current_tab_list(workspace_dir)]
+        info = machine_info(workspace_dir, await tab_details(ids))
+        due = _tab_list_published_at is None or time.monotonic() - _tab_list_published_at >= TAB_LIST_REFRESH_S
+        if info == _info_published and not due:
             return
-        try:
-            loaded = json.loads(path.read_text(encoding="utf-8"))
-        except Exception as exc:  # noqa: BLE001
-            log_event("plugin:companion", "tab_list_load_failed", error=str(exc))
-            return
-        if not isinstance(loaded, list):
-            return
-        _tab_list_desired = loaded
-    if _tab_list_published_at is not None and time.monotonic() - _tab_list_published_at < TAB_LIST_REFRESH_S:
+        await set_mine(remote_tabs.info_key(machine_id(workspace_dir)), {**info, "seen": remote_tabs.now_ms()})
+    except Exception as exc:  # noqa: BLE001 -- retried on the next tick
+        log_event("plugin:companion", "machine_info_sync_failed", error=str(exc))
+        return
+    if _info_published is None or info["tabs"] != _info_published.get("tabs"):
+        log_event("plugin:companion", "machine_info_published", tabs=len(info["tabs"]))
+    _info_published = info
+    _tab_list_published_at = time.monotonic()
+
+
+_LEGACY_DONE = "companion-legacy-keys-removed.json"
+
+
+async def _remove_legacy_keys(workspace_dir: str) -> None:
+    """Once per installation: the account-wide tabs_list and tabs/<id>/... of before machines/<id>/ (2026-12-27) go, so no
+    device shows two machines' tabs mixed under one number."""
+    marker = Path(workspace_dir) / _LEGACY_DONE
+    if marker.exists():
         return
     try:
-        await set_mine("tabs_list", _tab_list_desired)
-    except Exception as exc:  # noqa: BLE001 -- retried on the next tick
-        log_event("plugin:companion", "tab_list_sync_failed", error=str(exc))
+        for tab_id in await list_mine("tabs"):
+            for att_id in (await get_all_mine(f"tabs/{tab_id}/att")).keys():
+                await _safe_delete(f"tabs/{tab_id}/att/{att_id}")
+            for msg_id in (await get_all_mine(f"tabs/{tab_id}/inbox")).keys():
+                await _safe_delete(f"tabs/{tab_id}/inbox/{msg_id}")
+            for leaf in (await get_all_mine(f"tabs/{tab_id}")).keys():
+                await _safe_delete(f"tabs/{tab_id}/{leaf}")
+        if (await get_mine("tabs_list")) is not None:
+            await _safe_delete("tabs_list")
+    except Exception as exc:  # noqa: BLE001 -- tried again on the next start
+        log_event("plugin:companion", "legacy_keys_remove_failed", error=str(exc)[:300])
         return
-    if _tab_list_published_at is None:
-        log_event("plugin:companion", "tab_list_published", tabs=len(_tab_list_desired))
-    _tab_list_published_at = time.monotonic()
+    marker.write_text(json.dumps({"at": int(time.time() * 1000)}) + "\n", encoding="utf-8")
+    log_event("plugin:companion", "legacy_keys_removed")
 
 
 # Message ids already injected into a live tab during this process's lifetime.
@@ -1072,14 +1168,19 @@ async def _sync_tab_list(workspace_dir: str) -> None:
 _injected_inbox_msg_ids: set[str] = set()
 
 
-async def _drain_inbox(inject_to_tab: InjectToTab, tab_ids: "list[str]", stop_tab: "Callable[[str], None]") -> None:
+async def _drain_inbox(workspace_dir: str, inject_to_tab: InjectToTab, tab_ids: "list[str]", stop_tab: "Callable[[str], None]",
+                       tab_command: "TabCommand | None" = None) -> None:
     # One read per tab's own inbox. Reading the whole `tabs` subtree in one
     # call stopped working once tabs/<id>/history_v2 and tabs/<id>/att/* got
     # big (Camerlengo answers "nothing" for it -- confirmed live: phone
     # messages sat unread in Camerlengo and never reached the desktop).
+    from app import remote_tabs
+    from app.machine import machine_id
+    me = machine_id(workspace_dir)
     for tab_id in tab_ids:
+        inbox_path = remote_tabs.tab_key(me, tab_id, "inbox")
         try:
-            inbox = await get_all_mine(f"tabs/{tab_id}/inbox")
+            inbox = await get_all_mine(inbox_path)
         except Exception as exc:  # noqa: BLE001
             log_event("plugin:companion", "inbox_read_failed", tab_id=tab_id, error=str(exc))
             continue
@@ -1091,7 +1192,7 @@ async def _drain_inbox(inject_to_tab: InjectToTab, tab_ids: "list[str]", stop_ta
         # In the order the phone sent them: a Stop drops what was sent before it and keeps what came after.
         for msg_id, msg in sorted(inbox.items(), key=lambda kv: (kv[1].get("ts") or 0) if isinstance(kv[1], dict) else 0):
             if msg_id in _injected_inbox_msg_ids:
-                await _safe_delete(f"tabs/{tab_id}/inbox/{msg_id}")
+                await _safe_delete(f"{inbox_path}/{msg_id}")
                 continue
             if isinstance(msg, dict) and msg.get("stop") is True:  # the phone's Stop button
                 try:
@@ -1100,15 +1201,26 @@ async def _drain_inbox(inject_to_tab: InjectToTab, tab_ids: "list[str]", stop_ta
                     log_event("plugin:companion", "inbox_stop_failed", tab_id=tab_id, msg_id=msg_id, error=str(exc))
                     continue
                 _injected_inbox_msg_ids.add(msg_id)
-                await _safe_delete(f"tabs/{tab_id}/inbox/{msg_id}")
+                await _safe_delete(f"{inbox_path}/{msg_id}")
                 log_event("plugin:companion", "inbox_stop_applied", tab_id=tab_id, msg_id=msg_id)
+                continue
+            if isinstance(msg, dict) and msg.get("op"):  # a command from another device: mode, rename, clear, close
+                try:
+                    done = tab_command is not None and await tab_command(tab_id, msg)
+                except Exception as exc:  # noqa: BLE001 -- left in the inbox, retried next tick
+                    log_event("plugin:companion", "inbox_command_failed", tab_id=tab_id, msg_id=msg_id, error=str(exc)[:300])
+                    continue
+                if done:
+                    _injected_inbox_msg_ids.add(msg_id)
+                    await _safe_delete(f"{inbox_path}/{msg_id}")
+                    log_event("plugin:companion", "inbox_command_applied", tab_id=tab_id, msg_id=msg_id, op=str(msg.get("op")))
                 continue
             text = msg.get("text") if isinstance(msg, dict) else None
             raw_attachments = msg.get("attachments") if isinstance(msg, dict) else None
             attachments = raw_attachments if isinstance(raw_attachments, list) and raw_attachments else None
             has_text = isinstance(text, str) and bool(text.strip())
             if not has_text and not attachments:
-                await _safe_delete(f"tabs/{tab_id}/inbox/{msg_id}")
+                await _safe_delete(f"{inbox_path}/{msg_id}")
                 continue
             try:
                 delivered = inject_to_tab(tab_id, text if has_text else "", attachments)
@@ -1117,28 +1229,28 @@ async def _drain_inbox(inject_to_tab: InjectToTab, tab_ids: "list[str]", stop_ta
                 delivered = False
             if delivered:
                 _injected_inbox_msg_ids.add(msg_id)
-                await _safe_delete(f"tabs/{tab_id}/inbox/{msg_id}")
+                await _safe_delete(f"{inbox_path}/{msg_id}")
                 log_event("plugin:companion", "inbox_message_injected", tab_id=tab_id, msg_id=msg_id)
 
 
 async def _inbox_loop_tick(
     workspace_dir: str, get_active_tab_ids: GetActiveTabIds, inject_to_tab: InjectToTab, history_snapshot: HistorySnapshot,
-    tab_status_snapshot: TabStatusSnapshot, stop_tab: "Callable[[str], None]",
+    tab_details: TabDetails, stop_tab: "Callable[[str], None]", tab_command: "TabCommand | None" = None,
 ) -> None:
     if not is_logged_in():
         return  # not paired to any SW account yet -- nothing to sync
-    # Phone -> desktop first: a message the user just sent must not wait
-    # behind the (slower) desktop -> phone syncs.
-    tab_ids = list(dict.fromkeys(list(get_active_tab_ids()) + [t["id"] for t in (_desktop_settings_tab_list() or [])]))
-    await _drain_inbox(inject_to_tab, tab_ids, stop_tab)
-    await _sync_tab_list(workspace_dir)
+    await _remove_legacy_keys(workspace_dir)
+    # Other devices -> this machine first: a message the user just sent must not wait
+    # behind the (slower) machine -> devices syncs.
+    tab_ids = list(dict.fromkeys(list(get_active_tab_ids()) + [t["id"] for t in current_tab_list(workspace_dir)]))
+    await _drain_inbox(workspace_dir, inject_to_tab, tab_ids, stop_tab, tab_command)
+    await _sync_machine_info(workspace_dir, tab_details)
     await _sync_history(workspace_dir, get_active_tab_ids, history_snapshot)
-    await _sync_status(get_active_tab_ids, tab_status_snapshot)
 
 
 def start_companion_inbox_loop(
     workspace_dir: str, get_active_tab_ids: GetActiveTabIds, inject_to_tab: InjectToTab, history_snapshot: HistorySnapshot,
-    tab_status_snapshot: TabStatusSnapshot, stop_tab: "Callable[[str], None]",
+    tab_details: TabDetails, stop_tab: "Callable[[str], None]", tab_command: "TabCommand | None" = None,
     interval_s: float = INBOX_LOOP_INTERVAL_S,
 ) -> "asyncio.Task[None]":
     """Started once from main.py's startup hook (needs a running loop),
@@ -1152,7 +1264,7 @@ def start_companion_inbox_loop(
             try:
                 await _inbox_loop_tick(
                     workspace_dir, get_active_tab_ids, inject_to_tab, history_snapshot,
-                    tab_status_snapshot, stop_tab,
+                    tab_details, stop_tab, tab_command,
                 )
             except Exception as exc:  # noqa: BLE001 -- a bad tick must never kill the loop
                 log_event("plugin:companion", "inbox_loop_tick_failed", error=str(exc))

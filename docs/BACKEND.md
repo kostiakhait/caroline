@@ -60,7 +60,8 @@ Handled by `handle_control_request` in `main.py` (op → purpose):
   `openai_status`, `openai_login`, `openai_logout`, `openai_key_get/set`, `sw_status`, `sw_logout`,
   `login_submit`, `open_login_from_settings`, `open_payment_from_settings`, `chat_mode_get/set`,
   `mode_get`, `model_override_get/set`.
-* **Tabs and history:** `tab_list_set`, `clear_tab`, `get_history`, `expand_dehydrated_ref`,
+* **Tabs and history:** `tab_list_set`, `tabs_directory_get` and `remote_tab_command` (the tabs of the account's other
+  machines, `app/remote_tabs.py`; a window `/?tab=r.<machine>.<tab>` is such a tab), `clear_tab`, `get_history`, `expand_dehydrated_ref`,
   `visible_transcript_set`, `transcript_reconcile`, `find_attachment`, `force_restart`,
   `shutdown_sync`, `client_diag`.
 * **Persona and voice:** `persona_get/set/reset`, `visual_mode_get/set`,

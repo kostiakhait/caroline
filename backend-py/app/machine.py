@@ -38,6 +38,16 @@ def machine_id(workspace_dir: str) -> str:
     return value
 
 
+def host(workspace_dir: str) -> str:
+    """The machine's name as the owner sees it on other devices (its computer name)."""
+    machine_id(workspace_dir)
+    try:
+        name = str(json.loads((Path(workspace_dir) / FILE).read_text(encoding="utf-8")).get("host") or "")
+    except (OSError, ValueError, AttributeError):
+        name = ""
+    return name or socket.gethostname()
+
+
 def is_mine(workspace_dir: str, record: dict[str, Any]) -> bool:
     """Whether this machine is the one that acts on the record."""
     owner = record.get(FIELD)

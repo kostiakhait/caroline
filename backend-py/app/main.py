@@ -65,8 +65,15 @@ from app.plugins.companion_api import (
     resolve_device as companion_resolve_device,
     resume_companion_operations,
     request_tab_list_publish as companion_request_tab_list,
+    INBOX_LOOP_INTERVAL_S as COMPANION_INBOX_INTERVAL_S,
+    current_tab_list as companion_tab_list,
+    on_tab_list_change as companion_tab_list_changed,
+    remove_tab as companion_remove_tab,
+    rename_tab as companion_rename_tab,
+    tab_list_seq as companion_tab_list_seq,
     load_visible_transcript, save_visible_transcript, start_companion_inbox_loop, start_contacts_sync_loop, start_sms_sync_loop,
 )
+from app import remote_tabs
 from app.plugins.companion_sms_store import (
     last_synced_at as companion_last_synced_at,
     list_all_threads as companion_list_all_threads,
@@ -811,6 +818,99 @@ def _companion_history_snapshot(tab_id: str) -> list[dict[str, Any]] | None:
     return load_visible_transcript(WORKSPACE_DIR, tab_id)
 
 
+async def _tab_available(tab_id: str) -> dict[str, bool]:
+    """Which modes a tab can be switched to on this machine (the tab menu's enabled items)."""
+    # edition:cut claude-openai answer source (tab modes)
+    eligible = await chat_mode_eligible(WORKSPACE_DIR, tab_id)
+    resolved = await resolve_mode(WORKSPACE_DIR, tab_id)
+    return {
+        "claude": resolved.chat_source in ("own-anthropic-oauth", "own-anthropic-key"),
+        "sw": eligible,
+        "openai": openai_available(WORKSPACE_DIR),
+    }
+    # edition:end
+#ic|     return {"claude": False, "sw": True, "openai": False}
+
+
+# tab -> (monotonic time, its available modes): asking costs a balance check, so it is asked again only after a refresh
+# period of the machine's info or after a mode change
+_available_cache: dict[str, tuple[float, dict[str, bool]]] = {}
+
+
+async def _companion_tab_details(tab_ids: list[str]) -> dict[str, dict[str, Any]]:
+    """Callback for the companion loop: each tab's mode, available modes and lamp state, for machines/<this>/info."""
+    from app.plugins.companion_api import TAB_LIST_REFRESH_S
+    out: dict[str, dict[str, Any]] = {}
+    for tab_id in tab_ids:
+        cached = _available_cache.get(tab_id)
+        if cached is None or time.monotonic() - cached[0] >= TAB_LIST_REFRESH_S:
+            try:
+                cached = (time.monotonic(), await _tab_available(tab_id))
+            except Exception as exc:  # noqa: BLE001 -- the tab is still listed, with what was known
+                log_event("engine", "tab_available_failed", tab_id=tab_id, error=str(exc)[:200])
+                cached = cached or (time.monotonic(), {})
+            _available_cache[tab_id] = cached
+        status = _companion_tab_status(tab_id) or {"state": "ready", "reason": ""}
+        out[tab_id] = {"mode": load_chat_mode(WORKSPACE_DIR, tab_id) or "claude", "available": cached[1], **status}
+    return out
+
+
+async def _companion_tab_command(tab_id: str, msg: dict[str, Any]) -> bool:
+    """Callback for the companion loop: a command from another device (the phone, her on another machine) to one of
+    this machine's tabs. Done here exactly as the tab's own menu does it; the window is told. False = try again."""
+    op = msg.get("op")
+    session = sessions.get(tab_id)
+    if op == "mode":
+        response = await handle_control_request({"op": "chat_mode_set", "tabId": tab_id, "mode": msg.get("mode")}, None, session)
+        _available_cache.pop(tab_id, None)
+        if not response.get("ok"):
+            log_event("engine", "remote_mode_refused", tab_id=tab_id, mode=msg.get("mode"), why=response.get("stderr"))
+        if session is not None:
+            await session.send(await handle_control_request({"op": "chat_mode_get", "tabId": tab_id}, None, session))
+        return True
+    if op == "rename":
+        if not companion_rename_tab(WORKSPACE_DIR, tab_id, str(msg.get("name") or "")):
+            log_event("engine", "remote_rename_refused", tab_id=tab_id)
+        return True
+    if op == "clear":
+        response = await handle_control_request({"op": "clear_tab", "tabId": tab_id}, None, session)
+        if session is not None and response.get("ok"):
+            await session.send({"type": "control_response", "op": "clear_tab", "ok": True})
+        return True
+    if op == "close":
+        tabs = companion_tab_list(WORKSPACE_DIR)
+        named = next((t for t in tabs if t["id"] == tab_id), None)
+        if named is None or len(tabs) <= 1:
+            log_event("engine", "remote_close_refused", tab_id=tab_id, tabs=len(tabs))   # a machine always keeps one tab
+            return True
+        response = await handle_control_request({"op": "close_tab", "tabId": tab_id, "name": named["name"]}, None, session)
+        if not response.get("ok"):
+            return False
+        companion_remove_tab(WORKSPACE_DIR, tab_id)
+        return True
+    log_event("engine", "remote_command_unknown", tab_id=tab_id, op=str(op))
+    return True
+
+
+def _tabs_directory_event() -> dict[str, Any]:
+    """This machine's tabs and the other machines' ones, for the tab strip (chrome://caroline) to draw."""
+    return {"type": "tabs_directory", "local": companion_tab_list(WORKSPACE_DIR), "remote": remote_tabs.directory(),
+            "seq": companion_tab_list_seq(WORKSPACE_DIR)}
+
+
+def _publish_tabs_directory() -> None:
+    """Sends the tab strip what changed (another machine's tabs, or this machine's after a command): through every chat
+    window of this machine, which hands it to the page around it."""
+    try:
+        loop = asyncio.get_running_loop()
+    except RuntimeError:
+        return
+    event = _tabs_directory_event()
+    for tab_id, session in list(sessions.items()):
+        if tab_id.isdigit():
+            loop.create_task(session.send(event))
+
+
 ARCHIVE_PRUNE_INTERVAL_S = 6 * 3600.0
 
 # Updated after every prune pass below; read directly (no disk access) by
@@ -939,13 +1039,17 @@ async def _start_secretary_background() -> None:
     asyncio.create_task(_migrate_past_instructions())
     # The sw cascade's tier statistics: merged into the account's Notes hourly (app/sw_tier_stats.py).
     start_tier_stats_sync_loop(WORKSPACE_DIR)
-    # Android companion app: drain phone-originated messages from
-    # tabs/<tabId>/inbox into live sessions, and mirror recent history back
-    # out to tabs/<tabId>/history. No-op while not logged into SW.
+    # The account's other devices (the Android companion, her on other machines): drain what they sent from
+    # machines/<this>/tabs/<tabId>/inbox into live sessions (messages, Stop, commands), publish this machine's tabs
+    # (machines/<this>/info) and mirror what each window shows (machines/<this>/tabs/<tabId>/history_v2). No-op while
+    # not logged into SW. The other machines' tabs are read by remote_tabs (app/remote_tabs.py).
     start_companion_inbox_loop(
         WORKSPACE_DIR, _active_tab_ids, _inject_companion_message, _companion_history_snapshot,
-        _companion_tab_status, _stop_from_companion,
+        _companion_tab_details, _stop_from_companion, _companion_tab_command,
     )
+    remote_tabs.on_change(_publish_tabs_directory)
+    companion_tab_list_changed(_publish_tabs_directory)
+    remote_tabs.start_refresh_loop(WORKSPACE_DIR, COMPANION_INBOX_INTERVAL_S, is_logged_in)
     # Independent background loop keeping Caroline's own local copy of the
     # phone's SMS fresh (companion_sms_store.py) -- per explicit
     # instruction (2026-09-25), a phone isn't reliably reachable the way an
@@ -1986,8 +2090,20 @@ async def _handle_control_request_inner(
         if isinstance(tabs, list):
             # Only records the desired list; companion_api's inbox loop
             # publishes it and keeps retrying until SW is reachable.
-            companion_request_tab_list(WORKSPACE_DIR, tabs)
+            seq = parsed.get("seq")
+            companion_request_tab_list(WORKSPACE_DIR, tabs, seq if isinstance(seq, int) and not isinstance(seq, bool) else None)
         return {"type": "control_response", "op": op, "ok": True, "requestId": request_id}
+    if op == "tabs_directory_get":
+        # The tab strip (chrome://caroline) at its start: this machine's tabs as the backend holds them (changed from another
+        # device too) and the other machines' (app/remote_tabs.py). Later changes come as {"type": "tabs_directory"}.
+        event = _tabs_directory_event()
+        return {"type": "control_response", "op": op, "ok": True,
+                "stdout": json.dumps({k: event[k] for k in ("local", "remote", "seq")}, ensure_ascii=False), "requestId": request_id}
+    if op == "remote_tab_command":
+        # The tab strip's menu on a remote tab: mode, rename, clear, close -- done by the machine the tab is on.
+        cmd = parsed.get("command") if isinstance(parsed.get("command"), dict) else {}
+        error = await remote_tabs.command(WORKSPACE_DIR, str(parsed.get("tabId") or ""), cmd)
+        return {"type": "control_response", "op": op, "ok": error is None, **({"stderr": error} if error else {}), "requestId": request_id}
     if op == "stt":
         audio_b64 = parsed.get("audioBase64")
         fmt = parsed.get("format")
@@ -2380,14 +2496,9 @@ async def _handle_control_request_inner(
             log_event("engine", "chat_mode_reverted_openai_unavailable", tab_id=tab_id)
             current_mode = "claude"
             save_chat_mode(WORKSPACE_DIR, tab_id, current_mode)
-        eligible = await chat_mode_eligible(WORKSPACE_DIR, tab_id)
-        resolved = await resolve_mode(WORKSPACE_DIR, tab_id)
-        available = {
-            "claude": resolved.chat_source in ("own-anthropic-oauth", "own-anthropic-key"),
-            "sw": eligible,
-            "openai": openai_available(WORKSPACE_DIR),
-        }
-        stdout = json.dumps({"mode": current_mode, "eligible": eligible, "available": available})
+        available = await _tab_available(tab_id)
+        _available_cache[tab_id] = (time.monotonic(), available)
+        stdout = json.dumps({"mode": current_mode, "eligible": available["sw"], "available": available})
         return {"type": "control_response", "op": op, "ok": True, "stdout": stdout, "requestId": request_id}
     if op == "chat_mode_set":
         tab_id = str(parsed.get("tabId") or (session.tab_id if session is not None else PRIMARY_TAB_ID))
@@ -2838,6 +2949,18 @@ async def ws_endpoint(websocket: WebSocket) -> None:
         return
     await websocket.accept()
     log_event("ws", "connected", tab_id=tab_id)
+    if remote_tabs.parse(tab_id) is not None:
+        # A tab of another machine of the account (owner, 2026-12-27): no session here, she works there; this window is
+        # its companion (app/remote_tabs.py). What the page asks that is not the tab's (settings) is this machine's.
+        window = remote_tabs.RemoteWindow(
+            WORKSPACE_DIR, tab_id, websocket.send_json,
+            lambda data: handle_control_request(data, websocket.send_json, None), COMPANION_INBOX_INTERVAL_S,
+        )
+        try:
+            await window.serve(websocket.receive_json)
+        except WebSocketDisconnect:
+            log_event("ws", "disconnected", tab_id=tab_id)
+        return
     # The tab's profile (/?tab=<id>&profile=constructor, app/tab_profile.py) is registered before its ChatSession exists.
     declared = tab_profile.declare_from_connection(tab_id, websocket.query_params)
     if declared is not None:
@@ -2905,6 +3028,8 @@ async def ws_endpoint(websocket: WebSocket) -> None:
     # separate hand-rolled "caroline_status: connected" the client had to
     # reconcile against everything else.
     await session._publish_status()
+    if tab_id.isdigit():
+        await websocket.send_json(_tabs_directory_event())   # the tab strip around the window: tabs here and on other machines
 
     # Bug fix (2026-09-10): confirmed live -- this was never ported from
     # server.ts at all (flagged as a known gap in the migration plan and

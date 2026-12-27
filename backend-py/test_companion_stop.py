@@ -23,7 +23,9 @@ def main() -> None:
     api.get_all_mine = get_all_mine
     api._safe_delete = delete
     api._injected_inbox_msg_ids.clear()
-    asyncio.run(api._drain_inbox(lambda _t, text, _a: seen.append(text) or True, ["1"], lambda t: seen.append("STOP " + t)))
+    import tempfile
+    workspace = tempfile.mkdtemp(prefix="companion-stop-")
+    asyncio.run(api._drain_inbox(workspace, lambda _t, text, _a: seen.append(text) or True, ["1"], lambda t: seen.append("STOP " + t)))
     assert seen == ["before", "STOP 1", "after"], seen
     assert deleted == ["a", "b", "c"], deleted
     print("ok")

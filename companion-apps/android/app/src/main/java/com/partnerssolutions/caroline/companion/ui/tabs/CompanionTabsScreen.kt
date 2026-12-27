@@ -29,6 +29,7 @@ import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
@@ -37,7 +38,6 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -45,6 +45,9 @@ import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalLifecycleOwner
 import androidx.compose.ui.unit.dp
@@ -59,6 +62,7 @@ import com.partnerssolutions.caroline.companion.data.companion.CompanionPrefs
 import com.partnerssolutions.caroline.companion.data.companion.activateCompanionService
 import com.partnerssolutions.caroline.companion.data.companion.companionPermissionsGranted
 import com.partnerssolutions.caroline.companion.data.companion.restartCompanionServiceIfNeeded
+import com.partnerssolutions.caroline.companion.data.model.TabInfo
 import com.partnerssolutions.caroline.companion.data.remote.CamerlengoRepository
 import com.partnerssolutions.caroline.companion.ui.chat.ChatScreen
 import com.partnerssolutions.caroline.companion.ui.theme.CarolineBrand
@@ -71,8 +75,12 @@ import com.partnerssolutions.caroline.companion.update.CheckResult
 import com.partnerssolutions.caroline.companion.update.UpdateChecker
 import com.partnerssolutions.caroline.companion.util.Logger
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
 
 /**
  * A persistent top tab bar -- matching the DESKTOP app's own tab strip
@@ -85,7 +93,13 @@ import kotlinx.coroutines.withContext
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun CompanionTabsScreen(onLogout: () -> Unit, onOpenCompanionSetup: () -> Unit, viewModel: TabsViewModel = viewModel()) {
-    var selectedIndex by remember { mutableIntStateOf(0) }
+    var selectedMachine by remember { mutableStateOf<String?>(null) }
+    var selectedTab by remember { mutableStateOf<String?>(null) }
+    var machineMenuOpen by remember { mutableStateOf(false) }
+    var tabMenuOpen by remember { mutableStateOf(false) }
+    var renaming by remember { mutableStateOf<TabInfo?>(null) }
+    var renameText by remember { mutableStateOf("") }
+    var clearing by remember { mutableStateOf<TabInfo?>(null) }
     var menuOpen by remember { mutableStateOf(false) }
     var showAboutDialog by remember { mutableStateOf(false) }
     val context = LocalContext.current
@@ -310,29 +324,132 @@ fun CompanionTabsScreen(onLogout: () -> Unit, onOpenCompanionSetup: () -> Unit, 
                     modifier = Modifier.align(Alignment.Center).padding(24.dp),
                 )
                 else -> {
-                    val tabs = viewModel.tabs
-                    val safeIndex = selectedIndex.coerceIn(0, tabs.lastIndex)
+                    val machines = viewModel.machines
+                    val machine = machines.firstOrNull { it.id == selectedMachine } ?: machines.first()
+                    val tab = machine.tabs.firstOrNull { it.id == selectedTab } ?: machine.tabs.first()
                     Column(modifier = Modifier.fillMaxSize()) {
-                        // The desktop's tab strip: on the dark panel, the active tab filled amber.
-                        Row(modifier = Modifier.fillMaxWidth().background(CarolinePanel).horizontalScroll(rememberScrollState())) {
-                            tabs.forEachIndexed { index, tab ->
-                                val active = index == safeIndex
+                        // The account's computers: the one shown, the others and all their tabs in its list.
+                        Row(
+                            modifier = Modifier.fillMaxWidth().background(CarolinePanel).padding(horizontal = 6.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Box {
                                 Text(
-                                    tab.name.ifBlank { "Tab ${tab.id}" },
+                                    machine.host + (if (machine.online) "" else "  (last seen ${hhmm(machine.seen)})") + "  \u25BE",
                                     style = MaterialTheme.typography.labelLarge,
-                                    color = if (active) CarolineOnBrand else CarolineText,
-                                    modifier = Modifier
-                                        .background(if (active) CarolineBrand else CarolinePanel)
-                                        .clickable { selectedIndex = index }
-                                        .padding(horizontal = 14.dp, vertical = 12.dp),
+                                    color = CarolineText,
+                                    modifier = Modifier.clickable { machineMenuOpen = true }.padding(horizontal = 8.dp, vertical = 10.dp),
                                 )
+                                DropdownMenu(expanded = machineMenuOpen, onDismissRequest = { machineMenuOpen = false }) {
+                                    machines.forEach { m ->
+                                        DropdownMenuItem(
+                                            text = { Text(m.host + "   " + (if (m.online) "online" else "last seen ${hhmm(m.seen)}"), style = MaterialTheme.typography.labelMedium) },
+                                            enabled = false,
+                                            onClick = {},
+                                        )
+                                        m.tabs.forEach { t ->
+                                            DropdownMenuItem(
+                                                leadingIcon = { Lamp(t.lamp(m.online)) },
+                                                text = { Text(t.name + "   " + (MODE_NAMES[t.mode] ?: t.mode)) },
+                                                onClick = {
+                                                    machineMenuOpen = false
+                                                    selectedMachine = m.id
+                                                    selectedTab = t.id
+                                                },
+                                            )
+                                        }
+                                    }
+                                }
                             }
                         }
-                        ChatScreen(tabId = tabs[safeIndex].id)
+                        // The computer's tab strip: on the dark panel, each tab with its lamp, the active one filled amber.
+                        Row(
+                            modifier = Modifier.fillMaxWidth().background(CarolinePanel),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Row(modifier = Modifier.weight(1f).horizontalScroll(rememberScrollState())) {
+                                machine.tabs.forEach { t ->
+                                    val active = t.id == tab.id
+                                    Row(
+                                        modifier = Modifier
+                                            .background(if (active) CarolineBrand else CarolinePanel)
+                                            .clickable { selectedMachine = machine.id; selectedTab = t.id }
+                                            .padding(horizontal = 12.dp, vertical = 12.dp),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                    ) {
+                                        Lamp(t.lamp(machine.online))
+                                        Text(t.name, style = MaterialTheme.typography.labelLarge, color = if (active) CarolineOnBrand else CarolineText)
+                                    }
+                                }
+                            }
+                            // The tab menu, as on the desktop: Mode / Rename / Clear / Close -- done by the tab's computer.
+                            Box {
+                                IconButton(onClick = { tabMenuOpen = true }) {
+                                    Icon(Icons.Filled.MoreVert, contentDescription = "Tab menu", tint = CarolineText)
+                                }
+                                DropdownMenu(expanded = tabMenuOpen, onDismissRequest = { tabMenuOpen = false }) {
+                                    DropdownMenuItem(text = { Text("Mode", style = MaterialTheme.typography.labelMedium) }, enabled = false, onClick = {})
+                                    MODE_NAMES.forEach { (mode, title) ->
+                                        val on = tab.available[mode] == true
+                                        DropdownMenuItem(
+                                            leadingIcon = { Text(if (tab.mode == mode) "\u2713" else " ") },
+                                            text = { Text(if (on) title else "$title (not set up there)") },
+                                            enabled = on,
+                                            onClick = {
+                                                tabMenuOpen = false
+                                                if (tab.mode != mode) viewModel.command(tab, "mode", mode = mode)
+                                            },
+                                        )
+                                    }
+                                    DropdownMenuItem(text = { Text("Rename") }, onClick = { tabMenuOpen = false; renameText = tab.name; renaming = tab })
+                                    DropdownMenuItem(text = { Text("Clear") }, onClick = { tabMenuOpen = false; clearing = tab })
+                                    DropdownMenuItem(
+                                        text = { Text(if (tab.closable) "Close" else "Close (a computer keeps one tab)") },
+                                        enabled = tab.closable,
+                                        onClick = { tabMenuOpen = false; viewModel.command(tab, "close") },
+                                    )
+                                }
+                            }
+                        }
+                        ChatScreen(machine = machine.id, tabId = tab.id)
                     }
                 }
             }
         }
+    }
+
+    viewModel.commandError?.let { message ->
+        LaunchedEffect(message) {
+            Toast.makeText(context, message, Toast.LENGTH_LONG).show()
+            viewModel.clearCommandError()
+        }
+    }
+
+    renaming?.let { tab ->
+        AlertDialog(
+            onDismissRequest = { renaming = null },
+            title = { Text("RENAME TAB") },
+            text = { OutlinedTextField(value = renameText, onValueChange = { renameText = it.take(80) }, singleLine = true) },
+            confirmButton = {
+                TextButton(enabled = renameText.isNotBlank(), onClick = {
+                    renaming = null
+                    if (renameText.trim() != tab.name) viewModel.command(tab, "rename", name = renameText)
+                }) { Text("OK") }
+            },
+            dismissButton = { TextButton(onClick = { renaming = null }) { Text("Cancel") } },
+        )
+    }
+
+    // The same question the desktop asks before a Clear (chat.html's confirm modal).
+    clearing?.let { tab ->
+        AlertDialog(
+            onDismissRequest = { clearing = null },
+            title = { Text("CLEAR TAB") },
+            text = { Text("This permanently deletes the entire chat history for this tab, on its computer and on the server. This cannot be undone.") },
+            confirmButton = { TextButton(onClick = { clearing = null; viewModel.command(tab, "clear") }) { Text("Clear") } },
+            dismissButton = { TextButton(onClick = { clearing = null }) { Text("Cancel") } },
+        )
     }
 
     if (showAboutDialog) {
@@ -366,4 +483,24 @@ fun CompanionTabsScreen(onLogout: () -> Unit, onOpenCompanionSetup: () -> Unit, 
             },
         )
     }
+}
+
+private val MODE_NAMES = linkedMapOf("claude" to "Claude", "sw" to "Squirrel Wisdom", "openai" to "OpenAI")
+
+private fun hhmm(ms: Long): String = if (ms <= 0) "?" else SimpleDateFormat("HH:mm", Locale.getDefault()).format(Date(ms))
+
+/** The lamp of the desktop's status bar (chat.css .lamp): red error, yellow no link or recovering, green ready, green
+ * blinking once a second in two states while working. */
+@Composable
+private fun Lamp(color: String) {
+    val base = when (color) {
+        "red" -> Color(0xFFE0453F)
+        "yellow" -> Color(0xFFE0B23F)
+        else -> Color(0xFF3FB95A)
+    }
+    var dim by remember { mutableStateOf(false) }
+    if (color == "green-blink") {
+        LaunchedEffect(color) { while (true) { delay(500); dim = !dim } }
+    }
+    Box(Modifier.size(9.dp).clip(CircleShape).background(base.copy(alpha = if (color == "green-blink" && dim) 0.25f else 1f)))
 }
