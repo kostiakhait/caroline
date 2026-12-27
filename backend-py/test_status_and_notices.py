@@ -296,3 +296,16 @@ def test_a_background_session_does_not_speak_its_own_turn(tmp_path, monkeypatch)
         s.inject_proactive("[a reminder's own turn]")
     run(tell())
     assert turns == [False]
+
+
+def test_a_usage_limit_is_told_in_plain_words_whose_and_until_when(session):
+    session.engine_kind = "openai"
+    session.conn_state = {"kind": "limited", "reason": "Error running remote compact task: You\u2019ve hit your usage limit. Upgrade to "
+                          "Pro (https://chatgpt.com/explore/pro), visit https://chatgpt.com/settings/usage to purchase more credits "
+                          "or try again at 4:28 PM."}
+    state, reason = session._compute_public_status()
+    assert state == "recovering"
+    assert reason.startswith("OpenAI (ChatGPT) subscription usage limit reached until 4:28 PM")
+    session.engine_kind = "claude"
+    session.conn_state = {"kind": "limited", "reason": "You've hit your session limit \u00b7 resets 4pm (Europe/Prague)"}
+    assert session._compute_public_status()[1].startswith("Claude subscription usage limit reached until 4pm (Europe/Prague)")

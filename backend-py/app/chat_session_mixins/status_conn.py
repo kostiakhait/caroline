@@ -60,7 +60,11 @@ class StatusConnMixin:
         reason = self.conn_state.get("reason") or ""
         if kind in ("billing_blocked", "not_logged_in", "auth_failed"):
             return "error", reason
-        if kind in ("restarting", "restart_backoff", "limited", "engine_error"):
+        if kind == "limited":
+            from app.failure_classification import limit_status_text
+            engine = "sw" if getattr(self, "engine_kind", "") == "openai" and getattr(self, "engine_sw", False) else getattr(self, "engine_kind", "")
+            return "recovering", limit_status_text(reason, engine)
+        if kind in ("restarting", "restart_backoff", "engine_error"):
             return "recovering", reason
         # Bug fix (2026-09-16), originally: "при исчерпании баланса на
         # клоде или опенроутере эта информация явно прокидывалась в
