@@ -67,11 +67,19 @@ def load_instructions(workspace_dir: str) -> list[Instruction]:
 
 
 def _save(workspace_dir: str, items: list[Instruction]) -> None:
+    from app import state_sync
+
     path = _path(workspace_dir)
+    shared = path == Path(workspace_dir) / "instruction_memory.json"   # a tab's own profile keeps its rules to itself
+    before = state_sync.ids_in_file(workspace_dir, "rules") if shared else set()
     path.parent.mkdir(parents=True, exist_ok=True)
     tmp = path.with_suffix(".tmp")
     tmp.write_text(json.dumps([asdict(i) for i in items], indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
     tmp.replace(path)
+    if shared:
+        # what this save dropped (forgotten, evicted) is deleted on the account's other machines too (app/state_sync.py)
+        state_sync.removed(workspace_dir, "rules", before - {i.id for i in items})
+        state_sync.changed(workspace_dir, "rules")
 
 
 def _eviction_rank(item: Instruction) -> tuple[int, int, float]:

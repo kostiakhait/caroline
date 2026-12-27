@@ -31,6 +31,7 @@ from datetime import date, datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any, Callable
 
+from app import machine, state_sync
 from app.event_memory import forget_event_by_reminder_id, remember_event
 from app.logging_setup import log_event
 from app.reminder_tombstones import mark_cancelled
@@ -82,7 +83,8 @@ def is_sorted(reminder: dict[str, Any]) -> bool:
 
 def _to_sort(reminder: dict[str, Any]) -> bool:
     """Still to fire (or to be resumed after a restart) and nobody knows yet whose it is."""
-    return (not reminder.get("fired") or bool(reminder.get("awaitingRetry"))) and not is_sorted(reminder)
+    return (not reminder.get("fired") or bool(reminder.get("awaitingRetry"))) and not is_sorted(reminder) \
+        and machine.is_mine(str(WORKSPACE_DIR), reminder)      # sorted out by the machine it was made on (app/machine.py)
 
 
 async def _whose(note: str, schedule: str) -> dict[str, Any] | None:
@@ -225,9 +227,12 @@ def _load_reminders() -> list[dict[str, Any]]:
 
 
 def _save_reminders(reminders: list[dict[str, Any]]) -> None:
+    from app import state_sync
+
     path = _schedule_path()
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_text(json.dumps(reminders, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
+    state_sync.changed(str(WORKSPACE_DIR), "schedule")   # a deletion goes by its tombstone (reminder_tombstones), never by absence
 
 
 def _parse_field(text: str, lo: int, hi: int, name: str) -> set[int]:
@@ -666,7 +671,7 @@ def _events_to_judge(now: datetime) -> list[dict[str, Any]]:
 
     out = []
     for event in user_calendar.all_events(WORKSPACE_DIR):
-        if matters.is_judged(event):
+        if matters.is_judged(event) or not machine.is_mine(str(WORKSPACE_DIR), event):
             continue
         ends = matters._moment(event.get("end") or event.get("start"))
         if event.get("rrule") or (ends is not None and ends > now):
@@ -766,6 +771,8 @@ def start_due_check_loop(on_due: Callable[[dict[str, Any]], bool], interval_s: f
         changed = _migrate_legacy_recurrence(reminders)
         now = datetime.now().astimezone()
         for r in reminders:
+            if not machine.is_mine(str(WORKSPACE_DIR), r):
+                continue   # fired by the machine it was made on (app/machine.py)
             resume = bool(r.get("awaitingRetry")) and r.get("id") not in _resumed_this_process
             if not is_sorted(r):
                 continue   # whose it is is not known yet: sort_out_schedule decides first (2026-12-27)
@@ -841,12 +848,21 @@ def start_due_check_loop(on_due: Callable[[dict[str, Any]], bool], interval_s: f
         except Exception as exc:  # noqa: BLE001 -- the due check goes on
             log_event("engine", "matter_questions_failed", error=str(exc)[:200], error_type=type(exc).__name__)
 
+    def _sync() -> None:
+        # her rules, schedule, the owner's calendar and matters, in step with the account's other machines
+        try:
+            state_sync.tick(str(WORKSPACE_DIR))
+        except Exception as exc:  # noqa: BLE001 -- the due check goes on
+            log_event("engine", "state_sync_tick_failed", error=str(exc)[:200])
+
     async def _loop() -> None:
+        _sync()
         _sort_if_needed()
         _check_safe()
         _questions_safe()
         while True:
             await asyncio.sleep(interval_s)
+            _sync()
             _sort_if_needed()
             _check_safe()
             _questions_safe()

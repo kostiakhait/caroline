@@ -3,7 +3,8 @@
 Set when a track is created (by the router's estimate); raised by every mention of the track in the owner's messages
 and, strongly, by his explicit instructions ("это важно", "не забудь", an order about the track); lowered slowly with
 time when he does not mention it. More important tracks get fuller coverage in replies and reports, and their reminders
-go first. Kept locally (the server's topic memory knows nothing of it): <workspace>/track-importance.json.
+go first. Kept in <workspace>/track-importance.json (the server's topic memory knows nothing of it), shared with the
+account's other machines by app/state_sync.py.
 
 Plain code: the router (app/microagents/track_route.py) only judges which track a message belongs to and whether the
 message is a plain mention or an explicit instruction; the arithmetic is here."""
@@ -40,7 +41,10 @@ def _save(workspace_dir: str, data: dict[str, Any]) -> None:
     try:
         _path(workspace_dir).write_text(json.dumps(data, ensure_ascii=False, indent=1) + "\n", encoding="utf-8")
     except OSError:
-        pass
+        return
+    from app import state_sync
+
+    state_sync.changed(workspace_dir, "tracks")
 
 
 def decayed(value: float, since_s: float) -> float:

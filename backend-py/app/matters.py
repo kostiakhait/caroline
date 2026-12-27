@@ -59,6 +59,9 @@ def _save(workspace_dir: str, data: dict[str, Any]) -> None:
     path = _path(workspace_dir)
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_text(json.dumps(data, ensure_ascii=False, indent=1) + "\n", encoding="utf-8")
+    from app import state_sync
+
+    state_sync.changed(workspace_dir, "matters")
 
 
 def dismissed(workspace_dir: str) -> list[str]:
@@ -173,15 +176,19 @@ def open_items(workspace_dir: str, now: datetime) -> list[dict[str, Any]]:
     from app import user_calendar
     from app.plugins import scheduler_plugin
 
+    from app import machine
+
     out = []
     for r in scheduler_plugin._load_reminders():
-        if r.get("fired") or r.get("kind") == scheduler_plugin.BACKUP_KIND:
-            continue
+        if r.get("fired") or r.get("kind") == scheduler_plugin.BACKUP_KIND or not machine.is_mine(workspace_dir, r):
+            continue   # asked by the machine it was made on (app/machine.py)
         ask = to_ask(r, r.get("dueAtIso"), now)
         if any(ask.values()):
             out.append({"ref": f"reminder:{r['id']}", "title": str(r.get("note") or ""), "when": r.get("dueAtIso"),
                         "source": r.get("dateSource") or "", **ask})
     for e in user_calendar.all_events(workspace_dir):
+        if not machine.is_mine(workspace_dir, e):
+            continue
         ask = to_ask(e, e.get("start"), now)
         if any(ask.values()):
             out.append({"ref": f"event:{e['id']}", "title": str(e.get("title") or ""), "when": e.get("start"),

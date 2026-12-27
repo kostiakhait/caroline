@@ -59,11 +59,17 @@ def _load(workspace_dir: str) -> list[dict[str, Any]]:
 
 
 def _save(workspace_dir: str, events: list[dict[str, Any]]) -> None:
+    from app import state_sync
+
+    before = state_sync.ids_in_file(workspace_dir, "calendar")
     path = _path(workspace_dir)
     path.parent.mkdir(parents=True, exist_ok=True)
     tmp = path.with_suffix(".tmp")
     tmp.write_text(json.dumps({"events": events}, ensure_ascii=False, indent=1), encoding="utf-8")
     tmp.replace(path)
+    # an event this save dropped is deleted on the account's other machines too (app/state_sync.py); his CalDAV's are not shared
+    state_sync.removed(workspace_dir, "calendar", before - {str(e.get("id")) for e in events})
+    state_sync.changed(workspace_dir, "calendar")
 
 
 def _now_iso() -> str:
@@ -265,7 +271,7 @@ def _occurrence(event: dict[str, Any], first: datetime) -> dict[str, Any]:
             "recurring": bool(event.get("rrule")), "rrule": event.get("rrule") or "", "alarms": event.get("alarms"),
             "source": event.get("source") or "", "remote": event.get("remote"), "attendees": event.get("attendees") or [],
             "organizer": event.get("organizer"), "myStatus": event.get("myStatus") or "",
-            "tentative": event.get("dateConfirmed") is False}
+            "tentative": event.get("dateConfirmed") is False, "machine": event.get("machine") or ""}
 
 
 def _to_local_aware(moment: datetime | date, end_of_day: bool = False) -> datetime:
@@ -626,5 +632,6 @@ def to_watch_events(workspace_dir: str, window_start: datetime, window_end: date
         out.append({"uid": occ["id"], "rid": occ["occurrence"] if occ["recurring"] else "", "summary": occ["title"],
                     "location": occ["location"], "start": start_v, "end": end_v, "allDay": occ["allDay"],
                     "alarms": [start_v - timedelta(minutes=m) for m in alarms] if alarms and isinstance(start_v, datetime) else [],
-                    "noReminder": alarms == [], "calendar": "", "account": "owner", "tentative": bool(occ.get("tentative"))})
+                    "noReminder": alarms == [], "calendar": "", "account": "owner", "tentative": bool(occ.get("tentative")),
+                    "machine": occ.get("machine") or ""})
     return out

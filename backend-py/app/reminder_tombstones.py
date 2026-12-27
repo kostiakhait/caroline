@@ -35,3 +35,6 @@ def mark_cancelled(workspace_dir: str, reminder_id: str) -> None:
     tmp = path.with_suffix(".tmp")
     tmp.write_text(json.dumps(sorted(ids), indent=2) + "\n", encoding="utf-8")
     tmp.replace(path)
+    from app import state_sync
+
+    state_sync.changed(workspace_dir, "schedule")     # the deletion reaches the account's other machines

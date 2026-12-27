@@ -161,6 +161,9 @@ def remove_old_reminder(workspace_dir: str) -> bool:
     data = _read_json(path)
     if not isinstance(data, list) or not any(isinstance(r, dict) and r.get("kind") == BACKUP_KIND for r in data):
         return False
+    for r in data:
+        if isinstance(r, dict) and r.get("kind") == BACKUP_KIND and r.get("id"):
+            reminder_tombstones.mark_cancelled(workspace_dir, str(r["id"]))   # gone on every machine (app/state_sync.py)
     _write_json_atomic(path, [r for r in data if not (isinstance(r, dict) and r.get("kind") == BACKUP_KIND)])
     log_event("engine", "vault_backup_old_reminder_removed")
     return True

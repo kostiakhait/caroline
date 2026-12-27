@@ -37,6 +37,15 @@ def _reminders_are_hers_unless_said(monkeypatch):
 
 
 @pytest.fixture(autouse=True)
+def _no_state_sync_to_the_real_server(monkeypatch):
+    """A test never syncs her state with the account's server (app/state_sync.py): a loop that ticks finds nobody signed
+    in. test_state_sync.py calls sync_store itself, over a server of its own."""
+    from app import state_sync
+
+    monkeypatch.setattr(state_sync, "_signed_in", lambda: False)
+
+
+@pytest.fixture(autouse=True)
 def _matters_and_wording_unless_said(monkeypatch):
     """matter.check and memory.formulate are models too. In a test a matter has grounds, its time is her own wake-up,
     and a rule or a note is kept as written, unless the test says otherwise."""

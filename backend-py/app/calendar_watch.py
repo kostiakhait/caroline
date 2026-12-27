@@ -272,7 +272,10 @@ async def tick(workspace_dir: str, deliver: Callable[[str], None], read: Callabl
             snapshots[account] = {_key(e): _brief(e) for e in events}
             state["readAt"] = now.timestamp()
     all_events = user_calendar.to_watch_events(workspace_dir, now - LOOK_BACK, now + ahead)
-    for key, event, moment in due_reminders(all_events, fired, now, leads):
+    from app import machine
+
+    # an event's alarm is given by the machine it was made on (app/machine.py); the day's digest lists them all
+    for key, event, moment in due_reminders([e for e in all_events if machine.is_mine(workspace_dir, e)], fired, now, leads):
         fired[key] = now.timestamp()
         minutes = round((event["start"] - now).total_seconds() / 60)
         late = (now - moment) > timedelta(minutes=10)
