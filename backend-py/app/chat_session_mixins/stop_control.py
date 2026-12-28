@@ -4,39 +4,41 @@ from app.chat_session_shared import *  # noqa: F401,F403 -- see that module's ow
 
 
 class StopControlMixin:
-    # What may still start a turn after the owner's Stop: news from outside (a letter, a messenger note, the calendar)
-    # is not the stopped work (mail_watch, discord/telegram/SMS notes, calendar_watch).
-    _OUTSIDE_EVENT_PREFIXES = ("[New ", "[Calendar ", "[Morning calendar digest")
-
     def _latch_owner_stop(self) -> None:
         """The owner's Stop (2026-12-28, owner: «После кнопки стоп работа может быть возобновлена только новым
-        сообщением, пришедшим после нажатия кнопки»). Live, tab 5: a message sent a second before the click sat in the
+        сообщением, пришедшим после нажатия кнопки» and «Не надо ничего выбрасывать!!!! Это все должно попасть в диалог
+        со следующим пользовательским сообщением»). Live, tab 5: a message sent a second before the click sat in the
         merge window and started a turn three seconds after it, and the backend's own "agents were lost" note started
-        another. Now: the messages held for merging were all sent before the click and go; a message still on its way
-        through the balance check is dropped when it comes out (_owner_stop_epoch); and no turn of the backend's own
-        starts until the owner's next message."""
+        another. Now nothing starts a turn until the owner's next message, and nothing is lost: the messages held for
+        merging wait for it (their merge timer is cancelled, the next message joins them), and whatever else would have
+        started a turn meanwhile -- a note of the backend's own, news from outside, a message that was still in the
+        balance check at the click -- is kept and goes to the model in front of that message (_join_kept_after_stop)."""
         self._owner_stop_epoch = getattr(self, "_owner_stop_epoch", 0) + 1
         self._owner_stop_latched = True
-        held = getattr(self, "_held_user_messages", None) or []
         flush = getattr(self, "_held_user_flush", None)
         if flush is not None:
             flush.cancel()
         self._held_user_flush = None
-        self._held_user_messages = []
-        log_event("engine", "owner_stop_latched", tab_id=self.tab_id, dropped_held_messages=len(held))
+        log_event("engine", "owner_stop_latched", tab_id=self.tab_id,
+                  held_messages=len(getattr(self, "_held_user_messages", None) or []))
 
-    def _may_start_after_owner_stop(self, text: str, is_real_user: bool) -> bool:
-        """False for a turn that would take the stopped work up again: anything the backend starts by itself before
-        the owner's next message (news from outside excepted). The owner's message ends the latch."""
-        if not getattr(self, "_owner_stop_latched", False):
-            return True
-        if is_real_user:
-            self._owner_stop_latched = False
-            return True
-        if str(text or "").startswith(self._OUTSIDE_EVENT_PREFIXES):
-            return True
-        log_event("engine", "owner_stop_dropped_own_turn", tab_id=self.tab_id, text=str(text or "")[:160])
-        return False
+    def _keep_until_owner_speaks(self, text: str, attachments: list[Any] | None = None) -> None:
+        """A turn that would start while the owner's Stop holds: kept for his next message, not run."""
+        kept = getattr(self, "_after_stop_kept", None)
+        if kept is None:
+            kept = self._after_stop_kept = []
+        kept.append((str(text or ""), list(attachments or [])))
+        log_event("engine", "owner_stop_kept_for_next_message", tab_id=self.tab_id, kept=len(kept), text=str(text or "")[:160])
+
+    def _join_kept_after_stop(self, text: str, attachments: list[Any]) -> tuple[str, list[Any]]:
+        """The owner's first message after his Stop ends it, and takes along everything kept meanwhile, in order."""
+        self._owner_stop_latched = False
+        kept, self._after_stop_kept = getattr(self, "_after_stop_kept", None) or [], []
+        if not kept:
+            return text, attachments
+        log_event("engine", "owner_stop_kept_joined", tab_id=self.tab_id, count=len(kept))
+        joined = "\n\n".join([t for t, _a in kept if t] + [text])
+        return joined, [a for _t, atts in kept for a in atts] + list(attachments or [])
 
     def _forget_stopped_work(self) -> None:
         """The owner's Stop is final (2026-12-01, owner: "Нажатие кнопки STOP означает СТОП, повторный запуск этих же
