@@ -29,8 +29,8 @@ order is not enough, nor is an edit he dictated; the final text is shown and ans
 A communication whose identity could not be classified ("n/a") is treated as
 the user's own -- the side where a wrong guess costs nothing but a question.
 
-A standing agent's session (app/standing_agents.py; PLAN-CAROLINE-QA part C, 2026-11-29) has two more lines, and
-they win over everything above, the brief included (a brief is not the user's order for a send or a spend):
+An Akinakes agent's session (app/akinakes_agents.py; before it the standing agents, 2026-11-29) has two more lines, and
+they win over everything above, the brief included (an agent's purpose is not the user's order for a send or a spend):
 
     communication under the user's own identity             blocked, except what a soft permission the owner gave in
                                                             advance covers (app/send_permissions.py; owner, 2026-12-02)

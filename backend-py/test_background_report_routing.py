@@ -32,7 +32,7 @@ def _run(monkeypatch, task_type, turn_pending, tab_id="1", main=None, agent_acti
     monkeypatch.setattr(wd.pseudo_tab, "set_pseudo_turn_task", lambda *a: None)
     monkeypatch.setattr(wd, "get_sessions_getter", lambda: (lambda tab: main if tab == "1" else None))
     import app.background_context as bc
-    import app.standing_agents as sa
+    import app.akinakes_agents as sa
     monkeypatch.setattr(bc, "context_block", lambda *a: "")
     monkeypatch.setattr(sa, "is_agent_activity", lambda activity: agent_activity)
     stub = SimpleNamespace(workspace_dir="ws", tab_id=tab_id, turn_pending=turn_pending, ended=False,

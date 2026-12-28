@@ -462,13 +462,13 @@ class DialogueTranscriptMixin:
         before it fired). turn.promise.return reads the words; scheduler_plugin.keep_promise schedules the return at the
         time the words named, or brings her own reminder about the same work forward to it. Nothing is told to the
         owner: the return itself is what he sees. A failed reading is logged; it never stops the turn."""
-        from app import pseudo_tab, standing_agents
+        from app import akinakes_agents, pseudo_tab
         from app.plugins import scheduler_plugin
         from app.plugins.voice_api import _run_local_microagent
         from app.microagents.promised_return import PROMISED_RETURN
 
-        if pseudo_tab.is_pseudo_tab_id(self.tab_id) and standing_agents.is_agent_activity(pseudo_tab.activity_id_from_pseudo(self.tab_id)):
-            return   # a standing agent is woken by its own record (agent_set_run), never by a reminder
+        if pseudo_tab.is_pseudo_tab_id(self.tab_id) and akinakes_agents.is_agent_activity(pseudo_tab.activity_id_from_pseudo(self.tab_id)):
+            return   # an Akinakes agent is woken by its own calendar and the bus, never by a reminder
         tab = pseudo_tab.real_tab_id_from_pseudo(self.tab_id)
         pending = scheduler_plugin.pending_of_tab(tab)
         reminders = [{"id": r["id"], "note": r.get("note") or "", "schedule": scheduler_plugin._schedule_text(r.get("cron"), r.get("dueAtIso"))}

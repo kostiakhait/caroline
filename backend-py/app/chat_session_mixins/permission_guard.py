@@ -471,19 +471,19 @@ class PermissionGuardMixin:
             facts.get("action_type", "none") == "none"
             or (facts.get("action_type") == "communication" and facts.get("sender_identity") in (ASSISTANT_OWN, PERSONA))))
         if facts is None:
-            from app import pseudo_tab, standing_agents
-            if pseudo_tab.is_pseudo_tab_id(self.tab_id) and standing_agents.is_agent_activity(pseudo_tab.activity_id_from_pseudo(self.tab_id)):
-                # A standing agent has nobody to ask: with no facts its send is not let through (fail-closed).
+            from app import akinakes_agents, pseudo_tab
+            if pseudo_tab.is_pseudo_tab_id(self.tab_id) and akinakes_agents.is_agent_activity(pseudo_tab.activity_id_from_pseudo(self.tab_id)):
+                # An agent has nobody to ask: with no facts its send is not let through (fail-closed).
                 log_event("engine", "send_policy_no_facts_blocked_agent", tab_id=self.tab_id, tool=tool_name)
-                self.pending_unapproved_action = f"{tool_name}: whose name this goes out under could not be established; a standing agent does not send it."
+                self.pending_unapproved_action = f"{tool_name}: whose name this goes out under could not be established; an agent does not send it."
                 return self.pending_unapproved_action
             log_event("engine", "send_policy_no_facts_allowed", tab_id=self.tab_id, tool=tool_name)
             return None
         action = self.action_registry.get(self._action_id_for_pending_send) if self._action_id_for_pending_send else None
         gate_reason, gate_checked = None, False
         from app.permission_policy import is_own_identity_communication
-        from app import pseudo_tab, standing_agents
-        standing_agent = pseudo_tab.is_pseudo_tab_id(self.tab_id) and standing_agents.is_agent_activity(pseudo_tab.activity_id_from_pseudo(self.tab_id))
+        from app import akinakes_agents, pseudo_tab
+        standing_agent = pseudo_tab.is_pseudo_tab_id(self.tab_id) and akinakes_agents.is_agent_activity(pseudo_tab.activity_id_from_pseudo(self.tab_id))
         if is_own_identity_communication(facts) and standing_agent and await self._covered_by_permissions(tool_name, args):
             # A standing agent never sends in the owner's name -- except what a permission he gave in advance covers
             # (owner, 2026-12-02: "заранее данные разрешения - исключение из запрета").

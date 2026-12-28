@@ -1,0 +1,83 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Akinakes Agents</title>
+  <link rel="stylesheet" href="agents.css">
+</head>
+<body>
+  <header class="top">
+    <h1 data-t="title">Akinakes Agents</h1>
+    <div class="top-actions">
+      <span id="stoppedNote" class="stopped-note" data-t="stoppedNote" hidden>Everything is stopped</span>
+      <button id="createBtn" data-t="create">Create agent</button>
+      <button id="stopAllBtn" class="danger" data-t="stopAll">Stop everything</button>
+      <button id="resumeAllBtn" class="secondary" data-t="resumeAll" hidden>Let everything go on</button>
+    </div>
+  </header>
+
+  <main>
+    <div id="error" class="error" hidden></div>
+    <div id="empty" class="empty" data-t="empty" hidden>No agents yet. Caroline creates them when you ask her, or create one here.</div>
+    <div id="cards" class="cards"></div>
+  </main>
+
+  <div id="overlay" class="overlay" hidden>
+    <section class="panel" id="panel">
+      <header class="panel-head">
+        <span class="lamp" id="pLamp"></span>
+        <h2 id="pTitle"></h2>
+        <button class="icon" id="closeBtn" title="Close">✕</button>
+      </header>
+      <form id="form" class="form" autocomplete="off">
+        <label><span data-t="name">Name</span><input name="name" required maxlength="80"></label>
+        <label><span data-t="purpose">Purpose</span><textarea name="purpose" rows="3" required></textarea></label>
+        <label><span data-t="description">Description</span><textarea name="description" rows="3"></textarea></label>
+        <label><span data-t="conditions">Conditions of work</span><textarea name="conditions" rows="3"></textarea></label>
+        <div class="row">
+          <label><span data-t="mode">Model</span>
+            <select name="mode"><option value="claude">Claude</option><option value="sw">SW</option><option value="openai">OpenAI</option></select>
+          </label>
+          <label><span data-t="interval">Idle check, minutes</span><input name="idleMin" type="number" min="1" step="1" value="10"></label>
+          <label><span data-t="tab">Owner's tab</span><select name="tabId"></select></label>
+        </div>
+        <label><span data-t="domains">Fields of work on the bus (comma-separated)</span><input name="domains" placeholder="ferret, google-play"></label>
+        <div class="form-actions">
+          <button type="submit" id="saveBtn" data-t="save">Save</button>
+          <button type="button" id="suspendBtn" class="secondary" data-t="suspend">Suspend</button>
+          <button type="button" id="resumeBtn" class="secondary" data-t="resume">Start</button>
+          <button type="button" id="deleteBtn" class="danger" data-t="delete">Delete</button>
+          <span id="formNote" class="form-note"></span>
+        </div>
+      </form>
+      <div id="live" class="live">
+        <div class="col">
+          <h3 data-t="monologue">Monologue</h3>
+          <div id="monologue" class="feed"></div>
+        </div>
+        <div class="col">
+          <h3 data-t="bus">Bus</h3>
+          <div id="bus" class="feed"></div>
+        </div>
+      </div>
+      <details id="journalBox" class="journal">
+        <summary data-t="journal">Journal</summary>
+        <pre id="journal"></pre>
+      </details>
+    </section>
+  </div>
+
+  <div id="confirm" class="overlay" hidden>
+    <section class="panel small">
+      <p id="confirmText"></p>
+      <div class="form-actions">
+        <button id="confirmYes" class="danger" data-t="delete">Delete</button>
+        <button id="confirmNo" class="secondary" data-t="cancel">Cancel</button>
+      </div>
+    </section>
+  </div>
+
+  <script src="agents.js"></script>
+</body>
+</html>

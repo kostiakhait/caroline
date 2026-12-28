@@ -1,13 +1,13 @@
 """One owner of each item (docs/STANDING_AGENTS.md).
 
-Several standing agents and Caroline's own main flow can reach the same thing: a mail, a chat message, a file, a
+Several Akinakes agents and Caroline's own main flow can reach the same thing: a mail, a chat message, a file, a
 task. Whoever takes an item writes a claim keyed by the item before acting; the others read the claims, so
 nothing is done twice. General, not for mail: the key is any string the claimant chooses ("mail:<message-id>",
 "tg:<chat>:<message>", "file:<path>"), the same one everywhere.
 
-The owner of a claim is "main" (Caroline's main flow) or a standing agent's id. Claims live in
+The owner of a claim is "main" (Caroline's main flow) or an Akinakes agent's id. Claims live in
 workspace/claims.json and survive a restart with the agents they belong to; deleting or finishing an agent
-releases all of its claims (standing_agents.delete)."""
+releases all of its claims (akinakes_agents.delete)."""
 
 from __future__ import annotations
 
@@ -104,13 +104,13 @@ def claims_text(exclude_owner: str | None = None, limit: int = 60) -> str:
 
 
 def current_owner() -> str:
-    """The owner a claim made right now belongs to: the standing agent whose round this is, or the main flow."""
-    from app import pseudo_tab, standing_agents  # local: both import modules that import this one
+    """The owner a claim made right now belongs to: the Akinakes agent whose round this is, or the main flow."""
+    from app import akinakes_agents, pseudo_tab  # local: both import modules that import this one
     from app.session_context import get_tab_id
     tab = get_tab_id() or ""
     if pseudo_tab.is_pseudo_tab_id(tab):
         activity = pseudo_tab.activity_id_from_pseudo(tab)
-        if standing_agents.is_agent_activity(activity):
+        if akinakes_agents.is_agent_activity(activity):
             return activity
     return MAIN
 
@@ -128,5 +128,5 @@ def claim_mail_reply(message_id: str | None) -> str | None:
     ok, holder_id = claim(mail_key(message_id), owner, "answered")
     if ok:
         return None
-    who = "Caroline's main dialogue" if holder_id == MAIN else f"standing agent {holder_id}"
+    who = "Caroline's main dialogue" if holder_id == MAIN else f"agent {holder_id}"
     return f"This mail is already being handled by {who} (claim {mail_key(message_id)}); it is not answered twice."

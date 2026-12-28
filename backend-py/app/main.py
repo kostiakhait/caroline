@@ -1023,10 +1023,11 @@ async def _start_ratatosk_background_loops() -> None:
         except Exception as exc:  # noqa: BLE001 -- applied again before every task
             log_event("engine", "akinakes_org_settings_startup_failed", error=str(exc))
         akinakes_channel.start_akinakes_channel(_inject_from_akinakes, _akinakes_before_task)
-    # Standing agents (app/standing_agents.py): installs the one gate every background activity passes (the reliable
-    # stop) and resumes every agent from where it was.
-    from app import standing_agents
-    standing_agents.start(sessions.get)
+    # Akinakes agents (app/akinakes_agents.py): installs the one gate every background activity passes (the reliable
+    # stop), carries the old standing agents over once, puts the tabs on the agent bus and resumes every agent from
+    # where it was.
+    from app import akinakes_agents
+    akinakes_agents.start(sessions.get, lambda: list(sessions))
     # Everything else here is the secretary's work: messengers, reminders, mail, calendar, the phone. The Ferret programmer
     # (CAROLINE_FERRET_EDITOR) has none of it.
     # The server memory is shared by both: its save queue and topic cache run for each, in its own workspace.
@@ -2163,25 +2164,66 @@ async def _handle_control_request_inner(
         log_event("engine", "stt_done", request_id=request_id, text_len=len(text), sanity=checked.verdict, sanity_by=checked.by)
         return {"type": "control_response", "op": op, "ok": True, "stdout": text, "requestId": request_id}
     if op in ("agents_get", "agent_delete", "agent_correct", "stop_everything", "resume_everything"):
-        # Standing agents and reminders, from the agents panel (app/standing_agents.py): the owner's own controls.
-        from app import standing_agents
+        # Agents and reminders, from the agents panel of the chat (app/akinakes_agents.py): the owner's own controls.
+        from app import akinakes_agents
         try:
             if op == "agent_delete":
                 target = str(parsed.get("id") or "")
-                if standing_agents.is_agent_activity(target):
-                    standing_agents.delete(target)
+                if akinakes_agents.is_agent_activity(target):
+                    akinakes_agents.delete(target)
                 else:
-                    standing_agents.cancel_reminder_now(target)
+                    akinakes_agents.cancel_reminder_now(target)
             elif op == "agent_correct":
-                standing_agents.correct(str(parsed.get("id") or ""), str(parsed.get("instruction") or ""))
+                akinakes_agents.correct(str(parsed.get("id") or ""), str(parsed.get("instruction") or ""))
             elif op == "stop_everything":
-                standing_agents.stop_everything()
+                akinakes_agents.stop_everything()
             elif op == "resume_everything":
-                standing_agents.resume_everything()
+                akinakes_agents.resume_everything()
         except ValueError as exc:
             return {"type": "control_response", "op": op, "ok": False, "stderr": str(exc), "requestId": request_id}
         log_event("engine", "agents_control", op=op, id=parsed.get("id"))
-        return {"type": "control_response", "op": op, "ok": True, "stdout": json.dumps(standing_agents.overview_rows(), ensure_ascii=False), "requestId": request_id}
+        return {"type": "control_response", "op": op, "ok": True, "stdout": json.dumps(akinakes_agents.overview_rows(), ensure_ascii=False), "requestId": request_id}
+    if isinstance(op, str) and op.startswith("akinakes_"):
+        # The Akinakes Agents page in Cat Tools (chrome://caroline/agents.html, wwwroot/agents.html): cards, one card
+        # opened, and the owner's controls. There is no way to instruct an agent from the page: that goes through Caroline.
+        from app import akinakes_agents
+        agent_id = str(parsed.get("id") or "")
+        try:
+            if op == "akinakes_list":
+                data: Any = akinakes_agents.rows()
+            elif op == "akinakes_detail":
+                data = akinakes_agents.detail(agent_id)
+                if data is None:
+                    raise ValueError(f"no agent {agent_id}")
+            elif op == "akinakes_create":
+                data = akinakes_agents.create(
+                    str(parsed.get("name") or ""), str(parsed.get("purpose") or ""), description=str(parsed.get("description") or ""),
+                    conditions=str(parsed.get("conditions") or ""), mode=str(parsed.get("mode") or "claude"),
+                    idle_s=int(parsed.get("idleS") or akinakes_agents.DEFAULT_IDLE_S), domains=parsed.get("domains"),
+                    tab_id=str(parsed.get("tabId") or PRIMARY_TAB_ID))
+            elif op == "akinakes_update":
+                fields = {k: parsed[k] for k in ("name", "purpose", "description", "conditions", "mode", "idleS", "domains", "tabId") if k in parsed}
+                data = akinakes_agents.update(agent_id, **fields)
+            elif op == "akinakes_suspend":
+                data = akinakes_agents.suspend(agent_id)
+            elif op == "akinakes_resume":
+                data = akinakes_agents.resume(agent_id)
+            elif op == "akinakes_delete":
+                data = akinakes_agents.delete(agent_id)
+            elif op == "akinakes_stop_all":
+                data = akinakes_agents.stop_everything()
+            elif op == "akinakes_resume_all":
+                akinakes_agents.resume_everything()
+                data = True
+            elif op == "akinakes_tabs":
+                data = sorted(t for t in sessions if not t.startswith("_"))
+            else:
+                raise ValueError(f"unknown op {op}")
+        except (ValueError, TypeError) as exc:
+            return {"type": "control_response", "op": op, "ok": False, "stderr": str(exc), "requestId": request_id}
+        if op not in ("akinakes_list", "akinakes_detail", "akinakes_tabs"):
+            log_event("engine", "akinakes_control", op=op, id=agent_id)
+        return {"type": "control_response", "op": op, "ok": True, "stdout": json.dumps(data, ensure_ascii=False), "requestId": request_id}
     if op == "local_stt_get":
         stdout = json.dumps({"enabled": is_local_stt_enabled(WORKSPACE_DIR), "available": is_local_stt_available()})
         return {"type": "control_response", "op": op, "ok": True, "stdout": stdout, "requestId": request_id}

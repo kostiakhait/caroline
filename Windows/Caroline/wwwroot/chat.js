@@ -2685,7 +2685,8 @@
     }
   }
 
-  // Standing agents and reminders (backend app/standing_agents.py): the list with spend, Delete, Correct, Stop everything.
+  // Reminders and agents (backend app/akinakes_agents.py): the list with spend; a reminder is deleted here, an agent is
+  // handled on its own page (agents.html, Akinakes Agents in Cat Tools); Stop everything.
   function agentsWhen(row) {
     const parts = [];
     if (row.state === "round") parts.push("running now");
@@ -2742,16 +2743,14 @@
       const actions = document.createElement("div");
       actions.className = "agents-actions";
       if (row.kind === "agent") {
-        const input = document.createElement("input");
-        input.placeholder = "Correction, e.g. pause until Monday";
-        const correctBtn = document.createElement("button");
-        correctBtn.className = "secondary";
-        correctBtn.textContent = "Correct";
-        correctBtn.addEventListener("click", () => {
-          const text = input.value.trim();
-          if (text) sendControl("agent_correct", { id: row.id, instruction: text });
-        });
-        actions.append(input, correctBtn);
+        const openBtn = document.createElement("button");
+        openBtn.className = "secondary";
+        openBtn.textContent = "Open";
+        openBtn.addEventListener("click", () => openAgentsPage(row.id));
+        actions.append(openBtn);
+        box.append(title, meta, actions);
+        agentsList.append(box);
+        continue;
       }
       const deleteBtn = document.createElement("button");
       deleteBtn.textContent = "Delete";
@@ -2770,6 +2769,10 @@
     agentsList.append(total);
   }
 
+  function openAgentsPage(id) {
+    window.open(`agents.html?port=${encodeURIComponent(port)}${id ? `#${encodeURIComponent(id)}` : ""}`, "_blank");
+  }
+  document.getElementById("agentsPageBtn").addEventListener("click", () => openAgentsPage());
   agentsStopAllBtn.addEventListener("click", () => sendControl("stop_everything"));
   agentsResumeBtn.addEventListener("click", () => sendControl("resume_everything"));
   agentsRefreshBtn.addEventListener("click", () => sendControl("agents_get"));

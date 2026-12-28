@@ -74,12 +74,12 @@ def _is_send(tool_name: str) -> bool:
 
 
 def _standing_agent_of(tab_id: str | None) -> str | None:
-    """The standing agent whose round this call is made in (app/standing_agents.py), or None."""
-    from app import pseudo_tab, standing_agents  # local: both import this module's neighbours
+    """The Akinakes agent whose round this call is made in (app/akinakes_agents.py), or None."""
+    from app import akinakes_agents, pseudo_tab  # local: both import this module's neighbours
     if not tab_id or not pseudo_tab.is_pseudo_tab_id(tab_id):
         return None
     activity = pseudo_tab.activity_id_from_pseudo(tab_id)
-    return activity if standing_agents.is_agent_activity(activity) else None
+    return activity if akinakes_agents.is_agent_activity(activity) else None
 
 
 def _guarded_action(tool_name: str) -> bool:

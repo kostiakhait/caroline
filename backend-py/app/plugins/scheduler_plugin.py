@@ -366,11 +366,11 @@ async def _advise(note: str, schedule: str, pending: list[dict[str, Any]]) -> di
 
 
 async def schedule_reminder(args: dict[str, Any], _rp: Any) -> dict[str, Any]:
-    from app import pseudo_tab, standing_agents
+    from app import akinakes_agents, pseudo_tab
     tab = get_tab_id() or ""
-    if pseudo_tab.is_pseudo_tab_id(tab) and standing_agents.is_agent_activity(pseudo_tab.activity_id_from_pseudo(tab)):
-        # One way to wake a standing agent, its own record (agent_set_run), so that Delete and Stop everything reach it.
-        return {"text": "A standing agent does not schedule reminders: set how you are woken with agent_set_run.", "is_error": True}
+    if pseudo_tab.is_pseudo_tab_id(tab) and akinakes_agents.is_agent_activity(pseudo_tab.activity_id_from_pseudo(tab)):
+        # An agent is woken by its own calendar (agent_calendar_add), so that Delete, Suspend and Stop everything reach it.
+        return {"text": "An agent does not schedule reminders: put the time into your own calendar with agent_calendar_add.", "is_error": True}
     reminders = _load_reminders()
     cron_text = args.get("cron")
     try:
