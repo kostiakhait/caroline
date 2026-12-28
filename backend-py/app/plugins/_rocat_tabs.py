@@ -37,6 +37,16 @@ _awake: dict[Any, Any] = {}   # page -> its DevTools session
 _hers: "weakref.WeakSet[Any]" = weakref.WeakSet()   # the tabs she opened for her labels; the rest are the person's
 
 
+def retry_note() -> str:
+    """The status-bar note while the pause after a failed attach lasts (owner's word 2026-12-28, PLAN-AKINAKES-AGENTS
+    1b): the turn is not over, the browser is tried again -- said, so the pause does not read as a refusal."""
+    if _waiting_until > time.monotonic():
+        return f"Browser busy -- the turn goes on, trying again in {int(_waiting_until - time.monotonic()) + 1} s"
+    if _failed and time.monotonic() - _failed[0] < FAIL_MEMORY_S:
+        return f"Browser busy -- the turn will go on, next try in {int(FAIL_MEMORY_S - (time.monotonic() - _failed[0])) + 1} s"
+    return ""
+
+
 def active() -> bool:
     return bool(os.environ.get("CAROLINE_ROCAT_CDP_PORT") and os.environ.get("CAROLINE_ROCAT_CDP_TOKEN"))
 
@@ -88,6 +98,7 @@ FAIL_MEMORY_S = 10.0   # a connect that failed is not tried again at once: the s
 TAB_ANSWER_S = 20.0
 LIST_TIMEOUT_S = 5.0
 _failed: tuple[float, str] | None = None
+_waiting_until = 0.0   # while a call waits out the pause after a failed attach (retry_note)
 
 
 def _devtools() -> tuple[str, dict[str, str]]:
@@ -182,11 +193,11 @@ async def connect_timeout_ms() -> float:
     return max(count, 1) * TAB_ANSWER_S * 1000
 
 
-async def _hung_tabs() -> list[str]:
-    """Titles of the tabs that do not answer DevTools within TAB_ANSWER_S: Playwright waits for every tab it meets."""
+async def _hung_targets() -> list[dict[str, Any]]:
+    """The tabs that do not answer DevTools within TAB_ANSWER_S: Playwright waits for every tab it meets."""
     import aiohttp  # noqa: PLC0415 -- only on the failure path
 
-    out: list[str] = []
+    out: list[dict[str, Any]] = []
     try:
         async with aiohttp.ClientSession(headers=_devtools()[1]) as http:
             targets = await _page_targets(http)
@@ -199,7 +210,7 @@ async def _hung_tabs() -> list[str]:
                 try:
                     await asyncio.wait_for(ask(), TAB_ANSWER_S)
                 except Exception:  # noqa: BLE001 -- no answer
-                    out.append(f"{target.get('title') or target.get('url')} ({target.get('url', '')[:80]})")
+                    out.append(target)
 
             await asyncio.gather(*(alive(t) for t in targets))
     except Exception:  # noqa: BLE001 -- the list itself is not there: nothing more to say
@@ -207,21 +218,121 @@ async def _hung_tabs() -> list[str]:
     return out
 
 
+def _tab_text(target: dict[str, Any]) -> str:
+    return f"{target.get('title') or target.get('url')} ({target.get('url', '')[:80]})"
+
+
+async def _hung_tabs() -> list[str]:
+    """Titles of the tabs that do not answer (see _hung_targets)."""
+    return [_tab_text(t) for t in await _hung_targets()]
+
+
+async def _wake(targets: list[dict[str, Any]]) -> None:
+    """Owner's diagnosis 2026-12-28 (PLAN-AKINAKES-AGENTS 1b): a tab "hangs" because a tab not in front is throttled and
+    frozen by default, not because it is broken. Page.setWebLifecycleState is answered by the browser itself, not by the
+    tab's page, so it reaches a frozen tab too: the tab is woken and then answers like any other. Quick, in parallel."""
+    import aiohttp  # noqa: PLC0415
+
+    async with aiohttp.ClientSession(headers=_devtools()[1]) as http:
+        async def wake(target: dict[str, Any]) -> None:
+            try:
+                async with asyncio.timeout(LIST_TIMEOUT_S):
+                    async with http.ws_connect(target["webSocketDebuggerUrl"]) as ws:
+                        await ws.send_json({"id": 1, "method": "Page.setWebLifecycleState", "params": {"state": "active"}})
+                        await ws.receive()
+            except Exception:  # noqa: BLE001 -- the next check says whether it answers
+                pass
+
+        await asyncio.gather(*(wake(t) for t in targets if t.get("webSocketDebuggerUrl")))
+    log_event("plugin:appbrowser", "rocat_tabs_woken", count=len(targets), urls=[t.get("url", "")[:80] for t in targets])
+
+
+async def _wake_all() -> None:
+    """Every tab is woken before an attach (owner's diagnosis 2026-12-28): Playwright waits for each tab it meets, and a
+    frozen one behind others would hold the attach up to TAB_ANSWER_S and look hung. Waking is the browser's own answer,
+    so no page of the person's is asked anything; Chromium freezes them again later in its own time."""
+    import aiohttp  # noqa: PLC0415
+
+    try:
+        async with aiohttp.ClientSession(headers=_devtools()[1]) as http:
+            targets = await _page_targets(http)
+        await _wake(targets)
+    except Exception:  # noqa: BLE001 -- the list is not there: the attach will say why
+        pass
+
+
+async def _reopen_hung_tabs(hung: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """PLAN-AKINAKES-AGENTS 1b (2026-12-28): one hung tab kept her from the whole browser and she gave up. The way that
+    worked by hand: close it, open the same address again. Owner's word 2026-12-28: the person's own hung tabs too, not
+    only hers (in the log it was mostly his: SNC Arbiter, Claude, ChatGPT). A tab of hers keeps its label.
+    -> the hung tabs that could not be reopened."""
+    import aiohttp  # noqa: PLC0415
+
+    if not hung:
+        return hung
+    hers = {e.get("target"): label for label, e in remembered().items() if isinstance(e, dict) and e.get("target")}
+    try:
+        async with aiohttp.ClientSession(headers=_devtools()[1]) as http:
+            calls: list[tuple[str, dict[str, Any]]] = []
+            for t in hung:
+                calls.append(("Target.closeTarget", {"targetId": t["id"]}))
+                calls.append(("Target.createTarget", {"url": t.get("url") or "about:blank", "background": True}))
+            done = await _browser_calls(http, calls)
+        created = [r.get("targetId") if isinstance(r, dict) else None for r in done[1::2]]
+        for t, new in zip(hung, created):
+            label = hers.get(t["id"])
+            if label and new:
+                _remember(label, {**remembered().get(label, {}), "target": new})
+        log_event("plugin:appbrowser", "rocat_hung_tabs_reopened", labels=[hers.get(t["id"]) for t in hung],
+                  urls=[t.get("url", "")[:100] for t in hung])
+    except Exception as exc:  # noqa: BLE001 -- the browser would not: the caller reports the tabs as before
+        log_event("plugin:appbrowser", "rocat_hung_tabs_reopen_failed", error=str(exc)[:200])
+        return hung
+    return [t for t, new in zip(hung, created) if not new]
+
+
 async def browser(playwright: Any) -> Any:
-    global _browser, _browser_session, _failed
+    global _browser, _browser_session, _failed, _waiting_until
     async with _lock:
         if _browser is None or not _browser.is_connected():
             if _failed and time.monotonic() - _failed[0] < FAIL_MEMORY_S:
-                raise RuntimeError(_failed[1])
+                # Owner's word 2026-12-28 (PLAN-AKINAKES-AGENTS 1b): the pause after a failed attach stays, but a call in
+                # it must not come back with the same refusal at once -- that read as "cannot", and she gave up. The call
+                # waits out the pause (her turn is shown working all the while) and then really tries again.
+                wait = FAIL_MEMORY_S - (time.monotonic() - _failed[0])
+                log_event("plugin:appbrowser", "rocat_attach_waits_out_pause", wait_s=round(wait, 1))
+                _waiting_until = time.monotonic() + max(0.0, wait)
+                try:
+                    await asyncio.sleep(max(0.0, wait))
+                finally:
+                    _waiting_until = 0.0
             # no_defaults: nothing of Playwright's (downloads, emulation) is put on the person's own tabs.
-            try:
-                _browser = await playwright.chromium.connect_over_cdp(
+            async def attach() -> Any:
+                return await playwright.chromium.connect_over_cdp(
                     f"http://127.0.0.1:{os.environ['CAROLINE_ROCAT_CDP_PORT']}",
                     headers={"x-rocat-token": os.environ["CAROLINE_ROCAT_CDP_TOKEN"]}, no_defaults=True, timeout=await connect_timeout_ms())
+
+            await _wake_all()
+            try:
+                try:
+                    _browser = await attach()
+                except Exception:
+                    # a tab that does not answer is woken first (a tab behind others is frozen, not broken); only one
+                    # that is still silent then is closed and opened again; then one more try (PLAN-AKINAKES-AGENTS 1b)
+                    hung_now = await _hung_targets()
+                    if not hung_now:
+                        raise
+                    await _wake(hung_now)
+                    still = await _hung_targets()
+                    if still and len(await _reopen_hung_tabs(still)) == len(still):
+                        raise
+                    _browser = await attach()
             except Exception as exc:
-                hung = await _hung_tabs()
+                hung = [_tab_text(t) for t in await _hung_targets()]
                 why = ("RoCat is busy: these tabs did not answer in time (still loading or hung), so I cannot attach to the browser yet: "
                        + "; ".join(hung)) if hung else f"RoCat did not let me attach: {exc}"
+                why += ((" -- the silent tabs were already woken, and those still silent closed and opened again." if hung else "") + " This is temporary, not a refusal: "
+                        f"call again in {int(FAIL_MEMORY_S)} s or more and carry the task on; do not give it up.")
                 _failed = (time.monotonic(), why)
                 log_event("plugin:appbrowser", "rocat_attach_failed", hung=hung)
                 raise RuntimeError(why) from exc
@@ -281,10 +392,31 @@ async def keep_drawn(page: Page) -> None:
             pass
 
     session.on("Page.screencastFrame", lambda event: asyncio.ensure_future(ack(event)))
+    # A tab she works in is kept alive the way RoCat keeps the Ferret and Ilion tabs (FerretKeepAlive): focus emulation
+    # holds it "visible" for its page (the same capture hold, stay_hidden=false), so its timers are not throttled; and it
+    # is taken out of the frozen state it may have been put in behind other tabs.
+    try:
+        await session.send("Page.setWebLifecycleState", {"state": "active"})
+    except Exception:  # noqa: BLE001 -- not in a lifecycle state to set (a prerender): nothing to wake
+        pass
     await session.send("Emulation.setFocusEmulationEnabled", {"enabled": True})
     await session.send("Page.startScreencast", {"format": "jpeg", "quality": 1, "maxWidth": 64, "maxHeight": 64})
     _awake[page] = session
     page.once("close", lambda _page: _awake.pop(page, None))
+
+
+async def goto(page: Page, url: str) -> None:
+    """Opens an address and waits for the page to be there, not for its "load" event: a single-page app like Play Console
+    never settles within 30 s, and the timeout was reported as "cannot open" (PLAN-AKINAKES-AGENTS 1b, 2026-12-28, live:
+    she gave up on a page that was open and fine). A timeout with the page on its way to the address is not a failure."""
+    from playwright.async_api import TimeoutError as PlaywrightTimeout  # noqa: PLC0415
+
+    try:
+        await page.goto(url, wait_until="domcontentloaded")
+    except PlaywrightTimeout:
+        if not page.url or page.url == "about:blank":
+            raise
+        log_event("plugin:appbrowser", "goto_timeout_tolerated", url=url[:120], now_at=page.url[:120])
 
 
 async def open_tab(playwright: Any, label: str, url: str | None) -> Page:
@@ -314,7 +446,7 @@ async def open_tab(playwright: Any, label: str, url: str | None) -> Page:
         if page is None:
             raise RuntimeError(f"RoCat opened no tab for {label}")
     elif url:
-        await page.goto(url)
+        await goto(page, url)
     _hers.add(page)
     await keep_drawn(page)
     try:

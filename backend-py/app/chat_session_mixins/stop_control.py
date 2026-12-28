@@ -21,6 +21,8 @@ class StopControlMixin:
         durability.clear_pending_one_shot_followup(ws, tab)
         dropped_funds = len(getattr(self, "funds_blocked_queued_turns", None) or [])
         self.funds_blocked_queued_turns = []
+        dropped_funds += len(getattr(self, "login_blocked_queued_turns", None) or [])
+        self.login_blocked_queued_turns = []          # Stop means stop: nothing held for the login goes on later either
         dropped_parts = len(memory_advisor.take_split_parts(tab))
         stopped_background = 0
         try:

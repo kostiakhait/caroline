@@ -19,7 +19,7 @@ from pathlib import Path
 from typing import Any, Awaitable, Callable
 
 from fastapi import FastAPI, Request, WebSocket, WebSocketDisconnect
-from fastapi.responses import FileResponse, JSONResponse, Response
+from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, Response
 from pydantic import BaseModel
 
 from app import memory_turns
@@ -1188,12 +1188,15 @@ async def get_local_file(path: str, download: bool = False) -> Any:
     reads/writes anything on this machine's disk via its own tool
     implementations; this endpoint doesn't grant new access, only a new
     transport for content this process could already reach directly."""
-    file_path = file_download.resolve_path(path, WORKSPACE_DIR)
+    file_path = file_download.resolve_path(path, WORKSPACE_DIR, allow_dir=True)
     if file_path is None:
         recovered = _recover_mangled_local_path(path)
         if recovered is None:
             return JSONResponse({"ok": False, "error": f'No such file: "{path}"'}, status_code=404)
         file_path = recovered
+    if file_path.is_dir():
+        # 2026-12-28 (PLAN-AKINAKES-AGENTS 1в): a link to a folder lists it; it is never a download.
+        return HTMLResponse(file_download.list_folder_html(file_path, ""))
     mime, _ = mimetypes.guess_type(str(file_path))
     headers = {"Content-Disposition": f"attachment; filename*=UTF-8''{quote(file_path.name)}"} if download else None
     return Response(content=file_path.read_bytes(), media_type=mime or "application/octet-stream", headers=headers)
@@ -2915,7 +2918,7 @@ async def _handle_control_request_inner(
         if not path:
             return {"type": "control_response", "op": op, "ok": False, "stderr": "open_file requires path", "requestId": request_id}
         # a Linux absolute path loses its leading "/" to the file:/// link (see app/file_download.py)
-        path = str(file_download.resolve_path(path, WORKSPACE_DIR) or path)
+        path = str(file_download.resolve_path(path, WORKSPACE_DIR, allow_dir=True) or path)   # a folder opens in Explorer/Finder
         if not Path(path).exists():
             log_event("engine", "open_file_not_found", path=path)
             return {"type": "control_response", "op": op, "ok": False, "stderr": f"No such file: {path}", "requestId": request_id}

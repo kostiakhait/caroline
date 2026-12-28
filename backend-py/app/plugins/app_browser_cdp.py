@@ -270,8 +270,16 @@ async def press_key(cdp_port: int, key: str) -> str:
 
 async def evaluate(cdp_port: int, fn: str, ref: str | None = None) -> Any:
     page = await _get_page(cdp_port)
-    if ref:
-        result = await page.locator(_ref_selector(ref)).first.evaluate(fn)
-    else:
-        result = await page.evaluate(fn)
+    for attempt in (1, 2):
+        try:
+            if ref:
+                result = await page.locator(_ref_selector(ref)).first.evaluate(fn)
+            else:
+                result = await page.evaluate(fn)
+            break
+        except Exception as exc:  # noqa: BLE001
+            # The page navigated under the call (a single-page app does, right after a click): once more on the new page.
+            if attempt == 2 or "Execution context was destroyed" not in str(exc):
+                raise
+            await page.wait_for_load_state("domcontentloaded")
     return result if result is not None else None

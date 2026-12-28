@@ -23,7 +23,88 @@ def _is_bookkeeping_call(name: str) -> bool:
     return name.rsplit("__", 1)[-1] in _BOOKKEEPING_CALLS
 
 
+EXECUTOR_NARRATION_EVERY_S = 180.0    # a remark about her executors, after her turn is over, at most this often
+EXECUTOR_NARRATION_QUIET_S = 900.0    # ...and with nothing new from them, at most this often ("still on it")
+
+
+def executor_facts(running_tasks: dict[str, dict[str, Any]]) -> str:
+    """The narrator's only input about executors: what each was given, how long it runs, what it reported last."""
+    from app.agent_registry import _minutes_since
+
+    lines = []
+    for entry in sorted(running_tasks.values(), key=lambda e: e.get("launched_at") or ""):
+        line = f"Executor given: {(entry.get('description') or 'a background task').strip()}"
+        minutes = _minutes_since(entry.get("launched_at"))
+        if minutes is not None:
+            line += f"; running {minutes} min"
+        if entry.get("progress"):
+            line += f"; doing now: {entry['progress']}"
+        if entry.get("last_tool") and not _is_bookkeeping_call(entry["last_tool"]):
+            line += f" (last step: {entry['last_tool'].rsplit('__', 1)[-1]})"
+        lines.append(line)
+    return "\n".join(lines)
+
+
 class TextNarrationMixin:
+    async def _check_executor_narration(self) -> None:
+        """PLAN-AKINAKES-AGENTS section 1 (owner, 2026-12-28): her turn is over, the work she handed to executors goes
+        on -- the tab's narrator now and then says in a few words what they are doing, from what they report (the
+        SDK's task progress, agent_registry.progress). Never during a turn of hers (that is _check_progress_narration's),
+        never for a headless session, never twice for the same facts within EXECUTOR_NARRATION_QUIET_S."""
+        if self.ended or self.headless or self.turn_pending or self._inflight_active() or self.conn_state.get("kind") != "connected":
+            return
+        executors = self._running_executors()
+        if not executors:
+            self._executor_narration_facts = None
+            return
+        now = time.monotonic()
+        said_at = getattr(self, "_executor_narration_at", 0.0) or 0.0
+        if now - said_at < EXECUTOR_NARRATION_EVERY_S:
+            return
+        if self.last_visible_output_at is not None and now - self.last_visible_output_at < EXECUTOR_NARRATION_EVERY_S:
+            return
+        facts = executor_facts(executors)
+        # the minutes change every minute: "nothing new" compares what they were given and are doing, not how long
+        same = re.sub(r"; running \d+ min", "", facts) == re.sub(r"; running \d+ min", "", getattr(self, "_executor_narration_facts", None) or "")
+        if same and now - said_at < EXECUTOR_NARRATION_QUIET_S:
+            return
+        self._executor_narration_at = now           # claimed before the network call: a failure waits its turn too
+        self._executor_narration_facts = facts
+        from app.plugins.voice_api import fix_gender, generate_progress_comment
+
+        remarks = getattr(self, "_executor_remarks", None) or []
+        try:
+            comment = await generate_progress_comment(
+                "", current_language_name(self.tab_id), timeout=NARRATION_NETWORK_TIMEOUT_S,
+                gender=get_persona_gender(self.workspace_dir),
+                activity="Her own reply is already given; the work below goes on in the background, done by executors she started.\n"
+                         + facts + ("\nNothing new since the previous remark: say they are still on it." if same else ""),
+                task=self._narration_task(), addressee_gender=get_owner_profile(self.workspace_dir).gender,
+                already_said=list(remarks[-5:]), retries=1,
+                **({"model": aux_models.narrator()} if aux_models.narrator() else {}),
+            )
+            if comment:
+                comment = await fix_gender(comment, get_persona_gender(self.workspace_dir), timeout=12.0)
+        except Exception as exc:  # noqa: BLE001 -- a cosmetic remark never breaks the tick
+            log_event("engine", "executor_narration_failed", tab_id=self.tab_id, error=str(exc))
+            return
+        if not comment or _NO_UPDATE_SENTINEL in comment or _is_silent_reply_paraphrase(comment):
+            return
+        # a turn of hers may have started meanwhile: then the remark is stale, her own narrator speaks
+        if self.ended or self.turn_pending or self._inflight_active() or not self._running_executors():
+            log_event("engine", "executor_narration_dropped_stale", tab_id=self.tab_id)
+            return
+        self._executor_remarks = (remarks + [comment])[-20:]
+        self.last_visible_output_at = time.monotonic()
+        self.pending_interim_notes.append(comment)   # what the user saw is something she knows she said
+        log_event("engine", "executor_narration_sent", tab_id=self.tab_id, comment=comment, executors=len(executors))
+        await self.send({
+            "type": "sdk_message", "isVoice": False, "isNarration": True, "isExecutorNarration": True,
+            "message": {"type": "assistant",
+                        "message": {"role": "assistant", "content": [{"type": "text", "text": comment}], "model": None, "stop_reason": None},
+                        "session_id": None, "parent_tool_use_id": None},
+        })
+
     def _narration_action_facts(self) -> str | None:
         """The only input the progress narrator is allowed to see: which
         actions are running right now and which finished this turn (ok or

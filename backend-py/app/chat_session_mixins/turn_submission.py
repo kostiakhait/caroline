@@ -62,6 +62,13 @@ class TurnSubmissionMixin:
             self.funds_blocked_queued_turns.append({"text": text, "attachments": attachments, "is_real_user": is_real_user, "is_voice": is_voice, "pending_text": pending_text})
             asyncio.create_task(self._publish_status())
             return
+        # The Claude login is gone (PLAN-AKINAKES-AGENTS 1a): the message waits with the broken turn and goes on by itself
+        # once the login works again. A new message is also a reason to look at the login right now.
+        if self._login_blocked():
+            self._hold_for_login({"text": text, "attachments": attachments, "is_real_user": is_real_user, "is_voice": is_voice, "pending_text": pending_text})
+            asyncio.create_task(self._publish_status())
+            asyncio.create_task(self._check_login_restored(force=True))
+            return
         if is_real_user and self._stop_note_pending:
             # Delivered by _push_message as its own, machine-marked block --
             # not glued into the user's words, so language detection and the

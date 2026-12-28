@@ -343,6 +343,12 @@ class ChatSession(
         # status notices the reason clear (sw_api.py's own probe loop is
         # what makes that happen at all while everything else is paused).
         self.funds_blocked_queued_turns: list[dict[str, Any]] = []
+        # The turn the lost Claude login broke, and every message that came after it (PLAN-AKINAKES-AGENTS section 1a,
+        # owner 2026-12-28): it used to be thrown away, nothing came back after signing in again. Held here and handed
+        # back by _resume_after_login() once the login works again -- the engine is restarted and they go on by themselves.
+        self.login_blocked_queued_turns: list[dict[str, Any]] = []
+        self._login_probe_at = 0.0
+        self._login_probe_running = False
 
         # activity / hang tracking
         self.last_activity = time.monotonic()

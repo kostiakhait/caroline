@@ -1087,6 +1087,8 @@ class EngineLifecycleMixin:
                         not_logged_in = next((t for t in text_blocks if NOT_LOGGED_IN_PATTERN.search(t)), None)
                         if not_logged_in:
                             log_event("engine", "not_logged_in_suppressed", tab_id=self.tab_id)
+                            # Kept, not thrown away (PLAN-AKINAKES-AGENTS 1a): handed back by _resume_after_login.
+                            self._hold_broken_turn_for_login()
                             # Bug fix (2026-09-12): unlike its two siblings just above
                             # (prompt_too_long, tool_concurrency), this branch used to just
                             # log and swallow the turn -- carolineStatus was left at

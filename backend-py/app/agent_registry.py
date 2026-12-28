@@ -118,8 +118,50 @@ def finish(workspace_dir: str, tab_id: str, task_id: str, status: str | None = N
     return True
 
 
+def progress(workspace_dir: str, tab_id: str, task_id: str, description: str | None, last_tool: str | None) -> bool:
+    """What a running executor is doing now (the SDK's TaskProgressMessage): for the narrator of its tab
+    (PLAN-AKINAKES-AGENTS section 1). Only a change is written; False when nothing changed or the task is not running."""
+    with _lock:
+        data = _load(workspace_dir, tab_id)
+        entry = data["running"].get(task_id)
+        if entry is None:
+            return False
+        new = {"progress": (description or "").strip()[:300] or entry.get("progress"), "last_tool": last_tool or entry.get("last_tool")}
+        if all(entry.get(k) == v for k, v in new.items()):
+            return False
+        entry.update(new)
+        entry["progress_at"] = datetime.now(timezone.utc).isoformat(timespec="seconds").replace("+00:00", "Z")
+        _save(workspace_dir, tab_id, data)
+    return True
+
+
 def running(workspace_dir: str, tab_id: str) -> dict[str, dict[str, Any]]:
     return _load(workspace_dir, tab_id)["running"]
+
+
+def _minutes_since(iso: str | None, now: datetime | None = None) -> int | None:
+    try:
+        started = datetime.fromisoformat((iso or "").replace("Z", "+00:00"))
+    except ValueError:
+        return None
+    return max(0, int(((now or datetime.now(timezone.utc)) - started).total_seconds() // 60))
+
+
+def executors_text(running_tasks: dict[str, dict[str, Any]], now: datetime | None = None) -> str:
+    """The status-bar line of a tab whose executors work after her turn is over (PLAN-AKINAKES-AGENTS section 1):
+    "Executor: <description>, 12 min"; several: the longest running first, then "+N more"."""
+    if not running_tasks:
+        return ""
+    items = sorted(running_tasks.values(), key=lambda e: e.get("launched_at") or "")
+    first = items[0]
+    desc = (first.get("description") or "background task").strip()
+    if len(desc) > 60:
+        desc = desc[:59].rstrip() + "…"
+    minutes = _minutes_since(first.get("launched_at"), now)
+    text = f"Executor: {desc}" + (f", {minutes} min" if minutes is not None else "")
+    if len(items) > 1:
+        text += f" (+{len(items) - 1} more)"
+    return text
 
 
 def mark_running_as_lost(workspace_dir: str, tab_id: str) -> list[dict[str, Any]]:

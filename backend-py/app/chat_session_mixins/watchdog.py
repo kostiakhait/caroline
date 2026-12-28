@@ -3,6 +3,7 @@ from __future__ import annotations
 from app.chat_session_shared import *  # noqa: F401,F403 -- see that module's own header
 from app import aux_models, sw_codex
 from app.product_role import turn_ceiling_applies
+from claude_agent_sdk import TaskProgressMessage
 
 
 class WatchdogMixin:
@@ -33,12 +34,15 @@ class WatchdogMixin:
                     await self._check_hang()
                     self._check_user_wait_nudge()
                     await self._check_progress_narration()
+                    await self._check_executor_narration()   # her turn is over, her executors still work
                     self._check_forced_compaction()
                     self._check_compaction_stuck()
                     # edition:cut claude-openai engine switch
                     self._check_deferred_engine_switch()
                     # edition:end
                     self._check_funds_exhaustion_status()
+                    if self._login_blocked():              # signed in again: the held turns go on by themselves
+                        asyncio.create_task(self._check_login_restored())   # its own task: `claude auth status` may take seconds
                     self._publish_status_if_changed()      # a status that changed by itself (an in-flight message went stale)
                 except asyncio.CancelledError:
                     raise
@@ -149,6 +153,10 @@ class WatchdogMixin:
                         self.inject_proactive(notification_text, suppress_narration=True)
             elif isinstance(message, TaskUpdatedMessage) and (message.status or (message.patch or {}).get("status")) in TERMINAL_TASK_STATUSES:
                 agent_registry.finish(self.workspace_dir, self.tab_id, message.task_id, message.status or (message.patch or {}).get("status"))
+            elif isinstance(message, TaskProgressMessage):
+                agent_registry.progress(self.workspace_dir, self.tab_id, message.task_id, message.description, message.last_tool_name)
+            if isinstance(message, (TaskStartedMessage, TaskNotificationMessage, TaskUpdatedMessage)):
+                self._publish_status_if_changed()   # an executor came or went: the lamp says so at once, not at the next tick
         except Exception as exc:
             log_event("engine", "track_background_tasks_failed", tab_id=self.tab_id, error=str(exc))
     def _tell_model_agents_were_lost(self, lost: list[dict[str, Any]]) -> None:

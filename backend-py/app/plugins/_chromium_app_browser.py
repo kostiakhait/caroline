@@ -137,7 +137,7 @@ async def _launch(label: str, url: str | None, headless: bool, on_screen: bool =
     context = await pw.chromium.launch_persistent_context(str(profile_dir), args=args, **options)
     page = context.pages[0] if context.pages else await context.new_page()
     if headless and url:
-        await page.goto(url)
+        await rocat.goto(page, url)
     window = _Window(label, context, page, port, headless)
     if not headless:
         try:
@@ -184,7 +184,7 @@ async def _open_window(label: str, url: str | None, headless: bool | None = None
         if not want and on_screen is not None and on_screen != existing.on_screen:
             await _place(existing, on_screen)   # None leaves it where it is: the person may be using it
         if url:
-            await existing.page.goto(url)
+            await rocat.goto(existing.page, url)
         return existing
     if existing is not None:
         # The other mode: the profile folder is released first, then reopened at the same page.
@@ -207,7 +207,7 @@ async def _open_tab(label: str, url: str | None, headless: bool, on_screen: bool
         # app_browser_cdp works on this very tab under the window's stand-in port.
         cdp._cache[existing.port] = cdp._Cached(page.context.browser, page)
     elif url:
-        await existing.page.goto(url)
+        await rocat.goto(existing.page, url)
         await rocat.note(label, existing.page)
     existing.headless = _modes[label] = headless
     if on_screen and not headless:
