@@ -1886,7 +1886,13 @@ _CLAUDE_ATTEMPT_QUESTION_RULE = (
     "go on\" -- is NOT finished when the facts above do not show the attempt itself. The task is the work, not a "
     "statement that its result is unknown or a reason for not doing it. Only a failure the facts above show (the tool "
     "that does the work was called and returned an error, a service down, a usage cap) makes such a reply finished; "
-    "an excuse the facts do not back is never OK. Escalate it."
+    "an excuse the facts do not back is never OK. Escalate it. "
+    # Owner's rule 2026-12-28 (PLAN-AKINAKES-AGENTS 1g): any task not blocked by an unsolvable problem is carried to its end.
+    "THE OWNER'S RULE: a task is blocked ONLY by (1) a decision or a secret only the user can give, (2) a usage cap or a "
+    "service that is down, (3) an action with legal or money consequences that was not permitted. Anything else goes on. "
+    "So a reply that reports a finished step and lists the steps still to do, or asks which of them to do first, or asks "
+    "what the request, the plan or the user's earlier words already settle, is NOT finished even when tool calls were "
+    "made: escalate it and name the next step."
 )
 
 

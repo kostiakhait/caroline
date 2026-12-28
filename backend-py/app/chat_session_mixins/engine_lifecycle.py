@@ -1481,8 +1481,16 @@ class EngineLifecycleMixin:
                                     self.resumed_answer_nudges = 0
                             if resumed_nudged:
                                 pass
-                            elif error_result:
+                            elif error_result and (self.conn_state.get("kind") in ("limited", "billing_blocked", "not_logged_in", "auth_failed")
+                                                   or not (was_real_user_turn or was_task_turn)):
+                                # a cap, a provider refusal or a lost sign-in holds the turn: its own retry goes on
                                 log_event("engine", "post_turn_completion_check_skipped_error_result", tab_id=self.tab_id)
+                            elif error_result:
+                                # Owner's rule 2026-12-28 (PLAN-AKINAKES-AGENTS 1g): a turn of the owner's request cut off by an
+                                # error that is no block (a hang force-close, an error during execution) is checked like any other
+                                # and goes on if the work is not done.
+                                log_event("engine", "post_turn_completion_check_after_error_result", tab_id=self.tab_id)
+                                self._fire_post_turn_completion_check()
                             elif was_real_user_turn or was_task_turn or (was_awaiting_post_turn_check_reply and self.turn_saw_any_visible_text):
                                 self._fire_post_turn_completion_check()
                             elif not was_awaiting_post_turn_check_reply and not self.turn_saw_any_visible_text:
