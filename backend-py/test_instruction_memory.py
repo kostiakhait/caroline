@@ -1,6 +1,4 @@
-"""Instruction memory: priority + LFU eviction, repeats, caps, rendering."""
-
-import time
+"""Instruction memory: nothing is pushed out or cut, two tiers (in full / by topic), repeats, rendering."""
 
 from app import instruction_memory as im
 
@@ -23,51 +21,43 @@ def test_repeat_is_not_duplicated_and_raises_rank(tmp_path):
     assert len(im.load_instructions(str(tmp_path))) == 1
 
 
-def test_eviction_is_by_priority_then_lfu_then_recency(tmp_path, monkeypatch):
-    monkeypatch.setattr(im, "MAX_ITEMS", 3)
+def test_nothing_is_ever_pushed_out(tmp_path):
     ws = str(tmp_path)
-    hard, _, _ = im.add_instruction(ws, "hard rule", 5)
-    rarely, _, _ = im.add_instruction(ws, "normal rarely used", 3)
-    often, _, _ = im.add_instruction(ws, "normal often used", 3)
-    for _ in range(4):
-        im.mark_applied(ws, often.id)
-    new, evicted, _ = im.add_instruction(ws, "another normal", 3)
-    # same priority as the others: the least used of the priority-3 entries goes -- "new" has 1 use, as
-    # does "rarely", and "rarely" is older, so it goes
-    assert [e.id for e in evicted] == [rarely.id]
-    ids = {i.id for i in im.load_instructions(ws)}
-    assert ids == {hard.id, often.id, new.id}
+    ids = []
+    for n in range(80):
+        item, evicted, _ = im.add_instruction(ws, f"rule number {n} " + "x" * 600, 1 + n % 5)
+        assert evicted == []
+        ids.append(item.id)
+    stored = im.load_instructions(ws)
+    assert {i.id for i in stored} == set(ids)
+    assert all(len(i.text) > 600 for i in stored)          # no text is cut either
 
 
-def test_high_priority_survives_a_flood_of_low_ones(tmp_path, monkeypatch):
-    monkeypatch.setattr(im, "MAX_ITEMS", 3)
+def test_high_priority_in_full_the_rest_as_a_reminder(tmp_path):
     ws = str(tmp_path)
-    hard, _, _ = im.add_instruction(ws, "hard rule", 5)
-    for n in range(10):
-        im.add_instruction(ws, f"mild preference {n}", 1)
-        time.sleep(0.001)
+    hard, _, _ = im.add_instruction(ws, "Never write to the yacht group", 5)
+    mild, _, _ = im.add_instruction(ws, "Prefer short answers when summarising the weekly mail digest for the owner", 2)
+    text = im.instruction_memory_system_prompt_clause(ws)
+    assert "Never write to the yacht group" in text and f"({hard.id})" in text
+    assert "Prefer short answers when summarising the weekly mail digest for the owner" not in text   # not in full
+    assert f"({mild.id}) Prefer short answers when summarising the weekly ..." in text            # the topic is
+    assert "1 more standing instructions" in text and "instruction_list" in text
+
+
+def test_only_low_priority_still_gives_the_reminder(tmp_path):
+    ws = str(tmp_path)
+    im.add_instruction(ws, "Mind the plant", 1)
+    text = im.instruction_memory_system_prompt_clause(ws)
+    assert "Standing instructions from your owner" not in text and "Mind the plant" in text
+
+
+def test_find_by_topic_words(tmp_path):
+    ws = str(tmp_path)
+    a, _, _ = im.add_instruction(ws, "Never report LinkedIn job alerts", 2)
+    im.add_instruction(ws, "Always write dates in ISO form", 2)
     items = im.load_instructions(ws)
-    assert len(items) == 3 and hard.id in {i.id for i in items}
-
-
-def test_new_low_entry_into_full_higher_store_is_reported_as_dropped(tmp_path, monkeypatch):
-    monkeypatch.setattr(im, "MAX_ITEMS", 2)
-    ws = str(tmp_path)
-    im.add_instruction(ws, "one", 5)
-    im.add_instruction(ws, "two", 5)
-    item, evicted, _ = im.add_instruction(ws, "three", 1)
-    assert [e.id for e in evicted] == [item.id]
-    assert len(im.load_instructions(ws)) == 2
-
-
-def test_char_budget_evicts_lowest_first(tmp_path, monkeypatch):
-    monkeypatch.setattr(im, "MAX_TOTAL_CHARS", 400)
-    ws = str(tmp_path)
-    keep, _, _ = im.add_instruction(ws, "k" * 100, 5)
-    for n in range(6):
-        im.add_instruction(ws, f"{n}" + "x" * 100, 2)
-    assert len("\n".join(im._render_lines(im.load_instructions(ws)))) <= 400
-    assert keep.id in {i.id for i in im.load_instructions(ws)}
+    assert [i.id for i in im.find(items, "linkedin alerts")] == [a.id]
+    assert len(im.find(items, "")) == 2 and im.find(items, "yacht") == []
 
 
 def test_forget_and_applied(tmp_path):
@@ -78,9 +68,9 @@ def test_forget_and_applied(tmp_path):
     assert im.forget_instruction(ws, item.id) and not im.forget_instruction(ws, item.id)
 
 
-def test_text_is_capped_and_empty_rejected(tmp_path):
+def test_empty_rejected_and_long_text_kept_whole(tmp_path):
     item, _, _ = im.add_instruction(str(tmp_path), "z" * 5000)
-    assert len(item.text) == im.MAX_ITEM_CHARS
+    assert len(item.text) == 5000
     try:
         im.add_instruction(str(tmp_path), "   ")
         assert False

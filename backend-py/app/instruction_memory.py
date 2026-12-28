@@ -4,17 +4,19 @@ turn, not found only when a memory search happens to surface it.
 
 Why not save_info: that memory is a remote store read through a per-message search; a standing rule
 that the search does not return in time is a rule the model never saw (seen live, 2026-10-26: she kept
-volunteering findings the owner had not asked for). The prompt block is always-on, so it must stay
-small -- same reasoning as working_memory.py / owner_profile.py (the --append-system-prompt length
-overflow) -- and a bounded block needs a rule for what goes when it is full.
+volunteering findings the owner had not asked for).
 
-Eviction (explicit instruction, 2026-10-26: "вытесняла по важности и LFU"): an entry is ranked by
-(priority, use_count, last_used_at) and the lowest rank goes first -- importance decides, then how
-often the instruction has really been used (LFU), then how recently. Priority is 1 (a preference) to
-5 (a hard rule, evicted only after everything below it). use_count rises when the owner states the same
-instruction again (saying it twice is a signal) and when the model reports having applied it
-(instruction_applied); merely being injected into a prompt does not count, or every entry would count
-the same.
+No quantitative limit of any kind (owner's order 2026-12-29, after rules had been silently pushed out of a list of 30
+entries / 3000 characters, and rule texts cut at 400 characters: "Все количественные ограничения должны быть
+согласованы со мной"): nothing is evicted, nothing is cut, and any limit introduced later must be agreed with him.
+Two tiers instead, so that the prompt stays short without losing a rule: a rule of priority ALWAYS_PRIORITY (4) or
+more is in the prompt in full on every turn; a rule below that is kept in full too, but the prompt carries only a
+reminder that such rules exist and on which topics, and the model asks for the full text with instruction_list(query)
+when a topic comes up.
+
+Priority is 1 (a preference) to 5 (a hard rule). use_count rises when the owner states the same instruction again
+(saying it twice is a signal) and when the model reports having applied it (instruction_applied); it orders the
+rules within a tier, it never removes one.
 
 Local JSON in the workspace dir, same pattern as working_memory.py.
 """
@@ -31,9 +33,8 @@ from pathlib import Path
 MIN_PRIORITY = 1
 MAX_PRIORITY = 5
 DEFAULT_PRIORITY = 3
-MAX_ITEMS = 30
-MAX_TOTAL_CHARS = 3000
-MAX_ITEM_CHARS = 400
+ALWAYS_PRIORITY = 4      # this priority and above: in the prompt in full on every turn; below: a reminder only
+TOPIC_WORDS = 7          # the words of a low-priority rule that name its topic in the prompt's reminder
 
 
 @dataclass
@@ -82,35 +83,45 @@ def _save(workspace_dir: str, items: list[Instruction]) -> None:
         state_sync.changed(workspace_dir, "rules")
 
 
-def _eviction_rank(item: Instruction) -> tuple[int, int, float]:
-    """Lower sorts first = evicted first."""
-    return (item.priority, item.use_count, item.last_used_at)
+def _order(items: list[Instruction]) -> list[Instruction]:
+    return sorted(items, key=lambda i: (-i.priority, -i.use_count, -i.last_used_at))
 
 
 def _render_lines(items: list[Instruction]) -> list[str]:
-    return [f"- [{i.priority}] ({i.id}) {i.text}" for i in sorted(items, key=lambda i: (-i.priority, -i.use_count, -i.last_used_at))]
+    return [f"- [{i.priority}] ({i.id}) {i.text}" for i in _order(items)]
+
+
+def topic_of(item: Instruction) -> str:
+    words = item.text.split()
+    return " ".join(words[:TOPIC_WORDS]) + (" ..." if len(words) > TOPIC_WORDS else "")
 
 
 def render(items: list[Instruction]) -> str:
     if not items:
         return ""
+    always = [i for i in items if i.priority >= ALWAYS_PRIORITY]
+    rest = [i for i in items if i.priority < ALWAYS_PRIORITY]
     header = (
         "Standing instructions from your owner. They outrank your own judgement about what would be helpful, "
         "and apply on every turn until the owner changes them (the number is the priority, 5 = hard rule; "
         "the id is for instruction_forget/instruction_applied). Do not mention this list unless asked:"
     )
-    return header + "\n" + "\n".join(_render_lines(items))
+    parts = [header + "\n" + "\n".join(_render_lines(always))] if always else []
+    if rest:
+        topics = "\n".join(f"- ({i.id}) {topic_of(i)}" for i in _order(rest))
+        parts.append(
+            f"There are {len(rest)} more standing instructions of the owner, of lower priority, not shown in full here. "
+            "They bind you just the same. When a matter below comes up in what you are about to do, call "
+            "instruction_list with a word of the topic (or with nothing, for all of them), read them, and follow them. "
+            "Topics:\n" + topics
+        )
+    return "\n\n".join(parts)
 
 
-def _evict(items: list[Instruction]) -> list[Instruction]:
-    """Trims in place; returns what was evicted."""
-    evicted: list[Instruction] = []
-    # The budget is the entries themselves; the fixed header is not theirs to pay for.
-    while items and (len(items) > MAX_ITEMS or len("\n".join(_render_lines(items))) > MAX_TOTAL_CHARS):
-        worst = min(items, key=_eviction_rank)
-        items.remove(worst)
-        evicted.append(worst)
-    return evicted
+def find(items: list[Instruction], query: str) -> list[Instruction]:
+    """The rules whose text holds every word of `query` (no query: all of them)."""
+    words = [w for w in re.split(r"\W+", (query or "").casefold()) if w]
+    return [i for i in _order(items) if all(w in i.text.casefold() for w in words)]
 
 
 def _normalized(text: str) -> str:
@@ -126,12 +137,13 @@ def clamp_priority(value: object) -> int:
 
 def add_instruction(workspace_dir: str, text: str, priority: object = None, same_as: str | None = None,
                     merged: bool = False) -> tuple[Instruction, list[Instruction], bool]:
-    """Returns (the stored instruction, whatever it pushed out, whether it was already there). The
+    """Returns (the stored instruction, what it pushed out -- always [], nothing is ever pushed out --, whether it was
+    already there). The
     same instruction stated again (same text up to case/punctuation) is not duplicated: its use_count
     rises and its priority becomes the higher of the two. `same_as`: the id of a stored one that says this in
     other words (judged by the caller); it counts as the same. `merged`: `text` is the one instruction that holds both
     (memory.formulate), and it replaces the stored wording."""
-    text = " ".join((text or "").split())[:MAX_ITEM_CHARS]
+    text = " ".join((text or "").split())
     if not text:
         raise ValueError("An instruction needs text.")
     prio = clamp_priority(priority) if priority is not None else None
@@ -154,9 +166,8 @@ def add_instruction(workspace_dir: str, text: str, priority: object = None, same
         )
         items.append(item)
         repeated = False
-    evicted = _evict(items)
     _save(workspace_dir, items)
-    return item, evicted, repeated  # `item` itself is in `evicted` when a full store of higher ranks pushed it out
+    return item, [], repeated
 
 
 def mark_applied(workspace_dir: str, instruction_id: str) -> Instruction | None:
