@@ -380,6 +380,10 @@ NARRATION_NETWORK_TIMEOUT_S = 45.0
 # more chances to land a comment.
 NARRATION_FAILURE_RETRY_S = 8.0
 
+# How much earlier than the interval a progress remark is started before the first one of a session has been timed:
+# making one took 15-50 s live (2026-12-28). Then it follows how long the remarks really take (narration_text.py).
+NARRATION_DEFAULT_LEAD_S = 20.0
+
 # Voice narration (2026-10-09), per explicit instruction ("непрерывный диалог, чтобы
 # реплики не накладывались одна на другую, но при этом между ними не было значимых
 # пауз. И чтобы они были осмысленными"): for an sw-mode VOICE turn (TTS or Visual
@@ -2060,6 +2064,7 @@ __all__ = [
     'NARRATION_GENERATION_RETRY_ATTEMPTS',
     'NARRATION_NETWORK_TIMEOUT_S',
     'NARRATION_FAILURE_RETRY_S',
+    'NARRATION_DEFAULT_LEAD_S',
     'VOICE_NARRATION_TICK_S',
     'VOICE_NARRATION_STALE_REPEAT_WINDOW',
     'VOICE_NARRATION_FILLER_AFTER_S',

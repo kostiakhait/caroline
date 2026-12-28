@@ -318,7 +318,12 @@ class TextNarrationMixin:
         now = time.monotonic()
         from app import owner_settings
         interval_s = float(owner_settings.get(self.workspace_dir, "narration.progress_every_seconds"))
-        if self.last_visible_output_at is not None and now - self.last_visible_output_at < interval_s:
+        # The remark is made (generated, reviewed, translated, its gender fixed) in 15-50 s; started only once the minute
+        # was up, it landed every 80-113 s and told what she had done half a minute to a minute before (2026-12-28, live,
+        # tab 5: «Доходят с большим опозданием»). It is started that much earlier now, by how long the last one took, so
+        # it lands at the minute; never earlier than half the interval.
+        lead_s = min(max(float(getattr(self, "_narration_lead_s", NARRATION_DEFAULT_LEAD_S)), 0.0), interval_s / 2)
+        if self.last_visible_output_at is not None and now - self.last_visible_output_at < interval_s - lead_s:
             return
         # Bug fix (2026-09-22): a fully-failed attempt (see below) gets
         # its own short cooldown instead of re-passing the main 60s gate
@@ -414,6 +419,7 @@ class TextNarrationMixin:
             return None
 
         comment: str | None = None
+        making_started = time.monotonic()
         for attempt in range(1, NARRATION_GENERATION_RETRY_ATTEMPTS + 1):
             if _stale():
                 break
@@ -531,6 +537,10 @@ class TextNarrationMixin:
         # one armed a block on the sw test box -- "a new recipient needs approval",
         # in the middle of a send the user had ordered -- that stopped the turn at
         # its next send. Real answers and the user's own messages still re-check.
+        took_s = time.monotonic() - making_started
+        self._narration_lead_s = (float(getattr(self, "_narration_lead_s", NARRATION_DEFAULT_LEAD_S)) + took_s) / 2
+        log_event("engine", "progress_narration_made", tab_id=self.tab_id, took_s=round(took_s, 1),
+                  lead_s=round(self._narration_lead_s, 1))
         await self._send_narration_remark(comment)
     async def _send_narration_remark(self, comment: str, audio_base64: str | None = None, filler: bool = False) -> None:
         """Shows one narration remark -- shared by the 60s path above and the voice
