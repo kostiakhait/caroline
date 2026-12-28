@@ -122,7 +122,7 @@ class Plugin:
     always_loaded: bool = False
 
 
-def _envelope_to_mcp_response(envelope: dict[str, Any]) -> dict[str, Any]:
+def _envelope_to_mcp_response(envelope: dict[str, Any], tool: str = "", call_key: str | None = None) -> dict[str, Any]:
     """Renders dispatch()'s {operation_id, status, result/error} envelope
     into a real MCP tool response ({content: [...], isError?: bool}). A
     handler's own `result` MAY already be MCP-content-shaped (a dict with a
@@ -151,7 +151,11 @@ def _envelope_to_mcp_response(envelope: dict[str, Any]) -> dict[str, Any]:
         return {"content": blocks, **({"isError": True} if result.get("is_error") else {})}
     # Pictures anywhere else in a result (a data: URL, a nested image field) go as image blocks, never as text.
     text_envelope, images = split_media(envelope)
-    return {"content": [{"type": "text", "text": str(text_envelope)}, *images]}
+    from app import tool_output
+    from app.workspace_dir import WORKSPACE_DIR
+    from app.session_context import get_tab_id
+    text = tool_output.render(text_envelope, tool, WORKSPACE_DIR, call_key=call_key if status == "done" else None, tab_id=get_tab_id())
+    return {"content": [{"type": "text", "text": text}, *images]}
 
 
 def explain_missing_parameter(envelope: dict[str, Any], plugin_tool: PluginTool, args: dict[str, Any]) -> dict[str, Any]:
@@ -185,7 +189,8 @@ def wrap_tool(plugin_name: str, plugin_tool: PluginTool) -> SdkMcpTool[Any]:
             args = {**{k: None for k in left_out_ok}, **args}  # what a model passing null would have sent
         envelope = explain_missing_parameter(
             await dispatch(plugin_name, plugin_tool.name, plugin_tool.handler, args, plugin_tool=plugin_tool), plugin_tool, args)
-        response = _envelope_to_mcp_response(envelope)
+        call_key = f"{plugin_tool.name} {json.dumps(args, ensure_ascii=False, sort_keys=True, default=str)}"
+        response = _envelope_to_mcp_response(envelope, plugin_tool.name, call_key)
         if envelope.get("memory_note"):
             response["content"] = list(response["content"]) + [{"type": "text", "text": envelope["memory_note"]}]
         return response

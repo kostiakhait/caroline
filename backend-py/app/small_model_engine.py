@@ -191,6 +191,8 @@ def _resolve_camerlengo_dir() -> Path | None:
     return None
 
 
+from app import aux_models as _aux_models
+
 camerlengo_ai: Any = None
 _camerlengo_dir = _resolve_camerlengo_dir()
 if _camerlengo_dir is None:
@@ -1871,14 +1873,26 @@ _CLAUDE_ATTEMPT_QUESTION_RULE = (
     "something over is finished once answered, saved or discussed in words: a reply that does no further work "
     "is OK, and a reply that does MORE than was asked (sends or drafts a message nobody asked for, takes up other "
     "tasks) is not. A task that is blocked outside the assistant's reach (a service down, a usage cap) and says so "
-    "plainly is OK as it stands too. A reply that says something could not be found, opened or reached is NOT "
+    "plainly is OK as it stands too, when the facts above show the block. A reply that says something could not be found, opened or reached is NOT "
     "finished when the facts above show only a fetch or search that was refused or failed (an HTTP error, a robot "
     "check, an empty page, a timeout) and no attempt to look in the user's browser (open_app_browser, "
     "app_browser_navigate): a refused automated request does not show the thing is absent. Escalate it. "
     "Likewise a reply that says something cannot be done because the assistant's own tools have no function for it "
     "(\"my tools for X have no way to ...\") is NOT finished when the facts above show no attempt to do it through the "
     "service itself -- its web interface in the user's browser (open_app_browser, app_browser_navigate), its help or "
-    "API, other tools: a missing tool does not show the service cannot do it. Escalate it."
+    "API, other tools: a missing tool does not show the service cannot do it. Escalate it. "
+    "AN EXCUSE INSTEAD OF THE ACTION IS FORBIDDEN: a reply that explains why the work was not done -- that the assistant "
+    "cannot confirm or verify something, has no fresh information, does not know, could not, \"there was nothing to "
+    "go on\" -- is NOT finished when the facts above do not show the attempt itself. The task is the work, not a "
+    "statement that its result is unknown or a reason for not doing it. Only a failure the facts above show (the tool "
+    "that does the work was called and returned an error, a service down, a usage cap) makes such a reply finished; "
+    "an excuse the facts do not back is never OK. Escalate it. "
+    # Owner's rule 2026-12-28 (PLAN-AKINAKES-AGENTS 1g): any task not blocked by an unsolvable problem is carried to its end.
+    "THE OWNER'S RULE: a task is blocked ONLY by (1) a decision or a secret only the user can give, (2) a usage cap or a "
+    "service that is down, (3) an action with legal or money consequences that was not permitted. Anything else goes on. "
+    "So a reply that reports a finished step and lists the steps still to do, or asks which of them to do first, or asks "
+    "what the request, the plan or the user's earlier words already settle, is NOT finished even when tool calls were "
+    "made: escalate it and name the next step."
 )
 
 
@@ -2315,6 +2329,7 @@ CLAUDE_ATTEMPT_VERDICT_TIMEOUT_S = 60.0
 
 async def verify_claude_attempt(
     user_text: str, candidate_text: str, trace: list[str], can_escalate: bool, tab_id: str, recent_dialogue: str = "",
+    model: str | None = None, can_retry: bool = False,
 ) -> tuple[str, str]:
     """The same verifier a cascade tier's answer goes through (run_verifier/verify_candidate in
     run_small_model_turn), asked about one attempt of a Claude tab's model ladder
@@ -2324,10 +2339,22 @@ async def verify_claude_attempt(
     no answer, an error or a timeout all mean "done", exactly as the cascade's own verifier
     falls back to its candidate. The reply is never rewritten here; a correction found by the
     verifier is a reason to escalate, not text to send."""
+    action, note, _certain = await verify_claude_attempt_certain(
+        user_text, candidate_text, trace, can_escalate, tab_id, recent_dialogue, model, can_retry)
+    return action, note
+
+
+async def verify_claude_attempt_certain(
+    user_text: str, candidate_text: str, trace: list[str], can_escalate: bool, tab_id: str, recent_dialogue: str = "",
+    model: str | None = None, can_retry: bool = False,
+) -> tuple[str, str, bool]:
+    """verify_claude_attempt, and whether the verifier itself said the work is finished (True only for its explicit OK:
+    no key, no answer, an error, a timeout or an unreadable reply are "done" too, but nobody judged the work done). What
+    ends the task's own things (her working tabs, 2026-12-25) waits for the certain "done"."""
     try:
         ai = await _model_ai()
         if ai is None:
-            return "done", ""
+            return "done", "", False
         cfg = camerlengo_ai.Config
         tracker = _TurnTracker()
         messages: list[dict[str, Any]] = [
@@ -2335,7 +2362,7 @@ async def verify_claude_attempt(
             {"role": "user", "content": user_text or "(no text)"},
             {"role": "assistant", "content": candidate_text or "(no answer was produced)"},
             {"role": "user", "content": _build_verification_prompt(
-                tracker, candidate_text, can_escalate, trace, False, False, "", claude_attempt=True,
+                tracker, candidate_text, can_escalate, trace, False, can_retry, "", claude_attempt=True,
                 recent_dialogue=recent_dialogue,
             )},
         ]
@@ -2348,9 +2375,10 @@ async def verify_claude_attempt(
 
         reply = await asyncio.wait_for(_call_with_funds_wait(
             lambda: _hedged_verifier_call(lambda: _resolve_agentic_with_watchdog(
-                ai, tracker, messages=messages, tool_defs=None, executor_fn=executor_fn, model=cfg.AI_MODEL_MINI,
+                ai, tracker, messages=messages, tool_defs=None, executor_fn=executor_fn, model=model or cfg.AI_MODEL_MINI,
                 max_iterations=MAX_ITERATIONS, on_progress=lambda _evt: None, get_new_messages=lambda: None,
-                transforms=DISABLE_MIDDLE_OUT, reasoning=VERIFIER_REASONING_EFFORT, on_usage=on_usage, app="caroline",
+                # a model of its own (SW on Codex) runs with the provider's reasoning default, as it was tested
+                transforms=DISABLE_MIDDLE_OUT, reasoning=None if model else VERIFIER_REASONING_EFFORT, on_usage=on_usage, app="caroline",
                 usage_extra={"purpose": "claude_ladder_verifier"},
             ), tab_id),
             tab_id, lambda _line: None,
@@ -2359,16 +2387,19 @@ async def verify_claude_attempt(
         raise
     except Exception as exc:  # noqa: BLE001 -- the verdict is advice; the reply must still go out
         log_event("engine", "claude_ladder_verifier_failed", tab_id=tab_id, error=str(exc)[:200], error_type=type(exc).__name__)
-        return "done", ""
-    return read_claude_attempt_verdict(reply, can_escalate)
+        return "done", "", False
+    action, note = read_claude_attempt_verdict(reply, can_escalate, can_retry)
+    return action, note, action == "done" and bool(_VERIFIER_OK.match((reply or "").strip()))
 
 
-def read_claude_attempt_verdict(reply: str, can_escalate: bool) -> tuple[str, str]:
+def read_claude_attempt_verdict(reply: str, can_escalate: bool, can_retry: bool = False) -> tuple[str, str]:
     """(action, note) for the verifier's reply -- see verify_claude_attempt. An unreadable or
     empty reply is "done"."""
     stripped = (reply or "").strip()
     if not stripped or _VERIFIER_OK.match(stripped):
         return "done", ""
+    if can_retry and RETRY_SENTINEL in stripped:     # the same model, told what is missing, is likely to finish it: cheaper than a rung up
+        return "retry", stripped.replace(RETRY_SENTINEL, "").strip()[:300]
     if can_escalate and ESCALATION_SENTINEL in stripped:
         return "up", stripped.replace(ESCALATION_SENTINEL, "").strip()[:300]
     if can_escalate and _VERIFIER_FINAL.search(stripped):
@@ -2432,9 +2463,12 @@ async def verify_delivery(user_text: str, trace: list[str], delivered: str, tab_
 
         reply = await asyncio.wait_for(_call_with_funds_wait(
             lambda: _hedged_verifier_call(lambda: _resolve_agentic_with_watchdog(
-                ai, tracker, messages=messages, tool_defs=None, executor_fn=executor_fn, model=cfg.AI_MODEL_MINI,
+                ai, tracker, messages=messages, tool_defs=None, executor_fn=executor_fn,
+                model=_aux_models.verifier() or cfg.AI_MODEL_MINI,
                 max_iterations=MAX_ITERATIONS, on_progress=lambda _evt: None, get_new_messages=lambda: None,
-                transforms=DISABLE_MIDDLE_OUT, reasoning=VERIFIER_REASONING_EFFORT, on_usage=on_usage, app="caroline",
+                # the auxiliary model runs with the provider's reasoning default, as it was tested (app/aux_models.py)
+                transforms=DISABLE_MIDDLE_OUT, reasoning=None if _aux_models.verifier() else VERIFIER_REASONING_EFFORT,
+                on_usage=on_usage, app="caroline",
                 usage_extra={"purpose": "delivery_report_verifier"},
             ), tab_id),
             tab_id, lambda _line: None,
@@ -3359,9 +3393,9 @@ async def resolve_narration_prompt(prompt: str, model: str | None = None, reason
 
 async def draft_narration_remark(
     task: str, facts: str, already_said: list[str], language: str, gender: str | None = None, addressee_gender: str | None = None,
-    repeat_window: int | None = None,
+    repeat_window: int | None = None, model: str | None = None,
 ) -> str | None:
-    """One narration remark by NARRATOR_MODEL. Same contract as
+    """One narration remark by NARRATOR_MODEL (or `model`: SW on Codex has a narrator of its own, app/sw_codex.py). Same contract as
     generate_progress_comment_direct: the remark, "" for nothing new, None on failure.
 
     There used to be a cheaper first-draft model (gemini-2.5-flash-lite) tried before
@@ -3371,11 +3405,14 @@ async def draft_narration_remark(
     gpt-5-nano announced the work finished and slipped into Ukrainian)."""
     from app.plugins.voice_api import generate_progress_comment_direct
 
+    import functools
+
+    resolve = functools.partial(resolve_narration_prompt, model=model) if model else resolve_narration_prompt
     remark = await generate_progress_comment_direct(
-        task, facts, already_said, language, resolve_narration_prompt, gender=gender, addressee_gender=addressee_gender,
+        task, facts, already_said, language, resolve, gender=gender, addressee_gender=addressee_gender,
         repeat_window=repeat_window, max_chars=NARRATOR_MAX_CHARS,
     )
-    log_event("engine", "narration_drafted", model=NARRATOR_MODEL, said=bool(remark))
+    log_event("engine", "narration_drafted", model=model or NARRATOR_MODEL, said=bool(remark))
     return remark
 
 

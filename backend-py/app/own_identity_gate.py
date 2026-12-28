@@ -26,6 +26,7 @@ BODY_KEYS = ("text", "body", "html", "message", "caption", "content")
 _TAGS = re.compile(r"<[^>]+>")
 _MD = re.compile(r"[*_`#]+")
 _QUOTE_MARK = re.compile(r"(?m)^\s*>+ ?")
+_ESCAPE = re.compile(r"\\([\\`*_{}\[\]()#+\-.!>~|])")
 _SPACE = re.compile(r"\s+")
 SAME_TEXT_WINDOW_MS = 24 * 3600 * 1000
 
@@ -35,6 +36,7 @@ def normalize(text: str) -> str:
     labels; the mail carries the bare body -- both must come out the same."""
     text = html.unescape(_TAGS.sub(" ", text or ""))
     text = _QUOTE_MARK.sub("", text)
+    text = _ESCAPE.sub(r"\1", text)   # a chat draft escapes "1." as "1\."
     text = _MD.sub("", text)
     return _SPACE.sub(" ", text).strip().lower()
 
@@ -110,14 +112,17 @@ def unanswered_questions(entries: list[dict[str, Any]]) -> list[str]:
 
 
 def shown_entry(entries: list[dict[str, Any]], body: str) -> Optional[dict[str, Any]]:
-    """The latest assistant entry that reached the window and contains the whole body (after normalization)."""
+    """The latest entry that reached the window and contains the whole body (after normalization): what the assistant
+    showed, or a text the owner typed himself (2026-12-17: he wrote the English letter, she showed a Russian rendering,
+    the gate found no showing and he had to say yes a second time to a text he had written). His own words are on his
+    screen word for word; they are a showing, never an answer: only what he says AFTER them counts as his yes."""
     wanted = normalize(body)
     if not wanted:
         return None
     for entry in reversed(entries):
-        if entry.get("role") != dialogue_log.ASSISTANT or entry.get("kind") not in (dialogue_log.SHOWN, dialogue_log.REPORT):
-            continue
-        if wanted in normalize(entry.get("text") or ""):
+        own = entry.get("role") == dialogue_log.USER and not dialogue_log.is_incoming(entry)
+        shown = entry.get("role") == dialogue_log.ASSISTANT and entry.get("kind") in (dialogue_log.SHOWN, dialogue_log.REPORT)
+        if (own or shown) and wanted in normalize(entry.get("text") or ""):
             return entry
     return None
 
@@ -162,6 +167,28 @@ def approval_window(entries: list[dict[str, Any]], body: str, sent_ms: int = 0) 
 # How many of the user's messages after a shown draft the approval judge reads: enough that a go is still among them
 # after he went on to ask why nothing had happened (2026-12-14: it was read from the last three, and fell out).
 ANSWERS_JUDGED = 8
+
+
+def exchange_after(entries: list[dict[str, Any]], shown: dict[str, Any], answers: list[str]) -> list[str]:
+    """The judged answers together with what the assistant showed around them, each line with who said it, oldest first.
+
+    2026-12-17, live: to the shown draft the owner answered, the assistant asked "or send it from <number>?", he said
+    "Send from <number>" -- and the judge, who saw his words without her question, took his choice for a new demand."""
+    users = [i for i, e in enumerate(entries) if e.get("role") == dialogue_log.USER]
+    if not answers or len(users) < len(answers):
+        return [f"USER: {a}" for a in answers]
+    start = users[-len(answers)]
+    draft = next((i for i, e in enumerate(entries) if e is shown), start)
+    while start - 1 > draft and entries[start - 1].get("role") != dialogue_log.USER:
+        start -= 1   # what she added between the draft and his first answer
+    lines: list[str] = []
+    for entry in entries[start:]:
+        text = str(entry.get("text") or "")
+        if entry.get("role") == dialogue_log.USER:
+            lines.append(f"USER: {text}")
+        elif entry.get("role") == dialogue_log.ASSISTANT and entry.get("kind") in (dialogue_log.SHOWN, dialogue_log.REPORT):
+            lines.append(f"ASSISTANT: {text[:1500]}")
+    return lines
 
 
 def missing_reason(body: str, shown: Optional[dict[str, Any]], answers: list[str], approved: bool) -> Optional[str]:

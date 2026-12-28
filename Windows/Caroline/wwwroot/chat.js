@@ -291,6 +291,11 @@
   // applyCarolineStatus below, the only place these two are written.
   let carolineStatus = "ready"; // "ready" | "working" | "recovering" | "error"
   let carolineStatusReason = "";
+  // "working" only because her executors (sub-agents, background tasks) work after her turn is over (backend kind
+  // "executors", PLAN-AKINAKES-AGENTS section 1): the lamp blinks and the status bar says who, but there is no turn
+  // of hers to time, self-heal or Stop.
+  let carolineExecutorsOnly = false;
+  let carolineExecutors = 0;   // how many executors of this tab run now (backend agent_registry), for the counter
 
   function setStatusBarText(text, transientMs) {
     statusBarText.textContent = text;
@@ -337,6 +342,7 @@
     if (!wsConnected) return "reconnecting…";
     if (carolineStatus === "error") return carolineStatusReason || "Something needs your attention.";
     if (carolineStatus === "recovering") return carolineStatusReason || "Recovering…";
+    if (carolineExecutorsOnly) return carolineStatusReason || "Executor working…";
     // Bug fix (2026-09-16), per explicit instruction ("при исчерпании
     // баланса... высвечивалась на статус-баре"): "ready"/"working" used
     // to hardcode away carolineStatusReason entirely -- fine for every
@@ -386,9 +392,12 @@
   // dialog again on every turn.
   let noChatSourceDialogShown = false;
 
-  function applyCarolineStatus(state, reason, kind) {
+  function applyCarolineStatus(state, reason, kind, executors) {
     console.log(`[caroline] status state=${state} reason=${JSON.stringify(reason)} kind=${kind} (was ${carolineStatus})`);
-    const wasWorking = carolineStatus === "working";
+    const wasWorking = carolineStatus === "working" && !carolineExecutorsOnly;   // her own turn, not only executors
+    const executorsCount = executors | 0;
+    if (executorsCount !== carolineExecutors) { carolineExecutors = executorsCount; renderAgents(lastAgentsData); }
+    carolineExecutorsOnly = state === "working" && kind === "executors";
     if (kind === "not_logged_in" && !noChatSourceDialogShown) {
       // Bug fix (2026-09-12): this used to be silent -- state="error" alone
       // turns the lamp red and updates the status-bar text, but a user who
@@ -432,8 +441,9 @@
     carolineStatus = state;
     carolineStatusReason = reason || "";
     refreshConnectionUi();
-    if (state === "working" && !wasWorking) startHeartbeat();
-    else if (state !== "working" && wasWorking) stopHeartbeat();
+    const turnWorking = state === "working" && !carolineExecutorsOnly;
+    if (turnWorking && !wasWorking) startHeartbeat();
+    else if (!turnWorking && wasWorking) { stopHeartbeat(); refreshConnectionUi(); }
   }
 
 
@@ -791,6 +801,11 @@
       const raw = safeDecodeURIComponent(unescapeHtml(path));
       const p = attrEscape(raw);
       const href = fileHref(raw);
+      // A folder (a trailing slash of any kind, or a last segment without an extension): the click opens it in Explorer/
+      // Finder (open_file); no download button, the link itself lists it. The backend takes any slash form (2026-12-28).
+      if (/[\\/]$/.test(raw) || !/\.[A-Za-z0-9]{1,8}$/.test(raw.split(/[\\/]/).pop() || "")) {
+        return stash(`<span class="file-ref"><a href="${href}" class="doc-link" data-path="${p}" data-folder="1">📁 ${label}</a></span>`);
+      }
       return stash(`<span class="file-ref"><a href="${href}" class="doc-link" data-path="${p}">📄 ${label}</a> <a href="${href}" class="file-download" data-path="${p}" title="Download">⬇</a></span>`);
     };
     html = html.replace(/\[([^\]]+)\]\(&lt;file:\/\/\/(.+?)&gt;\)/g, (_, label, path) => fileLink(label, path));
@@ -1682,7 +1697,7 @@
   // toggleVoiceRecording/stopVoiceSession) -- OR'd together, not just the
   // first one.
   function updateStopBtnVisibility() {
-    const busy = carolineStatus === "working" || carolineStatus === "recovering";
+    const busy = (carolineStatus === "working" && !carolineExecutorsOnly) || carolineStatus === "recovering";
     // Also while a reply is being read aloud (2026-10-12): the turn is over by then, so
     // the chat had no Stop at all for the voice -- seen live, the only Stop left was the
     // one on the talking-head window.
@@ -1952,7 +1967,7 @@
     if (evt.type === "status") {
       // The one authoritative signal for ready/working/recovering/error --
       // see applyCarolineStatus and chat_session.py's _compute_public_status.
-      applyCarolineStatus(evt.state, evt.reason || "", evt.kind);
+      applyCarolineStatus(evt.state, evt.reason || "", evt.kind, evt.executors);
       return;
     }
 
@@ -1960,8 +1975,12 @@
     const msg = evt.message;
 
     if (msg.type === "assistant") {
-      touchTurnActivity();
-      if (turnQueue.length === 0) {
+      // A remark about her executors after her turn is over (backend isExecutorNarration, PLAN-AKINAKES-AGENTS
+      // section 1): no turn of hers, no result will follow -- it gets a throwaway turn, never a turnQueue slot that
+      // would then steal the next real turn's result.
+      const executorRemark = !!evt.isExecutorNarration && turnQueue.length === 0;
+      if (!executorRemark) touchTurnActivity();
+      if (turnQueue.length === 0 && !executorRemark) {
         // Activity for a turn this page never called send() for -- it was
         // already running on the backend before this page (re)connected
         // (app restart, or a reconnect after a dropped connection). Only the
@@ -1972,7 +1991,7 @@
         // not this page was even connected yet to receive it.
         turnQueue.push({ isVoice: false, assistantText: "", spoken: false });
       }
-      const turn = turnQueue[0]; // oldest still-unresolved turn -- see turnQueue's doc comment
+      const turn = executorRemark ? { isVoice: false, assistantText: "", spoken: false } : turnQueue[0]; // oldest still-unresolved turn -- see turnQueue's doc comment
       const blocks = msg.message.content || [];
       // A message that also contains a tool_use block is, by construction, NOT
       // the turn's final answer -- one SDK "assistant" message is one API
@@ -2424,7 +2443,10 @@
     const link = e.target.closest(".doc-link");
     if (!dl && !link) return;
     e.preventDefault();
-    if (dl || window.carolineDownloadOnly) downloadBackendFile((dl || link).dataset.path);
+    if (link && link.dataset.folder && !dl) {
+      if (window.carolineDownloadOnly) addBanner("A folder cannot be downloaded or opened here; ask Caroline for the files in it.");
+      else sendControl("open_file", { path: link.dataset.path });
+    } else if (dl || window.carolineDownloadOnly) downloadBackendFile((dl || link).dataset.path);
     else sendControl("open_file", { path: link.dataset.path });
   });
 
@@ -2667,16 +2689,23 @@
     return `${s.rounds} round${s.rounds === 1 ? "" : "s"} · ${Math.round(s.pia)} PIA ($${s.usd.toFixed(2)})`;
   }
 
+  var lastAgentsData = null;   // var: a status can arrive before this line has run (no temporal dead zone)
   function renderAgents(data) {
-    if (!data) return;
+    if (data) lastAgentsData = data;
+    // The counter also counts this tab's running executors (PLAN-AKINAKES-AGENTS section 1), so it shows even
+    // before the agents list has come.
+    if (!data) {
+      if (!carolineExecutors) return;
+      data = { rows: [], total: { pia: 0 } };
+    }
     const rows = data.rows || [];
     agentsStopAllBtn.style.display = data.stopped ? "none" : "";
     agentsResumeBtn.style.display = data.stopped ? "" : "none";
-    if (rows.length || data.stopped) {
+    if (rows.length || data.stopped || carolineExecutors) {
       agentsChip.style.display = "";
       agentsChip.classList.toggle("stopped", !!data.stopped);
-      const agents = rows.filter((r) => r.kind === "agent").length;
-      const reminders = rows.length - agents;
+      const agents = rows.filter((r) => r.kind === "agent").length + carolineExecutors;
+      const reminders = rows.length - (agents - carolineExecutors);
       agentsChip.textContent = data.stopped
         ? "All stopped"
         : `${agents} agent${agents === 1 ? "" : "s"} · ${reminders} reminder${reminders === 1 ? "" : "s"} · ${Math.round(data.total.pia)} PIA`;

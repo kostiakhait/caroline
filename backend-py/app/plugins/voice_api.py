@@ -153,7 +153,11 @@ async def resolve_user_language(recent_text: str, session: str | None = None) ->
         '("Portuguese") is enough.\n\n'
         f"{recent_text}"
     )
+    from app import aux_models
+
     body: dict[str, Any] = {"command": "ai:resolve", "key": CAROLINE_SW_KEY, "question": prompt}
+    if aux_models.resolve_default():
+        body["model"] = aux_models.resolve_default()     # the server would answer with claude-sonnet-5
     if not session:
         session = await get_cached_v2_session()
     if session:
@@ -1072,14 +1076,16 @@ async def _run_local_microagent(agent_name: str, agent_module: str, agent_input:
     return await asyncio.to_thread(run_timed, runtime, agent_name, agent_input, context, time.monotonic())
 
 
-async def check_shown_approval(shown: str, answers: list[str], call: str) -> bool:
+async def check_shown_approval(shown: str, answers: list[str], call: str, exchange: list[str] | None = None) -> bool:
     """Whether the user's words after a shown draft are a go for this very send (app/microagents/send_approval.py).
+    `exchange`: the same answers with the assistant's messages among them (own_identity_gate.exchange_after).
     Fail-closed: anything but a clear yes is False."""
     from app.microagents.send_approval import SHOWN
 
     try:
         result = await _run_local_microagent(SHOWN, "app.microagents.send_approval",
-                                             {"shown": shown, "answers": answers, "call": call})
+                                             {"shown": shown, "answers": answers, "call": call,
+                                              "exchange": exchange or [f"USER: {a}" for a in answers]})
     except Exception as exc:  # noqa: BLE001
         log_event("plugin:voice", "check_shown_approval_failed", error=str(exc)[:200])
         return False
@@ -1212,7 +1218,7 @@ async def check_question_already_answered(final_text: str, recent_dialogue: str)
 
 
 async def score_reaction(
-    message: str, open_actions: list[dict[str, str]], candidate_track_ids: list[str],
+    message: str, open_actions: list[dict[str, str]], candidate_track_ids: list[str], recent_dialogue: str = "",
 ) -> dict[str, Any] | None:
     """turn.reaction.score (per explicit special order, 2026-10-19). Called
     from chat_session_mixins/permission_guard.py's _check_reaction_score on
@@ -1227,7 +1233,8 @@ async def score_reaction(
     try:
         result = await _run_local_microagent(
             SCORE, "app.microagents.reaction_score",
-            {"message": message, "open_actions": open_actions, "candidate_track_ids": candidate_track_ids},
+            {"message": message, "open_actions": open_actions, "candidate_track_ids": candidate_track_ids,
+             "recent_dialogue": recent_dialogue},
         )
     except Exception as exc:
         log_event("plugin:voice", "score_reaction_failed", reason="request_failed", error=str(exc))
@@ -1240,6 +1247,34 @@ async def score_reaction(
         log_event("plugin:voice", "score_reaction_failed", reason="malformed")
         return None
     return output
+
+
+async def reaction_degrees(
+    message: str, recent_dialogue: str, reaction_score: float, roles: list[dict[str, Any]],
+) -> dict[str, float] | None:
+    """turn.reaction.degrees (2026-12-19, the owner's decisions): for each of the
+    previous turn's evolvable roles ({"role", "purpose"}), to what degree (0..1) a
+    non-zero reaction concerns it. Returns {role: degree}, or None on any error --
+    the caller then sends no degrees, and the server gives every role 1."""
+    from app.microagents.reaction_score import DEGREES
+
+    if not roles:
+        return {}
+    try:
+        result = await _run_local_microagent(
+            DEGREES, "app.microagents.reaction_score",
+            {"message": message, "recent_dialogue": recent_dialogue, "reaction_score": reaction_score, "roles": roles},
+        )
+    except Exception as exc:
+        log_event("plugin:voice", "reaction_degrees_failed", reason="request_failed", error=str(exc))
+        return None
+    if result is None or result.get("status") != "ok":
+        log_event("plugin:voice", "reaction_degrees_failed", reason="bad_response", error=(result or {}).get("error"))
+        return None
+    degrees = (result.get("output") or {}).get("degrees")
+    if not isinstance(degrees, list):
+        return None
+    return {str(d["role"]): float(d["degree"]) for d in degrees if isinstance(d, dict) and "role" in d and "degree" in d}
 
 
 # Guards against the failure modes seen live rather than trusting any
@@ -1958,9 +1993,10 @@ def _progress_comment_prompt(
 async def generate_progress_comment(
     recent_dialogue: str, language: str, session: str | None = None, timeout: float = 30.0, gender: str | None = None,
     activity: str | None = None, addressee_gender: str | None = None, task: str | None = None,
-    already_said: list[str] | None = None, retries: int = 3,
+    already_said: list[str] | None = None, retries: int = 3, model: str | None = None,
 ) -> str | None:
-    """`retries` (2026-10-15): forwarded to _post_json's own `retries` --
+    """`model`: Camerlengo's model class or a model id (SW on Codex has its narrator, app/sw_codex.py).
+    `retries` (2026-10-15): forwarded to _post_json's own `retries` --
     narration passes 1; see _post_json's own doc comment for the real
     incident (hidden 3x multiplication of an already-short timeout) this
     fixes.
@@ -2194,7 +2230,9 @@ async def generate_progress_comment(
         f"STATUS (what is happening right now):\n---\n{activity}\n---\n\n"
         "Reply now, wrapped in the tag."
     )
-    body: dict[str, Any] = {"command": "ai:resolve", "key": CAROLINE_SW_KEY, "question": prompt, "model": "SMALL"}
+    from app import aux_models
+
+    body: dict[str, Any] = {"command": "ai:resolve", "key": CAROLINE_SW_KEY, "question": prompt, "model": model or aux_models.narrator() or "SMALL"}
     if not session:
         session = await get_cached_v2_session()
     if session:
@@ -2550,7 +2588,11 @@ async def clean_text_for_speech(text: str, session: str | None = None) -> str:
         "- Return ONLY the rewritten text, nothing else.\n\n"
         f"Text:\n{text}"
     )
+    from app import aux_models
+
     body: dict[str, Any] = {"command": "ai:resolve", "key": CAROLINE_SW_KEY, "question": prompt}
+    if aux_models.resolve_default():
+        body["model"] = aux_models.resolve_default()     # the server would answer with claude-sonnet-5
     if not session:
         session = await get_cached_v2_session()
     if session:

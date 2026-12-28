@@ -3,6 +3,7 @@ from __future__ import annotations
 import asyncio
 import os
 
+from app import aux_models, sw_codex
 from app.chat_session_shared import *  # noqa: F401,F403 -- see that module's own header
 from app import claude_ladder, codex_rungs, rung_advice
 
@@ -42,6 +43,8 @@ class LadderMixin:
         from Codex's model list (asked once per session; None: no ladder)."""
         if getattr(self, "engine_kind", "") != "openai":
             return claude_ladder.RUNGS
+        if getattr(self, "engine_sw", False):
+            return sw_codex.RUNGS          # SW on Codex: the owner's fixed ladder, not Codex's own model list
         if self._codex_rungs_task is None:
             self._codex_rungs_task = asyncio.ensure_future(self._codex_rungs_resolve())
         try:
@@ -88,7 +91,10 @@ class LadderMixin:
         if not rungs:
             return None, ""
         engine = "codex" if self._ladder_provider() == "openai" else "claude"
-        ladder = codex_rungs.ladder(rungs) if engine == "codex" else rung_advice.CLAUDE_LADDER
+        if getattr(self, "engine_sw", False):
+            ladder = list(zip(rungs, sw_codex.GOOD_FOR))   # the SW rungs' own roles, cheapest to strongest
+        else:
+            ladder = codex_rungs.ladder(rungs) if engine == "codex" else rung_advice.CLAUDE_LADDER
         return await rung_advice.advise(
             engine, ladder, request, self._ladder_recent_dialogue(), self.workspace_dir, self.tab_id, self._reaction_task,
         )
@@ -232,7 +238,8 @@ class LadderMixin:
                     log_event("engine", "claude_ladder_kept_rung", tab_id=self.tab_id, kept=rungs[current],
                               wanted=rungs[rung], real_user=real_user)
                     rung = current
-            turn = claude_ladder.LadderTurn(user_text=text, rung=rung, start_rung=rung, real_user=real_user, rungs=rungs)
+            turn = claude_ladder.LadderTurn(user_text=text, rung=rung, start_rung=rung, real_user=real_user, rungs=rungs,
+                                            stall_step=True)   # one rung at a time in every mode (2026-12-19)
             if await self._ladder_set_turn_model(turn):
                 self._ladder = turn
                 log_event("engine", "claude_ladder_turn_started", tab_id=self.tab_id, model=turn.model,
@@ -271,7 +278,7 @@ class LadderMixin:
             if not reason:
                 return
             was = turn.model
-            turn.raise_to_top(reason)
+            turn.raise_after_stall(reason)
             if await self._ladder_set_turn_model(turn):
                 log_event("engine", "claude_ladder_stall_raised", tab_id=self.tab_id, frm=was, to=turn.model, reason=reason,
                           calls=turn.calls, failures=turn.failures)
@@ -367,7 +374,14 @@ class LadderMixin:
 
                 action, note = await verify_claude_attempt(
                     turn.user_text, candidate, list(turn.trace), not turn.is_top, self.tab_id, self._ladder_recent_dialogue(),
+                    **({"model": aux_models.verifier()} if aux_models.verifier() else {}),
+                    can_retry=not turn.retried,
                 )
+            if action == "retry":
+                turn.retry_rung(note)
+                log_event("engine", "claude_ladder_retried", tab_id=self.tab_id, model=turn.model, note=note[:200])
+                self._ladder_queue_continuation(turn, note)
+                return True
             if action == "up" and not turn.is_top:
                 turn.next_rung(note)
                 if await self._ladder_set_turn_model(turn):
@@ -383,7 +397,8 @@ class LadderMixin:
         if turn.real_user:
             codex = self._ladder_provider() == "openai"
             rung_advice.record(self.workspace_dir, self.tab_id, "codex" if codex else "claude", turn.user_text,
-                               codex_rungs.ladder(turn.rungs) if codex else rung_advice.CLAUDE_LADDER,
+                               (list(zip(turn.rungs, sw_codex.GOOD_FOR)) if getattr(self, "engine_sw", False)
+                                else codex_rungs.ladder(turn.rungs) if codex else rung_advice.CLAUDE_LADDER),
                                turn.start_rung, turn.rung, turn.escalations)
         await self._ladder_flush(turn)
         return False

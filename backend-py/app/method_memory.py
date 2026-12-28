@@ -47,6 +47,13 @@ async def remember_method(request: str, trace: list[str], delivered: str, tab_id
             return False
         method = str(output.get("method") or "").strip()
         saved = await save_fact_from_code(method, tab_id)
+        try:   # also kept here, to be found at once the next time (app/recipes.py)
+            from app import recipes
+            from app.workspace_dir import WORKSPACE_DIR
+
+            recipes.add(WORKSPACE_DIR, request, method)
+        except Exception as exc:  # noqa: BLE001
+            log_event("engine", "recipes_add_failed", tab_id=tab_id, error=str(exc)[:200])
         log_event("engine", "method_memory_saved", tab_id=tab_id, saved=saved, method=method[:300],
                   ms=round((time.monotonic() - started) * 1000))
         return saved

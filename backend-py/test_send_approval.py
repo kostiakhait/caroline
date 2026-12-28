@@ -52,6 +52,28 @@ def test_an_unanswered_question_about_the_send_holds_it_under_any_identity(sessi
     assert seen[0][0] == ["Shall I send a second letter from my own address?"] and "to: a@example.org" in seen[0][1]
 
 
+def test_her_own_send_is_never_held_by_an_unanswered_question(session, monkeypatch):
+    # 2026-12-24: her own reply to Olga was held over her earlier question about another message, and she asked the
+    # owner for leave to send from her own account.
+    seen = _judge(monkeypatch, True)
+    _say(session, dialogue_log.ASSISTANT, "Send the text to Olga now or wait for the result?", dialogue_log.SHOWN)
+    args = {"chat": "177714379", "text": "Got both sides, thank you.", "account": "self"}
+    assert run(session._check_action_before_send("telegram_send_message", args)) is None and not seen
+
+
+def test_the_hold_tells_her_not_to_ask_again_nor_to_report_a_failed_send(session, monkeypatch):
+    _judge(monkeypatch, True)
+    _say(session, dialogue_log.ASSISTANT, "Shall I send it?", dialogue_log.SHOWN)
+    reason = run(session._unanswered_question_reason("email_send", ARGS))
+    assert "already on the user's screen" in reason and "never tell the user" in reason
+    assert "tell the user it has not gone yet" not in reason
+
+
+def test_the_judge_is_told_another_message_to_the_same_person_is_not_this_send():
+    prompt = sa.prompt_asked({"messages": ["Send the request to Olga?"], "call": "c"}, None)
+    assert "Another message to the same person is not it" in prompt
+
+
 def test_after_the_users_reply_nothing_is_held_and_no_model_is_asked(session, monkeypatch):
     seen = _judge(monkeypatch, True)
     _say(session, dialogue_log.ASSISTANT, "Shall I send it?", dialogue_log.SHOWN)
@@ -126,7 +148,7 @@ def test_a_draft_waiting_for_its_answer_is_held_without_a_model(session, monkeyp
 def _judge_shown(monkeypatch, approved):
     seen = []
 
-    async def check(shown, answers, call):
+    async def check(shown, answers, call, exchange=None):
         seen.append(answers)
         return approved
 
@@ -164,6 +186,29 @@ def test_a_text_never_shown_is_held_without_asking_about_a_yes(session, monkeypa
     assert run(session._unanswered_question_reason("email_send", ARGS)) and not seen
 
 
+def test_the_judge_sees_the_question_the_owner_answered(session, monkeypatch):
+    """2026-12-17: "Send from <number>" answered her own question, which the judge was not shown."""
+    seen = []
+
+    async def fake(name, module, agent_input):
+        seen.append(agent_input)
+        return {"status": "ok", "output": {"decision": "yes", "words": "Send from 222", "changes": ""}}
+
+    monkeypatch.setattr(voice_api, "_run_local_microagent", fake)
+    _say(session, dialogue_log.USER, "write to him")
+    _say(session, dialogue_log.ASSISTANT, "> Hello", dialogue_log.SHOWN)
+    _say(session, dialogue_log.USER, "Yes, from 111 if possible")
+    _say(session, dialogue_log.ASSISTANT, "111 is not connected. Or send from 222?", dialogue_log.SHOWN)
+    _say(session, dialogue_log.ASSISTANT, "hidden thought", dialogue_log.WITHHELD)
+    _say(session, dialogue_log.USER, "Send from 222")
+    entries = dialogue_log.read_entries(session.workspace_dir, "2")
+    assert run(session._said_yes_to_shown(entries, "companion_sms_send", {"to": "333", "text": "Hello", "fromNumber": "222"}))
+    assert seen[0]["exchange"] == ["USER: Yes, from 111 if possible", "ASSISTANT: 111 is not connected. Or send from 222?",
+                                   "USER: Send from 222"]
+    assert seen[0]["answers"] == ["Yes, from 111 if possible", "Send from 222"]
+    assert "Or send from 222?" in sa.prompt_shown(seen[0], None)
+
+
 def test_a_go_with_a_copy_added_is_a_yes_when_the_call_carries_that_copy(monkeypatch):
     """22.12: "Yes, send it with a copy to <address>" was judged "changes", and the owner had to say yes again."""
     seen = []
@@ -183,7 +228,7 @@ def test_a_go_with_a_copy_added_is_a_yes_when_the_call_carries_that_copy(monkeyp
 
 
 def test_the_judge_is_told_a_go_with_an_addressing_change_is_a_yes_and_a_text_change_is_not():
-    prompt = sa.prompt_shown({"shown": "draft", "answers": ["yes, with a copy to b@example.org"], "call": "c"}, None)
+    prompt = sa.prompt_shown({"shown": "draft", "exchange": ["USER: yes, with a copy to b@example.org"], "call": "c"}, None)
     assert "change of the ADDRESSING in the same answer" in prompt and "`addressing`" in prompt
     assert "change the TEXT or the SUBJECT" in prompt and "has to be shown first" in prompt
     assert "the copy missing or to another address" in prompt

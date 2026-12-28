@@ -22,3 +22,16 @@ def _tools_change_nothing_unless_said(monkeypatch):
     from app import operations
 
     monkeypatch.setattr(operations, "_tool_changes", lambda plugin_tool, tab_id: False)
+
+
+@pytest.fixture(autouse=True)
+def _never_the_owners_account(monkeypatch, tmp_path_factory):
+    """No test ever signs in to the owner's SquirrelWisdom account (owner, 2026-12-27: «навсегда прекратить тестировать
+    на моем аккаунте»). The login file every server call starts from (~/.mcp-notes/credentials.json) is an empty folder of
+    the test's own, and no session minted before is reused: a test that reaches for the server finds nobody signed in.
+    A test that needs a login gives one of its own (a test account), never this machine's."""
+    from app import login_api
+    from app.plugins import sw_api
+
+    monkeypatch.setattr(sw_api, "CREDENTIALS_PATH", tmp_path_factory.mktemp("no-login") / "credentials.json")
+    monkeypatch.setattr(login_api, "_cached_v2_session", None)

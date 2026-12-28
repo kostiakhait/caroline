@@ -70,7 +70,7 @@ def verdicts(monkeypatch, *answers):
     calls = []
     queue = list(answers)
 
-    async def fake(user_text, candidate, trace, can_escalate, tab_id, *extra):
+    async def fake(user_text, candidate, trace, can_escalate, tab_id, *extra, **kw):
         calls.append((user_text, candidate, list(trace), can_escalate))
         return queue.pop(0)
 
@@ -394,16 +394,19 @@ def test_stall_not_on_the_top_rung_or_twice():
     assert turn.is_top and turn.stalled and turn.escalations[-1].startswith("haiku: stalled")
 
 
-def test_stall_check_raises_the_session_to_the_top_model():
+def test_stall_check_raises_the_session_one_rung():
     session = Session()
     run(session._ladder_before_yield(user_item()))
     turn = session._ladder
     assert turn is not None and turn.model == "haiku"
     turn.failures = 5
     run(session._ladder_stall_check())
-    assert turn.is_top and session._ladder_model == "opus" and session.client.models[-1] == "opus"
-    run(session._ladder_stall_check())                   # raised once only
-    assert session.client.models.count("opus") == 1
+    assert turn.model == "sonnet" and session._ladder_model == "sonnet" and session.client.models[-1] == "sonnet"
+    run(session._ladder_stall_check())                   # the new rung starts with a clean count
+    assert session.client.models.count("sonnet") == 1 and "opus" not in session.client.models
+    turn.failures = 5                                    # stuck there too: one more rung
+    run(session._ladder_stall_check())
+    assert turn.is_top and session.client.models[-1] == "opus"
     assert not session._ladder_hold(text_wire("on the top rung nothing is held"))
 
 
@@ -427,8 +430,7 @@ def test_a_turn_raised_in_its_middle_sends_what_the_lower_rung_said_before_the_a
     session._ladder.failures = 5
     run(session._ladder_stall_check())
     assert [cl.visible_text(e["message"]) for e in session.sent] == ["I will check the mail now."]
-    assert not session._ladder_hold(text_wire("The report."))
-    session.sent.append({"type": "sdk_message", "message": text_wire("The report.")})
+    assert session._ladder_hold(text_wire("The report."))       # the middle rung is judged too
     run(session._ladder_on_result(result_msg("The report.")))
     assert [cl.visible_text(e["message"]) for e in session.sent] == ["I will check the mail now.", "The report."]
 
@@ -529,3 +531,56 @@ def test_the_stop_report_names_each_failing_tool_once_by_its_own_name():
     assert report.count("run_command") == 1 and "missing 'command' again" in report and "- notes_search: Error: 502" in report
     call(turn, 4, name="read_file", content="the text")                     # something worked: the failures before it are gone
     assert "What failed" not in cl.gave_up_text(turn)
+
+
+def test_stall_step_climbs_one_rung_at_a_time():
+    # SW on Codex (2026-12-18): a stuck cheap model goes to the next rung, not straight to the most expensive one.
+    turn = cl.LadderTurn(user_text="t", rungs=("a", "b", "c", "d"), stall_step=True)
+    turn.raise_after_stall("looping")
+    assert turn.model == "b" and not turn.stalled and turn.failures == 0
+    turn.raise_after_stall("looping again")
+    turn.raise_after_stall("and again")
+    assert turn.model == "d" and turn.stalled and turn.stall_reason() == ""
+
+
+def test_without_stall_step_the_guard_goes_to_the_top():
+    turn = cl.LadderTurn(user_text="t", rungs=("a", "b", "c", "d"))
+    turn.raise_after_stall("looping")
+    assert turn.model == "d" and turn.stalled
+
+
+def test_sw_rungs_each_have_their_role():
+    from app import sw_codex
+    assert len(sw_codex.GOOD_FOR) == len(sw_codex.RUNGS) and "z-ai/glm-5.3" not in sw_codex.RUNGS
+
+
+def test_sw_codex_replaces_the_coding_agent_instructions(tmp_path):
+    from app import sw_codex
+    overrides = sw_codex.instructions_overrides(str(tmp_path))
+    assert any(o.startswith("model_instructions_file=") for o in overrides)
+    assert (tmp_path / "caroline-sw-instructions.md").read_text(encoding="utf-8") == sw_codex.BASE_INSTRUCTIONS
+    assert "include_permissions_instructions=false" in overrides
+    assert len(sw_codex.BASE_INSTRUCTIONS) < 600       # was 21 thousand characters of a coding agent's manual
+
+
+def test_a_sw_thread_is_kept_apart_from_the_codex_thread(tmp_path):
+    # 2026-12-19: SW on Codex resumed the person's ChatGPT thread and Codex refused the DeepSeek model it was asked for.
+    from app import durability as d
+    ws = str(tmp_path)
+    d.save_tab_session_id(ws, "1", "chatgpt-thread", "openai")
+    assert d.load_tab_session_id(ws, "1", "sw") is None
+    d.save_tab_session_id(ws, "1", "sw-thread", "sw")
+    assert d.load_tab_session_id(ws, "1", "openai") == "chatgpt-thread" and d.load_tab_session_id(ws, "1", "sw") == "sw-thread"
+    d.clear_tab_session_id(ws, "1", "sw")
+    assert d.load_tab_session_id(ws, "1", "sw") is None and d.load_tab_session_id(ws, "1", "openai") == "chatgpt-thread"
+
+
+def test_the_verifier_may_ask_the_same_rung_to_finish_once():
+    from app import small_model_engine as sme
+    assert sme.read_claude_attempt_verdict(f"{sme.RETRY_SENTINEL} two boxes left", True, True) == ("retry", "two boxes left")
+    assert sme.read_claude_attempt_verdict(f"{sme.RETRY_SENTINEL} two boxes left", True, False)[0] == "done"
+    turn = cl.LadderTurn(user_text="t", rungs=("a", "b", "c"))
+    turn.retry_rung("two left")
+    assert turn.model == "a" and turn.retried
+    turn.next_rung("still not")
+    assert turn.model == "b" and not turn.retried

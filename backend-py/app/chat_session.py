@@ -126,6 +126,7 @@ class ChatSession(
         # Which engine the current/next query() runs on: "openai" only while the
         # tab is switched to OpenAI AND it is actually usable, else "claude".
         self.engine_kind: str = "claude"
+        self.engine_sw: bool = False   # the openai engine runs SW mode through SquirrelWisdom (app/sw_codex.py)
         self.engine_switch_pending = False
         self.ended = False
         self.user_stop_requested = False
@@ -136,6 +137,10 @@ class ChatSession(
         # User messages waiting out USER_MESSAGE_MERGE_WINDOW_S (see submit_or_try_small_model).
         self._held_user_messages: list[tuple[str, list[Any], bool]] = []
         self._held_user_flush: asyncio.TimerHandle | None = None
+        # The owner's Stop and what it keeps for his next message survive a restart (stop_control._latch_owner_stop).
+        self._owner_stop_latched = False
+        self._after_stop_kept: list[tuple[str, list[Any]]] = []
+        self._restore_after_stop()
         # reply.review calls started before their text is known to be final -- see
         # _review_ahead. (text, task) -> the call.
         self._reviews_ahead: dict[tuple[str, str], asyncio.Task[str | None]] = {}
@@ -237,6 +242,9 @@ class ChatSession(
         # implicit cancellation of the turn in progress.
         self.small_model_pending_comments: list[str] = []
         self._small_model_task: asyncio.Task[None] | None = None
+        # The fast lane in front of the engine (turn_submission.py's _fast_gate_applies): the small-model turn running now only
+        # asks the fast lane; declined, the message goes on to the engine.
+        self._fast_only_turn = False
         # The sw engine's own memory across turns (app/sw_history.py): the
         # current turn's tool-call recorder, and the previous turn's
         # background summary/compaction the next turn waits for.
@@ -328,6 +336,12 @@ class ChatSession(
         # status notices the reason clear (sw_api.py's own probe loop is
         # what makes that happen at all while everything else is paused).
         self.funds_blocked_queued_turns: list[dict[str, Any]] = []
+        # The turn the lost Claude login broke, and every message that came after it (PLAN-AKINAKES-AGENTS section 1a,
+        # owner 2026-12-28): it used to be thrown away, nothing came back after signing in again. Held here and handed
+        # back by _resume_after_login() once the login works again -- the engine is restarted and they go on by themselves.
+        self.login_blocked_queued_turns: list[dict[str, Any]] = []
+        self._login_probe_at = 0.0
+        self._login_probe_running = False
 
         # activity / hang tracking
         self.last_activity = time.monotonic()

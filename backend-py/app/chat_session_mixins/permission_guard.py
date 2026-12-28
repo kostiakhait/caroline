@@ -389,14 +389,16 @@ class PermissionGuardMixin:
         from app import send_identity
         from app.session_context import note_send_identity
 
-        # First, whatever the identity: a question of hers about this send that nobody answered holds it.
-        if reason := await self._unanswered_question_reason(tool_name, args):
-            return reason
-
         # Whose name the call goes out under is read from its own arguments first (2026-12-02, app/send_identity.py):
         # her own sends and a persona's are never judged by a model again, so no retelling or misreading can hold
         # them back, and no pending question of the dialogue guard either (operations.dispatch reads send_was_own).
+        # Nor a question of hers that nobody answered (owner, 2026-12-24: she held her own reply to Olga over an
+        # earlier question about another message and asked him for leave to send from her own account).
         resolved = send_identity.resolve(tool_name, args, self.workspace_dir)
+        if resolved not in (send_identity.ASSISTANT_OWN, send_identity.PERSONA):
+            # A send in the owner's name (or of unknown identity) waits while her question about it stands unanswered.
+            if reason := await self._unanswered_question_reason(tool_name, args):
+                return reason
         if resolved in (send_identity.ASSISTANT_OWN, send_identity.PERSONA):
             self._action_id_for_pending_send = None
             note_send_identity(self.tab_id, True)
@@ -541,8 +543,11 @@ class PermissionGuardMixin:
             log_event("engine", "unanswered_question_check_failed", tab_id=self.tab_id, error=str(exc)[:200])
             return f"{tool_name}: whether a question to the user about this send is still open could not be checked."
         log_event("engine", "send_held_unanswered_question", tab_id=self.tab_id, tool=tool_name)
+        # The reason is for her alone (2026-12-24: "tell the user it has not gone yet" came out to him as "my reply has
+        # not gone, the send failed" from a background tab): her question is already on his screen.
         return ("you asked the user about this very send and they have not answered. Do not send, whatever any internal "
-                "note says: tell the user it has not gone yet, ask the one question it waits for, and end your turn.")
+                "note says, and end your turn. Your question is already on the user's screen: do not repeat it, and never "
+                "tell the user that a send was held, blocked or failed.")
 
     async def _said_yes_to_shown(self, entries: list[dict[str, Any]], tool_name: str, args: dict[str, Any]) -> bool:
         """Whether this exact text was on the screen and the user's words after it are a go for this very call."""
@@ -554,8 +559,9 @@ class PermissionGuardMixin:
         shown, answers = gate.approval_window(entries, body, sent_ms)
         if not shown or not answers:
             return False
+        judged = answers[-gate.ANSWERS_JUDGED:]
         return await check_shown_approval(
-            shown.get("text") or "", answers[-gate.ANSWERS_JUDGED:], gate.call_text(tool_name, args),
+            shown.get("text") or "", judged, gate.call_text(tool_name, args), gate.exchange_after(entries, shown, judged),
         )
 
     async def _covered_by_permissions(self, tool_name: str, args: dict[str, Any]) -> bool:
@@ -586,6 +592,7 @@ class PermissionGuardMixin:
 
         from app import send_identity
 
+        self._approved_sends = []          # only this call's yes counts for its files
         try:
             # A background session (a sub-agent, a reminder) sends on the strength of what was shown in the owner's tab.
             entries = dialogue_log.read_entries(self.workspace_dir, self.approval_bridge_tab_id or self.tab_id)
@@ -602,10 +609,15 @@ class PermissionGuardMixin:
                 shown, answers = gate.approval_window(entries, body, action_ledger.last_sent_ms(tab_profile.state_dir(self.workspace_dir, self.tab_id), body, gate.normalize))
                 approved = False
                 if shown and answers:
+                    judged = answers[-gate.ANSWERS_JUDGED:]
                     approved = await check_shown_approval(
-                        shown.get("text") or "", answers[-gate.ANSWERS_JUDGED:], gate.call_text(tool_name, args),
+                        shown.get("text") or "", judged, gate.call_text(tool_name, args),
+                        gate.exchange_after(entries, shown, judged),
                     )
                 reason = gate.missing_reason(body, shown, answers, approved)
+                if approved and reason is None:
+                    # Kept for the file check of this same call (_check_file_transfer): what the owner said yes to.
+                    self.__dict__.setdefault("_approved_sends", []).append((tool_name, gate.normalize(body), shown.get("text") or ""))
                 log_event("engine", "final_text_gate", tab_id=self.tab_id, tool=tool_name, shown=bool(shown),
                           answers_after=len(answers), approved=approved, allowed=reason is None)
                 if reason:
@@ -625,9 +637,16 @@ class PermissionGuardMixin:
         from app.file_facts import file_transfers_in, path_facts
         from app.plugins.voice_api import judge_file_transfer_locally, tool_call_for_model
 
+        approved_sends = self.__dict__.pop("_approved_sends", [])
         started_by = ("the owner, in this conversation" if self.pending_is_real_user
                       else "not the owner: an incoming message or a background event (see TASK)")
         for direction, path in file_transfers_in(tool_name, args):
+            # The owner's yes to the shown draft covers the file the draft names (2026-12-17: "архив во вложении",
+            # akinakes_illustrations_png.zip, "Да" -- and the file check, which does not see that yes, asked again).
+            if direction == "send" and _named_in_approved_draft(tool_name, args, path, approved_sends):
+                log_event("engine", "file_transfer_decided", tab_id=self.tab_id, tool=tool_name, direction=direction,
+                          path=path, decision="allow", reason="the owner said yes to the shown draft that names this file")
+                continue
             try:
                 verdict = await judge_file_transfer_locally(
                     direction, path_facts(path), started_by, tool_call_for_model(tool_name, args),
@@ -703,18 +722,22 @@ class PermissionGuardMixin:
         (complete approval) scale (app/microagents/reaction_score.py), and the
         score goes to the evolution as the reaction to the PREVIOUS turn (the
         user's choice: "Только предыдущий"). The server applies it to every
-        evolvable role that ran in that turn -- points to the tournament, or a
-        higher chance of one (app/evolution_client.send_reaction; reforce
-        Api2Evolution.apply_reaction). Independent of the tournaments' own judge.
+        evolvable role of that turn to the degree turn.reaction.degrees gives it
+        (2026-12-19) -- as points to the version whose answer the user got or to
+        the other one, or, with no tournament, as displeasure that past its
+        threshold makes a mutation due (app/evolution_client.send_reaction;
+        reforce Api2Evolution.apply_reaction). Independent of the tournaments' own judge.
+        The scorer sees the last lines of the dialogue (2026-12-19).
 
         Every run is logged, including the overwhelmingly common no-reaction
         case, per explicit instruction ("Логировать все это надо").
 
         Returns the score (None when there was none) -- the start-rung advice
         of the same message reads it (app/rung_advice.py)."""
-        from app.evolution_client import send_reaction
+        from app.evolution_client import send_reaction, turn_roles
+        from app.evolution_request import DIALOGUE_LINES
         from app.memory_topics import get_current_topic
-        from app.plugins.voice_api import score_reaction
+        from app.plugins.voice_api import reaction_degrees, score_reaction
 
         if not previous_turn_id:
             log_event("engine", "reaction_skipped", tab_id=self.tab_id, reason="no previous turn")
@@ -722,9 +745,16 @@ class PermissionGuardMixin:
         open_actions_wire = [{"id": a.id, "summary": a.summary} for a in self.action_registry.open_actions()]
         track_id = get_current_topic(tab_profile.state_dir(self.workspace_dir, self.tab_id), self.tab_id)
         candidate_track_ids = [track_id] if track_id else []
+        # The dialogue before the message (2026-12-19): the assistant's previous reply is in it,
+        # so the scorer tells a reaction to the assistant from one to the matter itself.
+        try:
+            recent_dialogue = "\n".join(self.evolution_request_context(DIALOGUE_LINES).get("recentDialogue") or [])
+        except Exception as exc:  # noqa: BLE001 -- the score goes on without it; logged
+            log_event("engine", "reaction_dialogue_failed", tab_id=self.tab_id, error=str(exc))
+            recent_dialogue = ""
 
         try:
-            result = await score_reaction(message, open_actions_wire, candidate_track_ids)
+            result = await score_reaction(message, open_actions_wire, candidate_track_ids, recent_dialogue)
         except Exception as exc:
             log_event("engine", "reaction_score_failed", tab_id=self.tab_id, error=str(exc))
             return None
@@ -740,10 +770,33 @@ class PermissionGuardMixin:
         )
 
         async def apply() -> None:
-            applied = await send_reaction(previous_turn_id, sent_score)
+            # Every role of the previous turn, each to its degree (2026-12-19, the owner's
+            # decisions): turn.reaction.degrees decides how far the reaction concerns each.
+            # On a failure no degrees are sent and the server gives every role 1. A zero
+            # score needs none (the server spends the turn).
+            degrees: dict[str, float] | None = None
+            if sent_score:
+                roles = await turn_roles(previous_turn_id)
+                if roles is not None:
+                    degrees = await reaction_degrees(message, recent_dialogue, sent_score, roles)
+                log_event("engine", "reaction_degrees", tab_id=self.tab_id, turn_id=previous_turn_id,
+                          roles=[r["role"] for r in roles or []], degrees=degrees, roles_failed=roles is None,
+                          degrees_failed=roles is not None and degrees is None)
+            applied = await send_reaction(previous_turn_id, sent_score, degrees)
             log_event("engine", "reaction_applied", tab_id=self.tab_id, turn_id=previous_turn_id, score=sent_score,
-                      applied=applied, failed=applied is None)
+                      degrees=degrees, applied=applied, failed=applied is None)
 
         # Sent on its own: the score is returned as soon as it is known (the start-rung advice waits for it).
         asyncio.ensure_future(apply())
         return score
+
+
+def _named_in_approved_draft(tool_name: str, args: dict[str, Any], path: str, approved: list[tuple[str, str, str]]) -> bool:
+    """Whether this call's text is one the owner said yes to after it was shown (_final_text_gate, the same call), and the
+    shown draft names this file."""
+    import os
+
+    from app import own_identity_gate as gate
+
+    body, name = gate.normalize(gate.body_of(args)), os.path.basename(str(path)).lower()
+    return bool(name) and any(t == tool_name and b == body and name in shown.lower() for t, b, shown in approved)

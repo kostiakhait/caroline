@@ -203,6 +203,8 @@ class Operation:
     started_at: float = field(default_factory=time.monotonic)
     # What the call was given, shortened: the progress narrator says from it WHAT is being waited for (2026-11-27).
     args_preview: str = ""
+    # The tool and its whole arguments: a result equal to the one the same call gave before is not sent again (app/tool_output.py).
+    call_key: str = ""
     task: "asyncio.Task[Any] | None" = None
     # Per explicit instruction (2026-09-10): which tab's turn started this
     # operation (session_context.py's get_tab_id(), sampled once at
@@ -414,7 +416,9 @@ async def dispatch(
         log_event(f"plugin:{plugin_name}", "operation_blocked_unapproved_send", tool=tool_name, reason=send_blocked_reason)
         if agent:
             return {"operation_id": "", "status": "error", "error": f"Blocked: {send_blocked_reason} Do not try it again."}
-        if "your own account" in send_blocked_reason:
+        # Her own question already stands on the screen (permission_guard._unanswered_question_reason): asking again
+        # is what that reason forbids (2026-12-24).
+        if "your own account" in send_blocked_reason or "already on the user's screen" in send_blocked_reason:
             return {"operation_id": "", "status": "error", "error": f"Blocked: {send_blocked_reason}"}
         return {"operation_id": "", "status": "error", "error": f"Blocked: {send_blocked_reason} Ask the user explicitly and wait for a real answer before trying this again."}
     # A local file leaving the machine (2026-10-22; saving received files is not checked, 2026-11-10):
@@ -434,6 +438,7 @@ async def dispatch(
         handler = action_outcome.guard(plugin_name, tool_name, handler, tab_id)
     op = REGISTRY.create(tool_name, tab_id=tab_id)
     op.args_preview = json.dumps(args, ensure_ascii=False, default=str)[:200] if args else ""
+    op.call_key = f"{tool_name} {json.dumps(args or {}, ensure_ascii=False, sort_keys=True, default=str)}"
     memory_note = memory_nudge.note_tool_call(op.tab_id, tool_name)
 
     def report_progress(data: Any) -> None:
@@ -610,7 +615,11 @@ async def check_operation_status(args: dict[str, Any]) -> dict[str, Any]:
         op.collected = True
         REGISTRY.forget(op.id)
     body, images = split_media(body)
-    return {"content": [{"type": "text", "text": str(body)}, *images]}
+    from app import tool_output
+    from app.workspace_dir import WORKSPACE_DIR
+    text = tool_output.render(body, op.tool_name, WORKSPACE_DIR,
+                              call_key=op.call_key if op.status == "done" else None, tab_id=op.tab_id)
+    return {"content": [{"type": "text", "text": text}, *images]}
 
 
 @sdk_tool(

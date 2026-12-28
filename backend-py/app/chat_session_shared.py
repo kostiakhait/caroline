@@ -380,6 +380,10 @@ NARRATION_NETWORK_TIMEOUT_S = 45.0
 # more chances to land a comment.
 NARRATION_FAILURE_RETRY_S = 8.0
 
+# How much earlier than the interval a progress remark is started before the first one of a session has been timed:
+# making one took 15-50 s live (2026-12-28). Then it follows how long the remarks really take (narration_text.py).
+NARRATION_DEFAULT_LEAD_S = 20.0
+
 # Voice narration (2026-10-09), per explicit instruction ("непрерывный диалог, чтобы
 # реплики не накладывались одна на другую, но при этом между ними не было значимых
 # пауз. И чтобы они были осмысленными"): for an sw-mode VOICE turn (TTS or Visual
@@ -1409,7 +1413,7 @@ def _gather_recent_usable_lines(session_id: str | None, tab_id: str, workspace_d
     start blind."""
     lines: list[str] = []
     # edition:cut openai transcripts
-    session_ids = [session_id, *(load_tab_session_id(workspace_dir, tab_id, kind) for kind in ("claude", "openai"))]
+    session_ids = [session_id, *(load_tab_session_id(workspace_dir, tab_id, kind) for kind in ("claude", "openai", "sw"))]
     # edition:end
     #ic| session_ids = [session_id, *(load_tab_session_id(workspace_dir, tab_id, kind) for kind in ("claude",))]  # "claude" is the storage key of the tab's session pointer
     paths: list[Path] = []
@@ -1640,9 +1644,24 @@ def current_language_name(tab_id: str) -> str:
     hit = _language_guess_cache.get(tab_id)
     if hit is not None and hit[0] == stamp:
         return hit[1]
-    guess = _language_from_recent_user_messages(tab_id) or "English"
+    guess = _language_from_recent_user_messages(tab_id) or _last_language_of_any_tab() or "English"
     _language_guess_cache[tab_id] = (stamp, guess)
     return guess
+
+
+def _last_language_of_any_tab() -> str | None:
+    """The language the owner was last resolved to write in, on whichever tab. A tab with no language of its own yet and no
+    message of the owner in its record (a restart or an import swapped the workspace; 2026-12-17: her reminders and her
+    "I am back" greeting came out in English for half an hour) speaks the owner's language, not "English"."""
+    try:
+        files = sorted(Path(WORKSPACE_DIR).glob("last-language-*.json"), key=lambda f: f.stat().st_mtime, reverse=True)
+        for f in files:
+            lang = json.loads(f.read_text(encoding="utf-8")).get("lang")
+            if isinstance(lang, str) and lang.strip():
+                return lang.strip()
+    except Exception:  # noqa: BLE001
+        pass
+    return None
 
 
 def _dialogue_stamp(tab_id: str) -> tuple[str, int]:
@@ -1786,8 +1805,9 @@ def clear_tab_disk_state(workspace_dir: str, tab_id: str) -> None:
         except Exception as exc:
             log_event("engine", "clear_tab_delete_session_file_failed", tab_id=tab_id, error=str(exc))
     # edition:cut openai transcripts
-    openai_thread_id = load_tab_session_id(workspace_dir, tab_id, "openai")
-    if openai_thread_id:
+    for openai_thread_id in (load_tab_session_id(workspace_dir, tab_id, "openai"), load_tab_session_id(workspace_dir, tab_id, "sw")):
+        if not openai_thread_id:
+            continue
         try:
             (openai_transcripts_dir(workspace_dir) / f"{openai_thread_id}.jsonl").unlink(missing_ok=True)
         except Exception as exc:
@@ -2043,6 +2063,7 @@ __all__ = [
     'NARRATION_GENERATION_RETRY_ATTEMPTS',
     'NARRATION_NETWORK_TIMEOUT_S',
     'NARRATION_FAILURE_RETRY_S',
+    'NARRATION_DEFAULT_LEAD_S',
     'VOICE_NARRATION_TICK_S',
     'VOICE_NARRATION_STALE_REPEAT_WINDOW',
     'VOICE_NARRATION_FILLER_AFTER_S',

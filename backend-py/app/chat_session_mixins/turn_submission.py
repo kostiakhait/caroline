@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 from app.chat_session_shared import *  # noqa: F401,F403 -- see that module's own header
+from app import sw_codex
 
 
 def _loop_running() -> bool:
@@ -18,7 +19,8 @@ def _is_pseudo(tab_id: str) -> bool:
 
 class TurnSubmissionMixin:
     def submit(self, text: str, attachments: list[Any] | None = None, is_real_user: bool = True, is_voice: bool = False, pending_text: str | None = None, suppress_narration: bool = False,
-               request_text: str | None = None, relay: bool = False, advice_for: str | None = None) -> None:
+               request_text: str | None = None, relay: bool = False, advice_for: str | None = None,
+               skip_fast: bool = False) -> None:
         # Per standing instruction ("ВЕЗДЕ логируем и ВСЁ"): this is the
         # single choke point EVERY turn goes through -- real user messages,
         # every proactive/internal nudge (inject_proactive already logs
@@ -26,6 +28,13 @@ class TurnSubmissionMixin:
         # every replay -- confirmed live tonight this had NO logging of
         # its own at all, unlike inject_proactive.
         attachments = attachments or []
+        # After the owner's Stop only his next message starts work again, and it takes along everything kept meanwhile
+        # (stop_control._latch_owner_stop).
+        if getattr(self, "_owner_stop_latched", False):
+            if not is_real_user:
+                self._keep_until_owner_speaks(text, attachments)
+                return
+            text, attachments = self._join_kept_after_stop(text, attachments)
         # The piastre balance comes first (owner, 2026-12-17): no turn of any engine starts on an empty one. A known positive
         # balance lets the turn through at once; otherwise it is read (and a top-up asked for) before the turn goes on.
         from app import topup_gate
@@ -34,7 +43,8 @@ class TurnSubmissionMixin:
         elif not topup_gate.known_positive() and _loop_running():
             asyncio.create_task(self._topup_then_submit(dict(
                 text=text, attachments=attachments, is_real_user=is_real_user, is_voice=is_voice, pending_text=pending_text,
-                suppress_narration=suppress_narration, request_text=request_text, relay=relay, advice_for=advice_for)))
+                suppress_narration=suppress_narration, request_text=request_text, relay=relay, advice_for=advice_for, skip_fast=skip_fast),
+                getattr(self, "_owner_stop_epoch", 0)))
             return
         # Per explicit instruction (2026-10-15): queue BEFORE anything else
         # below (the stop-note handling, memory_turns.start_turn, chat-mode
@@ -60,6 +70,13 @@ class TurnSubmissionMixin:
             self.funds_blocked_queued_turns.append({"text": text, "attachments": attachments, "is_real_user": is_real_user, "is_voice": is_voice, "pending_text": pending_text})
             asyncio.create_task(self._publish_status())
             return
+        # The Claude login is gone (PLAN-AKINAKES-AGENTS 1a): the message waits with the broken turn and goes on by itself
+        # once the login works again. A new message is also a reason to look at the login right now.
+        if self._login_blocked():
+            self._hold_for_login({"text": text, "attachments": attachments, "is_real_user": is_real_user, "is_voice": is_voice, "pending_text": pending_text})
+            asyncio.create_task(self._publish_status())
+            asyncio.create_task(self._check_login_restored(force=True))
+            return
         if is_real_user and self._stop_note_pending:
             # Delivered by _push_message as its own, machine-marked block --
             # not glued into the user's words, so language detection and the
@@ -81,8 +98,14 @@ class TurnSubmissionMixin:
         if self.pending_interim_notes:
             text = self._with_interim_notes(text)
             self.pending_interim_notes = []
-        if load_chat_mode(self.workspace_dir, self.tab_id) == "sw":
+        chat_mode = load_chat_mode(self.workspace_dir, self.tab_id)
+        # While the fast lane is asked, new input waits its turn the way it does behind any small-model turn.
+        if sw_codex.small_model(chat_mode) or self._fast_only_turn:
             self._route_sw_turn(text, attachments, is_real_user, is_voice, suppress_narration, request_text, relay)
+            return
+        if not skip_fast and self._fast_gate_applies(chat_mode, text, attachments, is_real_user):
+            self._fast_only_turn = True
+            self._start_small_model_turn(text, attachments, True, is_voice)
             return
         # Bug fix (2026-09-18), per explicit instruction after a real
         # incident: never push straight into the live client while a
@@ -317,9 +340,11 @@ class TurnSubmissionMixin:
     _topup_refused_at: float = 0.0
     _topup_lock: "asyncio.Lock | None" = None
 
-    async def _topup_then_submit(self, kw: dict[str, Any]) -> None:
+    async def _topup_then_submit(self, kw: dict[str, Any], stop_epoch: int = 0) -> None:
         """The balance is read; an empty one is shown to the person as the top-up window (a request of theirs waits for it) and
-        the turn goes on only when the balance is positive. Turns she makes herself are dropped on an empty balance."""
+        the turn goes on only when the balance is positive. Turns she makes herself are dropped on an empty balance.
+        Anything that was on its way here when the owner pressed Stop waits for his next message while the Stop holds
+        (stop_control._latch_owner_stop)."""
         from app import topup_gate
         if self._topup_lock is None:
             self._topup_lock = asyncio.Lock()
@@ -335,6 +360,9 @@ class TurnSubmissionMixin:
                 if not go:
                     self._topup_refused_at = time.monotonic()
             log_event("engine", "topup_gate", tab_id=self.tab_id, is_real_user=kw["is_real_user"], goes_on=go)
+            if go and getattr(self, "_owner_stop_epoch", 0) != stop_epoch and getattr(self, "_owner_stop_latched", False):
+                self._keep_until_owner_speaks(kw["text"], kw.get("attachments"))
+                go = False
             if go:
                 self._topup_pass = True
                 self.submit(**kw)
@@ -414,7 +442,7 @@ class TurnSubmissionMixin:
         held = self._held_user_messages
         if any(attachments for _text, attachments, _voice in held) or not any(voice for _text, _attachments, voice in held):
             return
-        if load_chat_mode(self.workspace_dir, self.tab_id) != "sw":
+        if not sw_codex.small_model(load_chat_mode(self.workspace_dir, self.tab_id)):
             return
         text = self._with_interim_notes("\n\n".join(item_text for item_text, _attachments, _voice in held if item_text))
         lines = _read_recent_dialogue_lines(self.last_saved_session_id, self.tab_id, self.workspace_dir, RECENT_DIALOGUE_WINDOW)
@@ -512,6 +540,17 @@ class TurnSubmissionMixin:
         if len(held) > 1:
             log_event("engine", "user_messages_merged", tab_id=self.tab_id, count=len(held), text_len=len(text))
         self.submit(text, attachments, True, is_voice)
+    def _fast_gate_applies(self, chat_mode: str | None, text: str, attachments: list[Any], is_real_user: bool) -> bool:
+        """Whether the fast lane (small_model_engine.try_fast_answer) is asked before the engine gets this message: a person's
+        own words, nothing attached, the engine idle. SW tabs only: the fast lane is paid from the SquirrelWisdom wallet, and
+        Claude and Codex tabs run on the person's subscription."""
+        from app import product_role
+
+        return (
+            is_real_user and not attachments and "[The user attached these files" not in text
+            and sw_codex.on_codex(chat_mode) and not self.turn_pending and not self.small_model_active
+            and not self.forced_compaction_result_pending and product_role.fast_lane_applies(self.tab_id)
+        )
     def _route_sw_turn(self, text: str, attachments: list[Any], is_real_user: bool, is_voice: bool, suppress_narration: bool = False,
                        request_text: str | None = None, relay: bool = False) -> None:
         """Every turn in "sw" mode goes here, never to the Claude SDK (2026-10-03):
@@ -576,6 +615,9 @@ class TurnSubmissionMixin:
             return True
         if self.ended:
             return False
+        if getattr(self, "_owner_stop_latched", False):   # kept for the owner's next message; the status stays idle
+            self._keep_until_owner_speaks(text, attachments)
+            return True
         attachments = attachments or []
         # No internal note carries encoded data or outgrows a compacted context (2026-12-11: a 1.1M-character
         # note with a base64 screenshot in it compacted one session 88 times in 90 minutes).

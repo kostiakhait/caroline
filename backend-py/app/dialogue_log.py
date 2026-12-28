@@ -218,3 +218,23 @@ def render(entries: list[dict[str, Any]]) -> str:
     out.reverse()
     head = f"(the {skipped} oldest of the selected messages are left out for length; ask with a smaller limit or contains)\n\n" if skipped else ""
     return head + "\n\n".join(out) if out else "(no messages match)"
+
+
+RECENT_WINDOW_S = 30 * 60
+
+
+def recent_exchange(workspace_dir: str, within_s: float = RECENT_WINDOW_S, chars: int = 300, limit: int = 12) -> list[str]:
+    """What the owner wrote and what was shown to him in the last `within_s` seconds, on any tab, oldest first (lines
+    for a model that judges whether a new letter merely confirms what the owner has just done)."""
+    cutoff = (time.time() - within_s) * 1000
+    entries: list[dict[str, Any]] = []
+    try:
+        paths = list(Path(workspace_dir).glob("dialogue-log-*.jsonl"))
+    except OSError:
+        return []
+    for path in paths:
+        tab = path.stem[len("dialogue-log-"):]
+        entries.extend(e for e in read_entries(workspace_dir, tab)
+                       if e.get("ms", 0) >= cutoff and (e.get("role") == USER or e.get("kind") in (SHOWN, REPORT)))
+    entries.sort(key=lambda e: e.get("ms", 0))
+    return [line_of(e, chars) for e in entries[-limit:]]

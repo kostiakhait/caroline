@@ -37,7 +37,7 @@ def test_check_operation_status_returns_the_picture_as_an_image_block():
 
     reply = asyncio.run(scenario())
     text, image = reply["content"]
-    assert "'status': 'done'" in text["text"] and PNG not in text["text"]
+    assert 'width' in text["text"] and '1280' in text["text"] and PNG not in text["text"]
     assert image == {"type": "image", "data": PNG, "mimeType": "image/png"}
 
 

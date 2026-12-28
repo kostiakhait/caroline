@@ -4,6 +4,68 @@ from app.chat_session_shared import *  # noqa: F401,F403 -- see that module's ow
 
 
 class StopControlMixin:
+    def _latch_owner_stop(self) -> None:
+        """The owner's Stop (2026-12-28, owner: «После кнопки стоп работа может быть возобновлена только новым
+        сообщением, пришедшим после нажатия кнопки» and «Не надо ничего выбрасывать!!!! Это все должно попасть в диалог
+        со следующим пользовательским сообщением»). Live, tab 5: a message sent a second before the click sat in the
+        merge window and started a turn three seconds after it, and the backend's own "agents were lost" note started
+        another. Now nothing starts a turn until the owner's next message, and nothing is lost: the messages held for
+        merging wait for it (their merge timer is cancelled, the next message joins them), and whatever else would have
+        started a turn meanwhile -- a note of the backend's own, news from outside, a message that was still in the
+        balance check at the click -- is kept and goes to the model in front of that message (_join_kept_after_stop)."""
+        self._owner_stop_epoch = getattr(self, "_owner_stop_epoch", 0) + 1
+        self._owner_stop_latched = True
+        flush = getattr(self, "_held_user_flush", None)
+        if flush is not None:
+            flush.cancel()
+        self._held_user_flush = None
+        # The messages held for merging are kept the same way (and saved with the rest): the next message goes after them.
+        held, self._held_user_messages = getattr(self, "_held_user_messages", None) or [], []
+        kept = getattr(self, "_after_stop_kept", None) or []
+        self._after_stop_kept = kept + [(text, list(attachments or [])) for text, attachments, _voice in held]
+        self._save_after_stop()
+        log_event("engine", "owner_stop_latched", tab_id=self.tab_id, held_messages=len(held))
+
+    def _save_after_stop(self) -> None:
+        """On disk with every change (2026-12-28, the owner): a restart before his next message loses nothing."""
+        if getattr(self, "headless", False):
+            return   # a background session is disposed with its stop; nothing of it waits for the owner
+        from app.durability import save_after_stop
+
+        save_after_stop(self.workspace_dir, self.tab_id, bool(getattr(self, "_owner_stop_latched", False)),
+                        list(getattr(self, "_after_stop_kept", None) or []))
+
+    def _restore_after_stop(self) -> None:
+        """At the session's start: a Stop that held when the backend went down holds again, with what it kept."""
+        if getattr(self, "headless", False):
+            return
+        from app.durability import load_after_stop
+
+        latched, kept = load_after_stop(self.workspace_dir, self.tab_id)
+        self._owner_stop_latched, self._after_stop_kept = latched, kept
+        if latched or kept:
+            log_event("engine", "owner_stop_restored", tab_id=self.tab_id, latched=latched, kept=len(kept))
+
+    def _keep_until_owner_speaks(self, text: str, attachments: list[Any] | None = None) -> None:
+        """A turn that would start while the owner's Stop holds: kept for his next message, not run."""
+        kept = getattr(self, "_after_stop_kept", None)
+        if kept is None:
+            kept = self._after_stop_kept = []
+        kept.append((str(text or ""), list(attachments or [])))
+        self._save_after_stop()
+        log_event("engine", "owner_stop_kept_for_next_message", tab_id=self.tab_id, kept=len(kept), text=str(text or "")[:160])
+
+    def _join_kept_after_stop(self, text: str, attachments: list[Any]) -> tuple[str, list[Any]]:
+        """The owner's first message after his Stop ends it, and takes along everything kept meanwhile, in order."""
+        self._owner_stop_latched = False
+        kept, self._after_stop_kept = getattr(self, "_after_stop_kept", None) or [], []
+        self._save_after_stop()
+        if not kept:
+            return text, attachments
+        log_event("engine", "owner_stop_kept_joined", tab_id=self.tab_id, count=len(kept))
+        joined = "\n\n".join([t for t, _a in kept if t] + [text])
+        return joined, [a for _t, atts in kept for a in atts] + list(attachments or [])
+
     def _forget_stopped_work(self) -> None:
         """The owner's Stop is final (2026-12-01, owner: "Нажатие кнопки STOP означает СТОП, повторный запуск этих же
         задач возможен только с указания владельца"): nothing of the stopped work is kept to be started again by itself
@@ -20,6 +82,8 @@ class StopControlMixin:
         durability.clear_pending_one_shot_followup(ws, tab)
         dropped_funds = len(getattr(self, "funds_blocked_queued_turns", None) or [])
         self.funds_blocked_queued_turns = []
+        dropped_funds += len(getattr(self, "login_blocked_queued_turns", None) or [])
+        self.login_blocked_queued_turns = []          # Stop means stop: nothing held for the login goes on later either
         dropped_parts = len(memory_advisor.take_split_parts(tab))
         stopped_background = 0
         try:
@@ -44,6 +108,7 @@ class StopControlMixin:
         # the main path below must invalidate it the same way.
         self._narration_stop_epoch += 1
         if by_owner:
+            self._latch_owner_stop()
             try:
                 self._forget_stopped_work()
             except Exception as exc:  # noqa: BLE001 -- the stop itself goes on

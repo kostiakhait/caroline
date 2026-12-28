@@ -36,6 +36,7 @@ from playwright.async_api import async_playwright
 
 from app.plugins import _rocat_tabs as rocat
 from app.plugins import app_browser_cdp as cdp
+from app.rocat_proxy import playwright_proxy
 from app.web_browser import browser_user_agent, bundled_chromium_path
 from app.logging_setup import log_event
 from app.workspace_dir import WORKSPACE_DIR
@@ -129,12 +130,14 @@ async def _launch(label: str, url: str | None, headless: bool, on_screen: bool =
     chromium = bundled_chromium_path()
     if chromium is not None:
         options["executable_path"] = str(chromium)   # a dev tree without it uses Playwright's own lookup
+    if (proxy := playwright_proxy()) is not None:
+        options["proxy"] = proxy   # in RoCat she goes out the browser's way (app/rocat_proxy.py)
     # A window nobody is to see must not take the keyboard from what the person is typing into.
     focused = ctypes.windll.user32.GetForegroundWindow() if sys.platform == "win32" and not (headless or on_screen) else 0
     context = await pw.chromium.launch_persistent_context(str(profile_dir), args=args, **options)
     page = context.pages[0] if context.pages else await context.new_page()
     if headless and url:
-        await page.goto(url)
+        await rocat.goto(page, url)
     window = _Window(label, context, page, port, headless)
     if not headless:
         try:
@@ -181,7 +184,7 @@ async def _open_window(label: str, url: str | None, headless: bool | None = None
         if not want and on_screen is not None and on_screen != existing.on_screen:
             await _place(existing, on_screen)   # None leaves it where it is: the person may be using it
         if url:
-            await existing.page.goto(url)
+            await rocat.goto(existing.page, url)
         return existing
     if existing is not None:
         # The other mode: the profile folder is released first, then reopened at the same page.
@@ -204,7 +207,7 @@ async def _open_tab(label: str, url: str | None, headless: bool, on_screen: bool
         # app_browser_cdp works on this very tab under the window's stand-in port.
         cdp._cache[existing.port] = cdp._Cached(page.context.browser, page)
     elif url:
-        await existing.page.goto(url)
+        await rocat.goto(existing.page, url)
         await rocat.note(label, existing.page)
     existing.headless = _modes[label] = headless
     if on_screen and not headless:
@@ -244,6 +247,25 @@ async def close_window(label: str) -> dict[str, Any]:
         else:
             await _close_window_process(window)
     return {"label": label, "closed": window is not None}
+
+
+async def close_task_tabs(session: str) -> list[str]:
+    """The end of a task in RoCat: the tabs the session worked in close (_rocat_tabs.close_session_tabs). -> the labels."""
+    if not rocat.active():
+        return []
+    async with _open_lock:
+        closed = await rocat.close_session_tabs(await _get_playwright(), session)
+        for label in closed:
+            window = _windows.pop(label, None)
+            _modes.pop(label, None)
+            if window is not None:
+                cdp._cache.pop(window.port, None)
+        # another name of a closed tab
+        for label, window in list(_windows.items()):
+            if window.page.is_closed():
+                _windows.pop(label, None)
+                cdp._cache.pop(window.port, None)
+    return closed
 
 
 async def list_windows() -> list[dict[str, Any]]:

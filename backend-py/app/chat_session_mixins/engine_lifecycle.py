@@ -2,7 +2,9 @@ from __future__ import annotations
 
 from app import ferret_project
 from app.chat_session_shared import *  # noqa: F401,F403 -- see that module's own header
+from app import sw_codex
 from app import action_ledger, product_role, skills, tab_profile
+from app.foreground_wait_guard import hook as _foreground_wait_hook
 
 
 class EngineLifecycleMixin:
@@ -114,13 +116,16 @@ class EngineLifecycleMixin:
         mode = load_chat_mode(self.workspace_dir, self.tab_id)
         if mode != "sw" and self._hand_sw_turn_over():
             return "switching"
-        if mode == "sw":
+        if sw_codex.small_model(mode):
             wanted = "sw"
             if self.client is None:
                 return "unchanged"
         else:
-            wanted = "openai" if mode == "openai" and openai_available(self.workspace_dir) else "claude"
-            if wanted == self.engine_kind or self.client is None:
+            # SW on Codex (app/sw_codex.py) is the Codex engine with SquirrelWisdom's provider: a switch between it and the
+            # person's own Codex is a switch of engine too (another process, another key).
+            wanted_sw = sw_codex.on_codex(mode)
+            wanted = "openai" if wanted_sw or (mode == "openai" and openai_available(self.workspace_dir)) else "claude"
+            if (wanted == self.engine_kind and wanted_sw == getattr(self, "engine_sw", False)) or self.client is None:
                 return "unchanged"
         # The mode changed: a retry armed against the OLD engine's failure (bad key, outage)
         # must not fire into the new one -- cancelled here, before the busy check, so it
@@ -337,8 +342,12 @@ class EngineLifecycleMixin:
             pass  # already gone -- not an error for a caller whose whole point is "make sure it's dead"
         except Exception as exc:
             log_event("engine", "force_kill_cli_process_failed", tab_id=self.tab_id, error=str(exc))
+    def _session_key(self) -> str:
+        """Where this engine keeps the tab's session/thread id: SW on Codex has its own (a thread keeps its provider)."""
+        return "sw" if self.engine_kind == "openai" and getattr(self, "engine_sw", False) else self.engine_kind
+
     def _resolve_resume_session_id(self) -> str | None:
-        stored = load_tab_session_id(self.workspace_dir, self.tab_id, self.engine_kind)
+        stored = load_tab_session_id(self.workspace_dir, self.tab_id, self._session_key())
         if stored:
             return stored
         if self.engine_kind != "claude":
@@ -567,6 +576,12 @@ class EngineLifecycleMixin:
             )
             dialogue_ms = round((time.monotonic() - started) * 1000)
             question = self.last_real_user_question
+            # What was saved of earlier tasks like this one is found at once, on this machine (app/recipes.py); the remote search
+            # below takes 20+ seconds, long after the model has begun finding the way out by itself.
+            from app import recipes
+
+            if local_recipes := recipes.block(self.workspace_dir, item["memory_advice_for"]):
+                item["message"]["message"]["content"].append({"type": "text", "text": _SYNTHETIC_TURN_MARKER + local_recipes})
             lookup = asyncio.ensure_future(memory_block(item["memory_advice_for"], dialogue, self.tab_id))
             done, _ = await asyncio.wait({lookup}, timeout=MEMORY_ADVICE_HOLD_S)
             if not done:
@@ -666,12 +681,12 @@ class EngineLifecycleMixin:
         # migration fallback, not needed here) still re-sets it the same way
         # moments later, this is strictly an earlier, narrower first read.
         if self.last_saved_session_id is None:
-            self.last_saved_session_id = load_tab_session_id(self.workspace_dir, self.tab_id, self.engine_kind)
+            self.last_saved_session_id = load_tab_session_id(self.workspace_dir, self.tab_id, self._session_key())
         # edition:cut claude-openai session loop
         await self._default_to_sw_without_claude()
         while not self.ended:
             try:
-                if load_chat_mode(self.workspace_dir, self.tab_id) == "sw":
+                if sw_codex.small_model(load_chat_mode(self.workspace_dir, self.tab_id)):
                     # sw mode (2026-10-03 bug fix, confirmed live): submit()/
                     # inject_proactive() route every turn straight to the small-model
                     # cascade (_route_sw_turn) and never feed this loop's own
@@ -692,7 +707,7 @@ class EngineLifecycleMixin:
                     # nothing keeps treating it as this tab's live agent.
                     self.client = None
                     self._set_conn_state("connected")
-                    while not self.ended and load_chat_mode(self.workspace_dir, self.tab_id) == "sw":
+                    while not self.ended and sw_codex.small_model(load_chat_mode(self.workspace_dir, self.tab_id)):
                         await asyncio.sleep(5.0)
                     continue
                 self.hang_count = 0
@@ -752,8 +767,10 @@ class EngineLifecycleMixin:
                 self._inflight_reset()
                 log_event("engine", "run_loop_fresh_session", tab_id=self.tab_id)
 
+                chosen_mode = load_chat_mode(self.workspace_dir, self.tab_id)
+                self.engine_sw = sw_codex.on_codex(chosen_mode)
                 self.engine_kind = (
-                    "openai" if load_chat_mode(self.workspace_dir, self.tab_id) == "openai" and openai_available(self.workspace_dir)
+                    "openai" if self.engine_sw or (chosen_mode == "openai" and openai_available(self.workspace_dir))
                     else "claude"
                 )
                 mode = await resolve_mode(self.workspace_dir, self.tab_id)
@@ -930,7 +947,9 @@ class EngineLifecycleMixin:
                     # _ensure_settings_file's own docstring for the bug this
                     # fixes.
                     "settings": _ensure_settings_file(self.workspace_dir),
-                    "hooks": {"PreCompact": [HookMatcher(hooks=[self._pre_compact_hook])]},
+                    # A long wait in the foreground keeps the owner's messages out of the turn (foreground_wait_guard.py).
+                    "hooks": {"PreCompact": [HookMatcher(hooks=[self._pre_compact_hook])],
+                              "PreToolUse": [HookMatcher(matcher="Bash|PowerShell", hooks=[_foreground_wait_hook])]},
                     # Bug fix (2026-09-13), confirmed live (tab 2, "Flying
                     # Squirrel", twice -- 2026-09-11 and again 2026-09-13):
                     # the SDK's own subprocess transport frames the CLI's
@@ -982,7 +1001,15 @@ class EngineLifecycleMixin:
                 self._open_tool_calls = {}  # a new stream: no call of the old one can still answer
                 self._input_preparing = False
                 if self.engine_kind == "openai":
-                    self.client = CodexEngine(build_codex_options(self.workspace_dir, system_prompt_append, mcp_servers, resume_session_id, self.tab_id))
+                    sw_key = None
+                    if self.engine_sw:
+                        from app.model_key_provisioning import get_model_provider_key
+                        sw_key = await get_model_provider_key()
+                        if not sw_key:
+                            gate = await require_sw_or_prompt(self.send, True)
+                            log_event("engine", "sw_codex_no_key", tab_id=self.tab_id, gate_ok=gate.ok)
+                    self.client = CodexEngine(build_codex_options(self.workspace_dir, system_prompt_append, mcp_servers,
+                                                                  resume_session_id, self.tab_id, sw_key=sw_key if self.engine_sw else None))
                 else:
                     options = ClaudeAgentOptions(**options_kwargs)
                     self.client = ClaudeEngine(options)
@@ -1067,6 +1094,8 @@ class EngineLifecycleMixin:
                         not_logged_in = next((t for t in text_blocks if NOT_LOGGED_IN_PATTERN.search(t)), None)
                         if not_logged_in:
                             log_event("engine", "not_logged_in_suppressed", tab_id=self.tab_id)
+                            # Kept, not thrown away (PLAN-AKINAKES-AGENTS 1a): handed back by _resume_after_login.
+                            self._hold_broken_turn_for_login()
                             # Bug fix (2026-09-12): unlike its two siblings just above
                             # (prompt_too_long, tool_concurrency), this branch used to just
                             # log and swallow the turn -- carolineStatus was left at
@@ -1282,7 +1311,7 @@ class EngineLifecycleMixin:
                     sid = getattr(message, "session_id", None)
                     if sid and sid != self.last_saved_session_id and not self.restart_for_unrecoverable_session:
                         self.last_saved_session_id = sid
-                        save_tab_session_id(self.workspace_dir, self.tab_id, sid, self.engine_kind)
+                        save_tab_session_id(self.workspace_dir, self.tab_id, sid, self._session_key())
 
                     if isinstance(message, ResultMessage):
                         # Bug fix (2026-09-11): confirmed live -- a
@@ -1454,8 +1483,16 @@ class EngineLifecycleMixin:
                                     self.resumed_answer_nudges = 0
                             if resumed_nudged:
                                 pass
-                            elif error_result:
+                            elif error_result and (self.conn_state.get("kind") in ("limited", "billing_blocked", "not_logged_in", "auth_failed")
+                                                   or not was_real_user_turn):
+                                # a cap, a provider refusal or a lost sign-in holds the turn: its own retry goes on
                                 log_event("engine", "post_turn_completion_check_skipped_error_result", tab_id=self.tab_id)
+                            elif error_result:
+                                # Owner's rule 2026-12-28 (PLAN-AKINAKES-AGENTS 1g): a turn of the owner's request cut off by an
+                                # error that is no block (a hang force-close, an error during execution) is checked like any other
+                                # and goes on if the work is not done.
+                                log_event("engine", "post_turn_completion_check_after_error_result", tab_id=self.tab_id)
+                                self._fire_post_turn_completion_check()
                             elif was_real_user_turn or (was_awaiting_post_turn_check_reply and self.turn_saw_any_visible_text):
                                 self._fire_post_turn_completion_check()
                             elif not was_awaiting_post_turn_check_reply and not self.turn_saw_any_visible_text:

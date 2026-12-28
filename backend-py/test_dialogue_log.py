@@ -244,3 +244,12 @@ def test_a_message_that_must_be_shown_is_never_withheld_but_still_translated(wor
     assert shown["message"]["content"][0]["text"] == "Я остановила задачу."          # this one: shown, in the user's language
     assert reviewed == ["I stopped this task."] and asked == ["Russian"]              # the review was not even asked for it
 
+
+def test_a_tab_without_a_language_or_user_messages_speaks_the_language_resolved_elsewhere(workspace):
+    """2026-12-17: after the workspace was swapped, a tab with no message of the owner answered reminders in English."""
+    shared, ws = workspace
+    assert shared.current_language_name("1") == "English"                      # nothing known anywhere
+    shared._save_persisted_language("2", "Russian")
+    shared._language_guess_cache.clear()
+    assert shared.current_language_name("1") == "Russian"                      # the owner's language, not the default
+

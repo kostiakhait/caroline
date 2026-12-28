@@ -19,7 +19,7 @@ from pathlib import Path
 from typing import Any
 
 from fastapi import FastAPI, Request, WebSocket, WebSocketDisconnect
-from fastapi.responses import JSONResponse, Response
+from fastapi.responses import HTMLResponse, JSONResponse, Response
 from pydantic import BaseModel
 
 from app.session_context import register_sessions_getter
@@ -62,7 +62,7 @@ from app.login_api import (
     verify_and_save_login,
 )
 from app.logging_setup import log_event
-from app.origin_guard import is_cross_origin_browser_request, is_foreign_host
+from app.origin_guard import host_allowed_origins, is_cross_origin_browser_request, is_foreign_host
 from app.persona import (
     get_persona,
     get_persona_edit_state,
@@ -126,6 +126,22 @@ async def _require_remote_owner_session(request: Request, call_next):
         if is_foreign_host(request.headers.get("host")):
             log_event("engine", "local_api_rejected_foreign_host", host=request.headers.get("host"), path=request.url.path)
             return JSONResponse({"ok": False, "error": "Requests must address 127.0.0.1 or localhost."}, status_code=403)
+        # The host's own page (chrome://caroline in RoCat) is another origin: its JSON POSTs come after a preflight, and it
+        # reads the answers. Without these headers the preflight got 405 and nothing it sent arrived (closing a tab, the
+        # tab list, the remote tabs): seen 2026-12-27, a closed tab came back with its conversation. Only the host's exact
+        # origins (CAROLINE_ALLOWED_ORIGINS) get them.
+        origin = (request.headers.get("origin") or "").rstrip("/")
+        if origin and origin in host_allowed_origins():
+            cors = {"Access-Control-Allow-Origin": origin, "Vary": "Origin"}
+            if request.method == "OPTIONS" and request.headers.get("access-control-request-method"):
+                cors.update({"Access-Control-Allow-Methods": "GET, POST, OPTIONS", "Access-Control-Allow-Headers": "Content-Type",
+                             "Access-Control-Max-Age": "600"})
+                if request.headers.get("access-control-request-private-network"):
+                    cors["Access-Control-Allow-Private-Network"] = "true"
+                return Response(status_code=204, headers=cors)
+            response = await call_next(request)
+            response.headers.update(cors)
+            return response
         return await call_next(request)
 
     rejection = await _remote_owner_rejection(request.headers.get("authorization") or "")
@@ -466,12 +482,15 @@ async def get_local_file(path: str, download: bool = False) -> Any:
     reads/writes anything on this machine's disk via its own tool
     implementations; this endpoint doesn't grant new access, only a new
     transport for content this process could already reach directly."""
-    file_path = file_download.resolve_path(path, WORKSPACE_DIR)
+    file_path = file_download.resolve_path(path, WORKSPACE_DIR, allow_dir=True)
     if file_path is None:
         recovered = _recover_mangled_local_path(path)
         if recovered is None:
             return JSONResponse({"ok": False, "error": f'No such file: "{path}"'}, status_code=404)
         file_path = recovered
+    if file_path.is_dir():
+        # 2026-12-28 (PLAN-AKINAKES-AGENTS 1в): a link to a folder lists it; it is never a download.
+        return HTMLResponse(file_download.list_folder_html(file_path, ""))
     mime, _ = mimetypes.guess_type(str(file_path))
     headers = {"Content-Disposition": f"attachment; filename*=UTF-8''{quote(file_path.name)}"} if download else None
     return Response(content=file_path.read_bytes(), media_type=mime or "application/octet-stream", headers=headers)
@@ -1316,7 +1335,7 @@ async def _handle_control_request_inner(
         if not path:
             return {"type": "control_response", "op": op, "ok": False, "stderr": "open_file requires path", "requestId": request_id}
         # a Linux absolute path loses its leading "/" to the file:/// link (see app/file_download.py)
-        path = str(file_download.resolve_path(path, WORKSPACE_DIR) or path)
+        path = str(file_download.resolve_path(path, WORKSPACE_DIR, allow_dir=True) or path)   # a folder opens in Explorer/Finder
         if not Path(path).exists():
             log_event("engine", "open_file_not_found", path=path)
             return {"type": "control_response", "op": op, "ok": False, "stderr": f"No such file: {path}", "requestId": request_id}

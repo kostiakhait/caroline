@@ -252,7 +252,9 @@ PLUGIN = Plugin(
             "compute_foreign_tool_overlap), not just discouraged by prompt. " +
             ("Each label is a tab of the person's own RoCat browser, behind the tab they are on, and shares their sign-ins there. "
              "Pass show=true only when the person has to act in it or asks to see it; headless=true leaves it behind theirs. "
-             "These tabs do not work while the RoCat window is minimized. " if rocat.active() else
+             "These tabs do not work while the RoCat window is minimized: before app_browser_screenshot or "
+             "app_browser_describe check rocat_window_state and restore a minimized window with rocat_window_restore "
+             "(a screenshot of a tab in a minimized window is refused). " if rocat.active() else
              "Each label is its own persistent browser profile of the bundled Chromium: the window and the headless browser of one label share its sign-in, cookies and storage. Her windows stand OFF SCREEN, out of the person's way. Pass show=true only when the person has to act in the window (sign-in, a check the site asks of them, a payment) or asks to see it, and show=false to move it away again; leave it out to keep the window where it is. headless=true works with no window at all; leave headless out to keep the label as it is. ") +
             "purpose is a short note on why you're opening/"
             "focusing it (e.g. \"checking WhatsApp for a reply\") -- recorded so list_my_windows can later tell "

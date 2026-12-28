@@ -91,8 +91,14 @@ def _parse_ids(answer: str, valid_ids: set[str]) -> list[str]:
     return [part.strip() for part in stripped.split(",") if part.strip() in valid_ids]
 
 
+
+def _cheap_model() -> str:
+    from app import aux_models
+
+    return aux_models.narrator() or "SMALL"
+
 async def _select_via_sw(query: str, candidates: list[dict[str, Any]], session: str) -> list[str]:
-    result = await call_v2("ai:resolve", key=CAROLINE_SW_KEY, question=_selection_prompt(query, candidates), model="SMALL", session=session)
+    result = await call_v2("ai:resolve", key=CAROLINE_SW_KEY, question=_selection_prompt(query, candidates), model=_cheap_model(), session=session)
     answer = result.get("result")
     if not isinstance(answer, str):
         raise RuntimeError("recall_memory's search call (ai:resolve) returned no result text")
