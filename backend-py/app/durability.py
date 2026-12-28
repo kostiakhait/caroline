@@ -95,6 +95,41 @@ def _pending_turn_path(workspace_dir: str, tab_id: str) -> Path:
     return Path(workspace_dir) / f"pending-turn-{_sanitize_tab_id(tab_id)}.json"
 
 
+def _after_stop_path(workspace_dir: str, tab_id: str) -> Path:
+    return Path(workspace_dir) / f"after-stop-{_sanitize_tab_id(tab_id)}.json"
+
+
+def save_after_stop(workspace_dir: str, tab_id: str, latched: bool, kept: list) -> None:
+    """The owner's Stop and what is kept for his next message (stop_control._latch_owner_stop) outlive a restart
+    (2026-12-28). Nothing to keep and no Stop holding: the file goes."""
+    path = _after_stop_path(workspace_dir, tab_id)
+    try:
+        if not latched and not kept:
+            path.unlink(missing_ok=True)
+            return
+        path.parent.mkdir(parents=True, exist_ok=True)
+        tmp = path.with_suffix(".json.tmp")
+        tmp.write_text(json.dumps({"latched": latched, "kept": [[t, a] for t, a in kept]}, indent=2, ensure_ascii=False) + "\n",
+                       encoding="utf-8")
+        tmp.replace(path)
+    except Exception as exc:  # noqa: BLE001 -- logged; the session keeps its state in memory either way
+        log_event("engine", "save_after_stop_failed", tab_id=tab_id, error=str(exc))
+
+
+def load_after_stop(workspace_dir: str, tab_id: str) -> tuple[bool, list]:
+    """(latched, kept) as saved by save_after_stop; (False, []) when there is nothing."""
+    path = _after_stop_path(workspace_dir, tab_id)
+    try:
+        if not path.exists():
+            return False, []
+        data = json.loads(path.read_text(encoding="utf-8"))
+        kept = [(str(t or ""), list(a or [])) for t, a in data.get("kept") or []]
+        return bool(data.get("latched")), kept
+    except Exception as exc:  # noqa: BLE001 -- a broken file must not keep the tab from starting
+        log_event("engine", "load_after_stop_failed", tab_id=tab_id, error=str(exc))
+        return False, []
+
+
 def _merged_with_unanswered(workspace_dir: str, tab_id: str, text: str, attachments: list) -> tuple[str, list]:
     """A real message that comes while an earlier real one is still unanswered joins it instead of replacing it
     (2026-12-01: a task with its screenshot, then "Действуй по задаче с Давидом", then "Делай" -- after the restart only

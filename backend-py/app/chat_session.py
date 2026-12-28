@@ -139,6 +139,10 @@ class ChatSession(
         # User messages waiting out USER_MESSAGE_MERGE_WINDOW_S (see submit_or_try_small_model).
         self._held_user_messages: list[tuple[str, list[Any], bool]] = []
         self._held_user_flush: asyncio.TimerHandle | None = None
+        # The owner's Stop and what it keeps for his next message survive a restart (stop_control._latch_owner_stop).
+        self._owner_stop_latched = False
+        self._after_stop_kept: list[tuple[str, list[Any]]] = []
+        self._restore_after_stop()
         # reply.review calls started before their text is known to be final -- see
         # _review_ahead. (text, task) -> the call.
         self._reviews_ahead: dict[tuple[str, str], asyncio.Task[str | None]] = {}

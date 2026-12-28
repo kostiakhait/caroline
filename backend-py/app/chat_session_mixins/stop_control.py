@@ -19,8 +19,32 @@ class StopControlMixin:
         if flush is not None:
             flush.cancel()
         self._held_user_flush = None
-        log_event("engine", "owner_stop_latched", tab_id=self.tab_id,
-                  held_messages=len(getattr(self, "_held_user_messages", None) or []))
+        # The messages held for merging are kept the same way (and saved with the rest): the next message goes after them.
+        held, self._held_user_messages = getattr(self, "_held_user_messages", None) or [], []
+        kept = getattr(self, "_after_stop_kept", None) or []
+        self._after_stop_kept = kept + [(text, list(attachments or [])) for text, attachments, _voice in held]
+        self._save_after_stop()
+        log_event("engine", "owner_stop_latched", tab_id=self.tab_id, held_messages=len(held))
+
+    def _save_after_stop(self) -> None:
+        """On disk with every change (2026-12-28, the owner): a restart before his next message loses nothing."""
+        if getattr(self, "headless", False):
+            return   # a background session is disposed with its stop; nothing of it waits for the owner
+        from app.durability import save_after_stop
+
+        save_after_stop(self.workspace_dir, self.tab_id, bool(getattr(self, "_owner_stop_latched", False)),
+                        list(getattr(self, "_after_stop_kept", None) or []))
+
+    def _restore_after_stop(self) -> None:
+        """At the session's start: a Stop that held when the backend went down holds again, with what it kept."""
+        if getattr(self, "headless", False):
+            return
+        from app.durability import load_after_stop
+
+        latched, kept = load_after_stop(self.workspace_dir, self.tab_id)
+        self._owner_stop_latched, self._after_stop_kept = latched, kept
+        if latched or kept:
+            log_event("engine", "owner_stop_restored", tab_id=self.tab_id, latched=latched, kept=len(kept))
 
     def _keep_until_owner_speaks(self, text: str, attachments: list[Any] | None = None) -> None:
         """A turn that would start while the owner's Stop holds: kept for his next message, not run."""
@@ -28,12 +52,14 @@ class StopControlMixin:
         if kept is None:
             kept = self._after_stop_kept = []
         kept.append((str(text or ""), list(attachments or [])))
+        self._save_after_stop()
         log_event("engine", "owner_stop_kept_for_next_message", tab_id=self.tab_id, kept=len(kept), text=str(text or "")[:160])
 
     def _join_kept_after_stop(self, text: str, attachments: list[Any]) -> tuple[str, list[Any]]:
         """The owner's first message after his Stop ends it, and takes along everything kept meanwhile, in order."""
         self._owner_stop_latched = False
         kept, self._after_stop_kept = getattr(self, "_after_stop_kept", None) or [], []
+        self._save_after_stop()
         if not kept:
             return text, attachments
         log_event("engine", "owner_stop_kept_joined", tab_id=self.tab_id, count=len(kept))

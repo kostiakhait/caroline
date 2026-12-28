@@ -8,8 +8,8 @@ from app.chat_session_mixins import turn_submission as ts
 
 
 def _session():
-    s = SimpleNamespace(tab_id="5", _held_user_messages=[], _held_user_flush=None)
-    for name in ("_latch_owner_stop", "_keep_until_owner_speaks", "_join_kept_after_stop"):
+    s = SimpleNamespace(tab_id="5", _held_user_messages=[], _held_user_flush=None, headless=True)   # headless: nothing on disk
+    for name in ("_latch_owner_stop", "_keep_until_owner_speaks", "_join_kept_after_stop", "_save_after_stop"):
         setattr(s, name, MethodType(getattr(sc.StopControlMixin, name), s))
     return s
 
@@ -27,7 +27,7 @@ def test_messages_held_for_merging_wait_for_the_next_message():
     s._held_user_messages, s._held_user_flush = [("Но уже что-то выпускаешь", [], False)], timer
     s._latch_owner_stop()
     assert timer.cancelled and s._held_user_flush is None
-    assert s._held_user_messages == [("Но уже что-то выпускаешь", [], False)]   # kept, joined by the next message
+    assert s._held_user_messages == [] and s._after_stop_kept == [("Но уже что-то выпускаешь", [])]   # kept for the next message
 
 
 def test_what_comes_meanwhile_goes_with_the_owners_next_message():
@@ -90,3 +90,24 @@ def test_a_message_in_the_balance_check_at_the_click_is_kept(monkeypatch):
     s._publish_status = publish_status
     asyncio.run(ts.TurnSubmissionMixin._topup_then_submit(s, {"is_real_user": True, "text": "Но уже что-то выпускаешь"}, 0))
     assert submitted == [] and s._after_stop_kept == [("Но уже что-то выпускаешь", [])]
+
+
+def _disk_session(ws):
+    s = _session()
+    s.workspace_dir, s.headless = str(ws), False
+    s._restore_after_stop = MethodType(sc.StopControlMixin._restore_after_stop, s)
+    return s
+
+
+def test_the_stop_and_what_it_keeps_outlive_a_restart(tmp_path):
+    s = _disk_session(tmp_path)
+    s._held_user_messages = [("Но уже что-то выпускаешь", [], False)]
+    s._latch_owner_stop()
+    s._keep_until_owner_speaks("[New IMPORTANT letter in ...]", [{"name": "a.pdf"}])
+    again = _disk_session(tmp_path)           # the backend went down and came back
+    again._restore_after_stop()
+    assert again._owner_stop_latched
+    assert again._after_stop_kept == [("Но уже что-то выпускаешь", []), ("[New IMPORTANT letter in ...]", [{"name": "a.pdf"}])]
+    text, _ = again._join_kept_after_stop("Покажи интерфейс", [])
+    assert text.endswith("Покажи интерфейс") and text.startswith("Но уже что-то выпускаешь")
+    assert not list(tmp_path.glob("after-stop-*.json"))   # his message took it all: nothing left on disk
