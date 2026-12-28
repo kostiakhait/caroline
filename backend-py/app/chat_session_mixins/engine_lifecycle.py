@@ -3,6 +3,7 @@ from __future__ import annotations
 from app.chat_session_shared import *  # noqa: F401,F403 -- see that module's own header
 from app import sw_codex
 from app import action_ledger, product_role, skills, tab_profile
+from app.foreground_wait_guard import hook as _foreground_wait_hook
 
 
 class EngineLifecycleMixin:
@@ -944,7 +945,9 @@ class EngineLifecycleMixin:
                     # _ensure_settings_file's own docstring for the bug this
                     # fixes.
                     "settings": _ensure_settings_file(self.workspace_dir),
-                    "hooks": {"PreCompact": [HookMatcher(hooks=[self._pre_compact_hook])]},
+                    # A long wait in the foreground keeps the owner's messages out of the turn (foreground_wait_guard.py).
+                    "hooks": {"PreCompact": [HookMatcher(hooks=[self._pre_compact_hook])],
+                              "PreToolUse": [HookMatcher(matcher="Bash|PowerShell", hooks=[_foreground_wait_hook])]},
                     # Bug fix (2026-09-13), confirmed live (tab 2, "Flying
                     # Squirrel", twice -- 2026-09-11 and again 2026-09-13):
                     # the SDK's own subprocess transport frames the CLI's
