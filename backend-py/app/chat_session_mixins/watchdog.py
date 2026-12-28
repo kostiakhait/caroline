@@ -136,6 +136,17 @@ class WatchdogMixin:
                     sessions_getter = get_sessions_getter()
                     from app.background_context import context_block
 
+                    # 2026-12-28, per explicit instruction («Да и срочно»): a background command's or sub-agent's result
+                    # goes back into the tab's own main session, never into a new session of its own. Live, tab 5: eleven
+                    # sessions answered in one chat, each without the owner's messages; one kept pushing after his
+                    # «Стоять!», another told him no push had gone through, a third searched for the first one's commit in
+                    # the wrong checkout. A standing agent's own session keeps its own route: its work is not the tab's.
+                    home = self._background_result_home(real_tab_id, sessions_getter)
+                    if home is not None:
+                        log_event("engine", "background_report_to_main_session", tab_id=home.tab_id, from_tab=self.tab_id,
+                                  task_id=message.task_id, status=message.status)
+                        home.inject_proactive(notification_text, suppress_narration=True)
+                        return
                     # The pseudo-session this goes to has none of the user's conversation: hand it over (2026-10-26).
                     known = context_block(self.workspace_dir, real_tab_id, sessions_getter)
                     if known:
@@ -159,6 +170,19 @@ class WatchdogMixin:
                 self._publish_status_if_changed()   # an executor came or went: the lamp says so at once, not at the next tick
         except Exception as exc:
             log_event("engine", "track_background_tasks_failed", tab_id=self.tab_id, error=str(exc))
+    def _background_result_home(self, real_tab_id: str, sessions_getter: Any) -> Any:
+        """The tab's own main session a background result goes back to (2026-12-28), or None for the old route: the
+        launcher itself when it is the tab's main session; the tab's main session when the launcher was a background
+        session of that tab (a reminder's, an older report's); None for a standing agent's own session (its work is not
+        the tab's) and when the tab has no live session (it was closed)."""
+        if not pseudo_tab.is_pseudo_tab_id(self.tab_id):
+            return None if self.ended else self
+        from app import standing_agents  # local: standing_agents imports pseudo_tab, as the other mixins do
+
+        if standing_agents.is_agent_activity(pseudo_tab.activity_id_from_pseudo(self.tab_id)) or sessions_getter is None:
+            return None
+        home = sessions_getter(real_tab_id)
+        return home if home is not None and not getattr(home, "ended", False) else None
     def _tell_model_agents_were_lost(self, lost: list[dict[str, Any]]) -> None:
         listing = "; ".join(f"agentId {e['task_id']}: {e.get('description') or '?'}" for e in lost)
         log_event("engine", "agents_lost_note_injected", tab_id=self.tab_id, count=len(lost))
