@@ -28,6 +28,9 @@ class TurnSubmissionMixin:
         # every replay -- confirmed live tonight this had NO logging of
         # its own at all, unlike inject_proactive.
         attachments = attachments or []
+        # After the owner's Stop only his next message starts work again (stop_control._latch_owner_stop).
+        if getattr(self, "_owner_stop_latched", False) and not self._may_start_after_owner_stop(text, is_real_user):
+            return
         # The piastre balance comes first (owner, 2026-12-17): no turn of any engine starts on an empty one. A known positive
         # balance lets the turn through at once; otherwise it is read (and a top-up asked for) before the turn goes on.
         from app import topup_gate
@@ -36,7 +39,8 @@ class TurnSubmissionMixin:
         elif not topup_gate.known_positive() and _loop_running():
             asyncio.create_task(self._topup_then_submit(dict(
                 text=text, attachments=attachments, is_real_user=is_real_user, is_voice=is_voice, pending_text=pending_text,
-                suppress_narration=suppress_narration, request_text=request_text, relay=relay, advice_for=advice_for, skip_fast=skip_fast)))
+                suppress_narration=suppress_narration, request_text=request_text, relay=relay, advice_for=advice_for, skip_fast=skip_fast),
+                getattr(self, "_owner_stop_epoch", 0)))
             return
         # Per explicit instruction (2026-10-15): queue BEFORE anything else
         # below (the stop-note handling, memory_turns.start_turn, chat-mode
@@ -337,9 +341,10 @@ class TurnSubmissionMixin:
     _topup_refused_at: float = 0.0
     _topup_lock: "asyncio.Lock | None" = None
 
-    async def _topup_then_submit(self, kw: dict[str, Any]) -> None:
+    async def _topup_then_submit(self, kw: dict[str, Any], stop_epoch: int = 0) -> None:
         """The balance is read; an empty one is shown to the person as the top-up window (a request of theirs waits for it) and
-        the turn goes on only when the balance is positive. Turns she makes herself are dropped on an empty balance."""
+        the turn goes on only when the balance is positive. Turns she makes herself are dropped on an empty balance.
+        Anything that was on its way here when the owner pressed Stop is dropped (stop_control._latch_owner_stop)."""
         from app import topup_gate
         if self._topup_lock is None:
             self._topup_lock = asyncio.Lock()
@@ -355,6 +360,9 @@ class TurnSubmissionMixin:
                 if not go:
                     self._topup_refused_at = time.monotonic()
             log_event("engine", "topup_gate", tab_id=self.tab_id, is_real_user=kw["is_real_user"], goes_on=go)
+            if go and getattr(self, "_owner_stop_epoch", 0) != stop_epoch:
+                log_event("engine", "owner_stop_dropped_message_in_flight", tab_id=self.tab_id, is_real_user=kw["is_real_user"])
+                go = False
             if go:
                 self._topup_pass = True
                 self.submit(**kw)
@@ -618,6 +626,8 @@ class TurnSubmissionMixin:
             keep_for_next(self.tab_id, text)
             return True
         if self.ended:
+            return False
+        if getattr(self, "_owner_stop_latched", False) and not self._may_start_after_owner_stop(text, False):
             return False
         attachments = attachments or []
         # No internal note carries encoded data or outgrows a compacted context (2026-12-11: a 1.1M-character
