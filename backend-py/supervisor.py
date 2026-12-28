@@ -234,6 +234,10 @@ class Supervisor:
         self._last_restart_at: float | None = None
         self._grace_until = 0.0
         self._consecutive_bad_checks = 0
+        # Whether the backend of this start answered its /api/status at the last look: /status says it as "ok", which a host
+        # (RoCat) waits for before it trusts downloaded code (2026-12-28: without it every release of the builder's Caroline
+        # was taken for code that never came up and RoCat went back to its package's copy).
+        self._backend_answered = False
         # Per-tab bookkeeping, keyed by tabId -- populated/pruned purely
         # from what /api/status's own tabs[] reports each poll, so (unlike
         # BackendHealthWatchdog's one-object-per-open-tab design) nothing
@@ -275,6 +279,7 @@ class Supervisor:
         self._intentional_stop = False
         self._grace_until = time.monotonic() + STARTUP_GRACE_S
         self._consecutive_bad_checks = 0
+        self._backend_answered = False
         log_event("supervisor", "backend_started", pid=self._process.pid)
         self._pump_task = asyncio.create_task(self._pump_output(self._process))
         return True
@@ -345,8 +350,10 @@ class Supervisor:
             resp.raise_for_status()
             data = resp.json()
         except Exception as exc:
+            self._backend_answered = False
             await self._on_whole_process_bad_check(f"/api/status did not respond: {exc}")
             return
+        self._backend_answered = True
         self._consecutive_bad_checks = 0
         self._check_tabs(data.get("tabs") or [])
 
@@ -414,10 +421,20 @@ class Supervisor:
                 continue
             await self.check_once()
 
+    async def look_at_backend(self) -> None:
+        """One look at the backend's /api/status, for /status before the next poll: it only notes whether it answered."""
+        try:
+            resp = await self._http.get(f"http://127.0.0.1:{BACKEND_PORT}/api/status", timeout=3.0)
+            resp.raise_for_status()
+        except Exception:
+            return
+        self._backend_answered = True
+
     def status(self) -> dict[str, Any]:
         now = time.monotonic()
         recent_restarts = [t for t in self._restart_timestamps if now - t <= RESTART_WINDOW_S]
         return {
+            "ok": self.is_running() and self._backend_answered,
             "backendRunning": self.is_running(),
             "backendPid": self._process.pid if self._process else None,
             "gaveUp": len(recent_restarts) > MAX_RESTARTS_PER_WINDOW,
@@ -463,6 +480,8 @@ async def _on_shutdown() -> None:
 
 @app.get("/status")
 async def get_status() -> JSONResponse:
+    if supervisor.is_running() and not supervisor._backend_answered:
+        await supervisor.look_at_backend()
     return JSONResponse(supervisor.status())
 
 
