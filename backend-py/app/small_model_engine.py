@@ -1011,6 +1011,10 @@ def _check_soft_repeat_loop(tool_name: str, history: list[str], ai: Any, cfg: An
 # sources (url, title, excerpt) and a reply without a single source is then known not to
 # be grounded; the sources themselves go to the main model, not only another model's
 # retelling of them; and a failure is reported as a failure.
+#
+# How many pages, how much of each and how long to wait is decided for every search by the microagent search.plan, by the
+# importance of the task and the time there is (owner's order 2026-12-29: "5 results does not do"). The figures below are
+# only what a search runs with when that microagent could not be had.
 WEB_SEARCH_ENGINE = "exa"
 WEB_SEARCH_MAX_RESULTS = 5
 WEB_SEARCH_TIMEOUT_S = 40.0
@@ -1185,24 +1189,25 @@ async def prewarm_model_access() -> None:
         await get_model_provider_key()
 
 
-def _web_search_once(question: str, ai: Any, cfg: Any) -> tuple[str, list[dict[str, Any]]]:
+def _web_search_once(question: str, ai: Any, cfg: Any, results: int = WEB_SEARCH_MAX_RESULTS,
+                     timeout_s: float = WEB_SEARCH_TIMEOUT_S) -> tuple[str, list[dict[str, Any]]]:
     """(the search model's answer, the pages it was given). Raises on any API failure."""
     search_messages = [
         {"role": "system", "content": _WEB_SEARCH_SYSTEM.format(today=time.strftime("%A, %Y-%m-%d"))},
         {"role": "user", "content": question},
     ]
-    search_plugins = [{"id": "web", "engine": WEB_SEARCH_ENGINE, "max_results": WEB_SEARCH_MAX_RESULTS}]
+    search_plugins = [{"id": "web", "engine": WEB_SEARCH_ENGINE, "max_results": results}]
     if isinstance(ai.adapter, _SquirrelWisdomStepAdapter):
         via_server = ai.adapter._resolve(
             model=cfg.AI_MODEL_SMALL, messages=search_messages, max_tokens=1200, reasoning=WEB_SEARCH_REASONING,
-            plugins=search_plugins, timeout=WEB_SEARCH_TIMEOUT_S,
+            plugins=search_plugins, timeout=timeout_s,
         ).choices[0].message
         found = [a.get("url_citation") or {} for a in (via_server.annotations or []) if isinstance(a, dict) and a.get("type") == "url_citation"]
         return str(via_server.content or "").strip(), [s for s in found if s.get("url")]
     charging = isinstance(ai.adapter, model_billing.ChargingAdapter)
     if charging:
         model_billing.ensure_funds(ai.adapter.session)
-    response = ai.adapter.client.with_options(timeout=WEB_SEARCH_TIMEOUT_S, max_retries=0).chat.completions.create(
+    response = ai.adapter.client.with_options(timeout=timeout_s, max_retries=0).chat.completions.create(
         model=cfg.AI_MODEL_SMALL,
         messages=[
             {"role": "system", "content": _WEB_SEARCH_SYSTEM.format(today=time.strftime("%A, %Y-%m-%d"))},
@@ -1210,7 +1215,7 @@ def _web_search_once(question: str, ai: Any, cfg: Any) -> tuple[str, list[dict[s
         ],
         max_tokens=1200,
         extra_body={
-            "plugins": [{"id": "web", "engine": WEB_SEARCH_ENGINE, "max_results": WEB_SEARCH_MAX_RESULTS}],
+            "plugins": search_plugins,
             "reasoning": WEB_SEARCH_REASONING,
             "usage": {"include": True},
         },
@@ -1222,17 +1227,46 @@ def _web_search_once(question: str, ai: Any, cfg: Any) -> tuple[str, list[dict[s
     return str(message.get("content") or "").strip(), [s for s in sources if s.get("url")]
 
 
-def _run_web_search_tool(name: str, args: dict[str, Any], ai: Any, cfg: Any) -> str:
+def _search_plan(question: str, tracker: "_TurnTracker | None", main_loop: asyncio.AbstractEventLoop | None) -> tuple[int, int, float]:
+    """(pages, characters of each, seconds) for this search, as search.plan decided by the task's importance and time; the
+    fallback figures when it could not be had."""
+    fallback = (WEB_SEARCH_MAX_RESULTS, WEB_SEARCH_EXCERPT_CHARS, WEB_SEARCH_TIMEOUT_S)
+    if main_loop is None:
+        return fallback
+    from app.microagents.search_plan import SEARCH_PLAN
+    from app.plugins.voice_api import _run_local_microagent
+
+    started = time.monotonic()
+    try:
+        result = asyncio.run_coroutine_threadsafe(_run_local_microagent(SEARCH_PLAN, "app.microagents.search_plan", {
+            "question": question, "task": (tracker.task_text if tracker is not None else "") or "",
+            "voice": bool(tracker is not None and tracker.is_voice)}), main_loop).result()
+    except Exception as exc:  # noqa: BLE001 -- the search itself goes on with the fallback figures
+        log_event("engine", "search_plan_failed", error=f"{type(exc).__name__}: {exc}"[:300])
+        return fallback
+    output = (result or {}).get("output") if (result or {}).get("status") == "ok" else None
+    if not isinstance(output, dict):
+        log_event("engine", "search_plan_failed", error=str((result or {}).get("error") or "no result")[:300])
+        return fallback
+    plan = (int(output["results"]), int(output["excerpt_chars"]), float(output["timeout_s"]))
+    log_event("engine", "search_plan", results=plan[0], excerpt_chars=plan[1], timeout_s=plan[2], why=str(output.get("why") or "")[:300],
+              ms=int((time.monotonic() - started) * 1000))
+    return plan
+
+
+def _run_web_search_tool(name: str, args: dict[str, Any], ai: Any, cfg: Any, tracker: "_TurnTracker | None" = None,
+                         main_loop: asyncio.AbstractEventLoop | None = None) -> str:
     question = str(args.get("question") or "").strip()
     if not question:
         return "ERROR: 'question' is required."
+    results, excerpt_chars, timeout_s = _search_plan(question, tracker, main_loop)
     # One retry, as before (2026-10-03: the first online call sometimes comes back empty
     # while an identical immediate retry succeeds).
     reason = "no result"
     for attempt in (1, 2):
         started = time.monotonic()
         try:
-            answer, sources = _web_search_once(question, ai, cfg)
+            answer, sources = _web_search_once(question, ai, cfg, results, timeout_s)
         except Exception as exc:  # noqa: BLE001 -- a failed search is a tool result, not a turn-ending error
             reason = f"{type(exc).__name__}: {exc}"[:300]
             log_event("engine", "small_model_web_search_failed", attempt=attempt, error=reason,
@@ -1245,7 +1279,7 @@ def _run_web_search_tool(name: str, args: dict[str, Any], ai: Any, cfg: Any) -> 
             continue
         lines = []
         for index, source in enumerate(sources, 1):
-            excerpt = " ".join(str(source.get("content") or "").split())[:WEB_SEARCH_EXCERPT_CHARS]
+            excerpt = " ".join(str(source.get("content") or "").split())[:excerpt_chars]
             lines.append(f"{index}. {source.get('title') or '(untitled)'} -- {source['url']}" + (f"\n   {excerpt}" if excerpt else ""))
         if answer:
             lines.append("Summary by the search model (it read the same pages; where it differs from them, trust the pages):\n" + answer)
@@ -1317,6 +1351,8 @@ class _TurnTracker:
     # The task as the changing-action check reads it (the formalized request, else the
     # user's words) and the latest calls of the turn, for the same check.
     task_text: str = ""
+    # A spoken turn: the owner waits for the answer in a conversation (search.plan weighs the time by it).
+    is_voice: bool = False
     recent_calls: list[str] = field(default_factory=list)
     # Every call of the turn with its whole result, for sw.result.facts (2026-10-31): recent_calls cuts each
     # result to 200 chars, and a document_get showed the id and title but not the text the facts came from.
@@ -1729,7 +1765,7 @@ def _make_executor_fn(
             # executor_fn off the main loop) -- a plain blocking call here is correct,
             # same as _run_plan_tool, no main-loop hop needed (unlike dispatch()'d
             # plugin tools below, which need the main loop for session_context/Operation).
-            return _run_web_search_tool(name, args, ai, cfg)
+            return _run_web_search_tool(name, args, ai, cfg, parent_tracker or tracker, main_loop)
 
         if name in _OPERATIONS_TOOL_NAMES:
             return asyncio.run_coroutine_threadsafe(
@@ -2565,7 +2601,10 @@ TRACE_OLD_LINE_CHARS = 650
 
 
 def _trace_line(name: Any, args_json: str, result: Any) -> str:
-    return f"- {name}({args_json}) -> {str(result)[:TRACE_RESULT_CHARS]}"
+    # A web_search result is kept whole: search.plan may take many pages, and the verifier shown a stub of them escalated a
+    # correct answer (2026-10-11, above).
+    text = str(result) if name in _WEB_SEARCH_TOOL_NAMES else str(result)[:TRACE_RESULT_CHARS]
+    return f"- {name}({args_json}) -> {text}"
 
 
 def _trace_text(lines: list[str], limit: int) -> str:
@@ -3592,6 +3631,7 @@ async def run_small_model_turn(
     tracker = _TurnTracker()
     # A real user's task -- what the changing-action check compares calls against.
     tracker.task_text = (request_spec or request) if formalize_request else ""
+    tracker.is_voice = is_voice
     current_model = {"name": cfg.AI_MODEL_SMALL, "reasoning": TIER_REASONING_EFFORT[0]}
 
     async def run_stage(stage_index: int) -> str:
