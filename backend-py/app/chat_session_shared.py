@@ -303,10 +303,6 @@ SILENT_USER_WAIT_NUDGE_MS = 90_000
 # actual cosmetic-comment mechanism this drives.
 # The interval itself is the owner's setting narration.progress_every_seconds (app/owner_settings.py).
 
-# How long a user's message waits for the memory advisor before it goes to the model without its block, which then follows
-# (2026-11-27, live: a turn stood still for the advisor's whole 25 seconds).
-MEMORY_ADVICE_HOLD_S = 8.0
-
 # What the user gets when a safety filter stopped the turn and no other model is left to take it (English like every
 # text in the code: it goes out through _translate_wire_visible_text).
 SAFETY_FILTER_EXPLANATION = (
@@ -2059,7 +2055,6 @@ __all__ = [
     '_INTERIM_NOTES_HEADER',
     'SAFETY_FILTER_EXPLANATION',
     'context_tokens_of',
-    'MEMORY_ADVICE_HOLD_S',
     'MAX_CONSECUTIVE_NARRATION_COMMENTS',
     'NARRATION_GENERATION_RETRY_ATTEMPTS',
     'NARRATION_NETWORK_TIMEOUT_S',

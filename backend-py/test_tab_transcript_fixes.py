@@ -105,20 +105,6 @@ def test_a_message_without_a_question_or_a_waiting_draft_is_not_checked(session,
     assert run(session._check_question_already_answered("> Hello\n\nОтправить так?")) is None
 
 
-def test_a_late_memory_block_joins_only_the_turn_it_was_looked_up_for(session):
-    async def deliver(question, pending):
-        task = asyncio.get_running_loop().create_future()
-        task.set_result("MEMORY BLOCK")
-        session.turn_pending, session.last_real_user_question = pending, "q"
-        session._deliver_late_memory(task, question)
-
-    run(deliver("q", False))
-    run(deliver("older", True))
-    assert session.notes == []
-    run(deliver("q", True))
-    assert len(session.notes) == 1 and "MEMORY BLOCK" in session.notes[0] and "[[NO_UPDATE]]" in session.notes[0]
-
-
 def test_a_stale_state_check_is_not_replayed_beside_a_new_message(session, monkeypatch):
     replayed = []
     monkeypatch.setattr(session, "submit", lambda text, *a, **kw: replayed.append(text))

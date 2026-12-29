@@ -6,6 +6,30 @@ from app import action_ledger, product_role, skills, tab_profile
 from app.foreground_wait_guard import hook as _foreground_wait_hook
 
 
+# The remark the chat shows while the memory search runs (English like every visible line: translated on the way out).
+MEMORY_SEARCH_REMARK = "Searching my memory…"
+
+
+class _SearchRemark:
+    """Sends the search remark once, when the search begins, and lets the turn wait for it to be out before it goes on,
+    so the remark always comes before the answer."""
+
+    def __init__(self, send: Any, tab_id: str | None) -> None:
+        self._send, self._tab_id, self._task = send, tab_id, None
+
+    def start(self) -> None:
+        if self._task is None:
+            self._task = asyncio.ensure_future(self._send(MEMORY_SEARCH_REMARK))
+            log_event("engine", "memory_search_remark", tab_id=self._tab_id)
+
+    async def finish(self) -> None:
+        if self._task is not None:
+            try:
+                await self._task
+            except Exception as exc:  # noqa: BLE001 -- the remark is a courtesy; the turn goes on
+                log_event("engine", "memory_search_remark_failed", tab_id=self._tab_id, error=str(exc)[:200])
+
+
 class EngineLifecycleMixin:
     async def start(self) -> None:
         # Bug fix (2026-09-10): confirmed live -- _watchdog_loop's task
@@ -563,6 +587,9 @@ class EngineLifecycleMixin:
         if block:
             item["message"]["message"]["content"].append({"type": "text", "text": _SYNTHETIC_TURN_MARKER + block})
 
+    def _memory_search_remark(self) -> _SearchRemark:
+        return _SearchRemark(self._send_ladder_note, self.tab_id)
+
     async def _glue_memory_advice(self, item: dict[str, Any]) -> None:
         """The memory advisor (app/memory_advisor.py) for a real user message of the Claude/Codex engines: the
         block goes in as one more text block of the message. Never raises -- the message goes on unchanged."""
@@ -574,21 +601,19 @@ class EngineLifecycleMixin:
                 _read_recent_dialogue_lines, self.last_saved_session_id, self.tab_id, self.workspace_dir, 6,
             )
             dialogue_ms = round((time.monotonic() - started) * 1000)
-            question = self.last_real_user_question
             # What was saved of earlier tasks like this one is found at once, on this machine (app/recipes.py); the remote search
             # below takes 20+ seconds, long after the model has begun finding the way out by itself.
             from app import recipes
 
             if local_recipes := recipes.block(self.workspace_dir, item["memory_advice_for"]):
                 item["message"]["message"]["content"].append({"type": "text", "text": _SYNTHETIC_TURN_MARKER + local_recipes})
-            lookup = asyncio.ensure_future(memory_block(item["memory_advice_for"], dialogue, self.tab_id))
-            done, _ = await asyncio.wait({lookup}, timeout=MEMORY_ADVICE_HOLD_S)
-            if not done:
-                # The message goes on now; what the look-up finds follows into the same turn, if it is still running.
-                log_event("engine", "memory_advisor_late", tab_id=self.tab_id, dialogue_read_ms=dialogue_ms)
-                lookup.add_done_callback(lambda task: self._deliver_late_memory(task, question))
-                return
-            block = lookup.result()
+            # The turn waits for the search (owner, 2026-12-29: "начинать ход с комментарием «поиск идет» и потом
+            # продолжать с учетом поиска"): the owner sees the remark at once, the model gets the message with what was found.
+            remark = self._memory_search_remark()
+            try:
+                block = await memory_block(item["memory_advice_for"], dialogue, self.tab_id, on_search=remark.start)
+            finally:
+                await remark.finish()
             self._queue_split_parts()
             log_event("engine", "memory_advisor_glue_timing", tab_id=self.tab_id, dialogue_read_ms=dialogue_ms,
                       total_ms=round((time.monotonic() - started) * 1000), block_chars=len(block))
@@ -596,30 +621,6 @@ class EngineLifecycleMixin:
                 item["message"]["message"]["content"].append({"type": "text", "text": _SYNTHETIC_TURN_MARKER + block})
         except Exception as exc:  # noqa: BLE001
             log_event("engine", "memory_advisor_glue_failed", tab_id=self.tab_id, error=str(exc)[:200])
-
-    def _deliver_late_memory(self, task: Any, question: str | None) -> None:
-        """A memory look-up that outlived the hold: handed to the turn still working on that very message. A turn that
-        has ended is not reopened for it (each reopening re-reads the whole context and tends to repeat the reply)."""
-        if task.cancelled() or task.exception() is not None:
-            return
-        self._queue_split_parts()
-        block = task.result()
-        if not block or self.ended:
-            log_event("engine", "memory_advisor_late_dropped", tab_id=self.tab_id, block_chars=len(block or ""))
-            return
-        if not self.turn_pending or self.last_real_user_question != question or self._late_note_must_wait():
-            # Its reply is out (or a newer message waits): handing it over now would open a second answer to an old
-            # message (2026-11-30). It goes with the next message instead.
-            from app.memory_advisor import keep_for_next
-
-            keep_for_next(self.tab_id, block)
-            log_event("engine", "memory_advisor_late_kept", tab_id=self.tab_id, block_chars=len(block))
-            return
-        self.inject_own_note(
-            "[The memory look-up for the user's latest message finished after you got it. Use it in the reply you are "
-            "working on; never answer it separately. If that reply has already gone out and this changes nothing in it, "
-            "answer with exactly [[NO_UPDATE]].]\n" + block
-        )
 
     async def _glue_library_advice(self, item: dict[str, Any]) -> None:
         """The library advisor (app/library_advisor.py), constructor deployment only: candidate library cards for the

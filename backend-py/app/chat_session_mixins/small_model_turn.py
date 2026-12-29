@@ -192,7 +192,14 @@ class SmallModelTurnMixin:
                         self._fast_lane_declined_to_engine(text, is_voice)
                         return
 
-                block = lookup.result() if fast_only else await memory_block(text, recent_dialogue_lines[-6:], self.tab_id)
+                if fast_only:
+                    block = lookup.result()
+                else:
+                    remark = self._memory_search_remark()
+                    try:
+                        block = await memory_block(text, recent_dialogue_lines[-6:], self.tab_id, on_search=remark.start)
+                    finally:
+                        await remark.finish()
                 if block:
                     text = f"{text}\n\n{block}"
                 self._queue_split_parts()

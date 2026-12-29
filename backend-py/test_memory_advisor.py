@@ -41,6 +41,15 @@ def test_a_message_that_implies_memory_gets_the_search_result_glued_to_it(env):
     assert env["searches"] == ["owner name"]
 
 
+def test_the_chat_is_told_only_when_a_search_really_runs(env):
+    calls = []
+    run(memory_advisor.memory_block("Do you remember me?", [], "t", on_search=lambda: calls.append(1)))
+    assert calls == [1]
+    env["agent"] = {"status": "ok", "output": {"needs_memory": False, "why": "greeting", "queries": []}}
+    run(memory_advisor.memory_block("Thanks!", [], "t", on_search=lambda: calls.append(2)))
+    assert calls == [1]
+
+
 def test_a_message_that_needs_nothing_is_left_alone(env):
     env["agent"] = {"status": "ok", "output": {"needs_memory": False, "why": "greeting", "queries": []}}
     assert run(memory_advisor.memory_block("Thanks!", [], "t")) == "" and env["searches"] == []
