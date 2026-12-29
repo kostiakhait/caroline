@@ -3479,17 +3479,27 @@ NARRATOR_MAX_CHARS = 120
 
 async def resolve_narration_prompt(prompt: str, model: str | None = None, reasoning: dict[str, str] | None = None) -> str:
     """Raw reply of NARRATOR_MODEL to one narrator prompt; raises if the engine or
-    the provider key is unavailable (the caller then falls back)."""
+    the provider key is unavailable, or the call failed (the caller then falls back)."""
     if camerlengo_ai is None:
         raise RuntimeError("camerlengo unavailable")
     ai = await _model_ai()
     if ai is None:
         raise RuntimeError("no provider key")
-    return await asyncio.wait_for(
+    reply = await asyncio.wait_for(
         asyncio.to_thread(ai.resolve_agentic, [{"role": "user", "content": prompt}], None, None,
                           model=model or NARRATOR_MODEL, max_iterations=1, reasoning=reasoning),
         timeout=FAST_LANE_TIMEOUT_S,
     )
+    # A failed call comes back as text, not as an exception: resolve_agentic returns its own "Agent error: ..." (see
+    # _is_silent_infra_failure). Taken for the model's reply, it replaced the text it was asked about (2026-12-29, a
+    # desktop log): with the balance empty, a background turn answered "I can't answer right now -- the balance has run
+    # out ... Once it is topped up, everything will work as before."; the result writer's own call got the same 402,
+    # and "Agent error: SquirrelWisdom returned 402 Insufficient funds: the piastre balance is empty" went to the chat
+    # in its place -- hourly, 492 times in December. A failure raises, as the docstring says; every caller falls back.
+    failure = _is_silent_infra_failure(reply) if isinstance(reply, str) and reply.strip() else None
+    if failure:
+        raise RuntimeError(failure)
+    return reply
 
 
 async def draft_narration_remark(
