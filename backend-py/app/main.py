@@ -281,7 +281,19 @@ class _WsLink:
         websocket = self.websocket
         if websocket is None:
             return
-        await websocket.send_json(event)
+        try:
+            await websocket.send_json(event)
+        except (WebSocketDisconnect, RuntimeError) as exc:
+            # The window's socket closed before its receive loop noticed and detached it (2026-12-29, owner's screenshot: the
+            # send into the closed socket -- "Unexpected ASGI message 'websocket.send', after sending 'websocket.close'" --
+            # surfaced as a failure of the session's own engine, which cut the turn short, replayed it and showed the error in
+            # the status line; 64 times in the log since 2026-12-16). A closed window is no window: this socket is detached and
+            # the event dropped, as while no window is attached. Any other RuntimeError is not about the window and goes on up.
+            if isinstance(exc, RuntimeError) and "close" not in str(exc):
+                raise
+            log_event("ws", "window_send_after_close", tab_id=getattr(self.session, "tab_id", None), event_type=event.get("type"),
+                      error=str(exc)[:200])
+            self.detach(websocket)
 
     def detach(self, websocket: WebSocket) -> None:
         if self.websocket is websocket:
