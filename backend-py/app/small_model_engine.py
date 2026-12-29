@@ -3556,7 +3556,7 @@ async def run_small_model_turn(
         _persona_system_message(persona),
         owner_profile_system_prompt_clause(get_owner_profile(workspace_dir)),
         instruction_memory_system_prompt_clause(workspace_dir),
-        working_memory_system_prompt_clause(load_working_memory(tab_profile.state_dir(workspace_dir, tab_id))),
+        working_memory_system_prompt_clause(load_working_memory(tab_profile.state_dir(workspace_dir, tab_id)), tab_profile.state_dir(workspace_dir, tab_id)),
         memory_topics_system_prompt_clause(tab_profile.state_dir(workspace_dir, tab_id), tab_id),
         _engine_instructions(language),
         _ACT_DO_NOT_ASK_INSTRUCTION,

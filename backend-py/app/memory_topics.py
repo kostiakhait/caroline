@@ -59,8 +59,8 @@ STALE_AFTER_S = 15 * 60          # the slim prompt copy is refreshed from the se
 # contract -- shorten it if live use shows topics going stale faster than
 # this in practice (e.g. several tabs actively working the same track).
 DETAIL_STALE_AFTER_S = 6 * 3600
-MAX_LISTED_PER_GROUP = 30        # newest first; the rest of a group is left out of the prompt
-MAX_DESCRIPTION_CHARS = 160
+# No number of topics is fixed and no description is cut (owner's order 2026-12-29): which topics the prompt lists, and how
+# many, is chosen by a microagent that sees the LRU and the LFU lists (memory.topics_pick, app/curated_block.py).
 
 
 def _path(workspace_dir: str) -> Path:
@@ -91,7 +91,7 @@ def _save(workspace_dir: str, data: dict[str, Any]) -> None:
 
 
 def _entry(topic: dict[str, Any]) -> dict[str, Any]:
-    return {key: topic.get(key) for key in ("id", "parent", "description", "status", "last_episode_at")}
+    return {key: topic.get(key) for key in ("id", "parent", "description", "status", "last_episode_at", "episode_count")}
 
 
 def _epoch(iso: str | None) -> float:
@@ -133,13 +133,17 @@ def replace_topics(workspace_dir: str, tiers: dict[str, Any], now: float | None 
     this path never has anything to add to it (memory:topics' own tiered
     listing is confirmed slim-only, per docs/MICROAGENTS_PLAN.md section
     2.6: no summary/results here)."""
+    stored = _load(workspace_dir)
+    details = stored.get("details") or {}
     topics = {}
     for entries in (tiers or {}).values():
         for topic in entries or []:
             if isinstance(topic, dict) and topic.get("id"):
-                topics[topic["id"]] = _entry(topic)
-    stored = _load(workspace_dir)
-    details = stored.get("details") or {}
+                entry = _entry(topic)
+                if entry.get("episode_count") is None:     # the slim listing has no count: the LFU list uses the one seen before
+                    seen = (details.get(topic["id"]) or {}).get("topic") or {}
+                    entry["episode_count"] = seen.get("episode_count") or (stored["topics"].get(topic["id"]) or {}).get("episode_count")
+                topics[topic["id"]] = entry
     # Bug fix (2026-11-20): "current_by_tab" used to be dropped here too, so every slim-list refresh (at least every
     # STALE_AFTER_S) erased which track each tab was working on -- the next message then had no current track.
     _save(workspace_dir, {"fetched_at": now if now is not None else time.time(), "topics": topics, "details": details,
@@ -205,8 +209,73 @@ def recent_topics(workspace_dir: str, now: float | None = None) -> tuple[list[di
             today.append(topic)
         elif age <= WEEK_S:
             week.append(topic)
-    newest_first = lambda topics: sorted(topics, key=lambda t: t.get("last_episode_at") or "", reverse=True)[:MAX_LISTED_PER_GROUP]
+    newest_first = lambda topics: sorted(topics, key=lambda t: t.get("last_episode_at") or "", reverse=True)
     return newest_first(today), newest_first(week)
+
+
+def lru_lfu(workspace_dir: str) -> tuple[list[str], list[str]]:
+    """(topic ids, least recently worked on first; topic ids, least often worked on first) -- the two lists the picking microagent sees."""
+    topics = list(_load(workspace_dir)["topics"].values())
+    lru = sorted(topics, key=lambda t: t.get("last_episode_at") or "")
+    lfu = sorted(topics, key=lambda t: (int(t.get("episode_count") or 0), t.get("last_episode_at") or ""))
+    return [t["id"] for t in lru], [t["id"] for t in lfu]
+
+
+def _agent_topics(workspace_dir: str) -> list[dict[str, Any]]:
+    from app import track_importance
+
+    out = []
+    for topic in _load(workspace_dir)["topics"].values():
+        rated = track_importance.get(workspace_dir, topic.get("id"))
+        out.append({"id": topic["id"], "description": (topic.get("description") or "").strip(), "status": topic.get("status") or "",
+                    "last_episode_at": topic.get("last_episode_at") or "", "episodes": int(topic.get("episode_count") or 0),
+                    **({"importance": round(rated, 2)} if rated is not None else {})})
+    return out
+
+
+def _pick_key(workspace_dir: str, tab_id: str | None, now: float) -> str:
+    from app import curated_block
+
+    return curated_block.fingerprint(_agent_topics(workspace_dir), get_current_topic(workspace_dir, tab_id),
+                                     time.strftime("%Y-%m-%d", time.localtime(now)))
+
+
+async def choose_topics(workspace_dir: str, tab_id: str | None, now: float | None = None) -> list[str] | None:
+    """The ids memory.topics_pick lists in the prompt, or None when it could not be had."""
+    from app.microagents.memory_topics_pick import TOPICS_PICK
+    from app.plugins.voice_api import _run_local_microagent
+
+    moment = now if now is not None else time.time()
+    lru, lfu = lru_lfu(workspace_dir)
+    result = await _run_local_microagent(TOPICS_PICK, "app.microagents.memory_topics_pick", {
+        "topics": _agent_topics(workspace_dir), "lru": lru, "lfu": lfu, "current_id": get_current_topic(workspace_dir, tab_id) or "",
+        "now": datetime.fromtimestamp(moment, timezone.utc).strftime("%Y-%m-%d %H:%M UTC")})
+    if (result or {}).get("status") != "ok":
+        return None
+    ids = ((result or {}).get("output") or {}).get("ids")
+    return ids if isinstance(ids, list) else None
+
+
+def prompt_topics(workspace_dir: str, tab_id: str | None = None, now: float | None = None) -> list[dict[str, Any]]:
+    """The topics the prompt lists, newest first: those the microagent chose for exactly this topic memory, else the last choice
+    plus whatever was worked on since, else everything of the last week. A new choice starts in the background when the memory
+    has changed. Nothing is cut."""
+    from app import curated_block
+
+    moment = now if now is not None else time.time()
+    topics = _load(workspace_dir)["topics"]
+    key = _pick_key(workspace_dir, tab_id, moment)
+    chosen, exact = curated_block.current(workspace_dir, "memory_topics", key)
+    if not exact:
+        curated_block.refresh_in_background(workspace_dir, "memory_topics", key, lambda: choose_topics(workspace_dir, tab_id, moment))
+    if isinstance(chosen, list):
+        picked = {i for i in chosen if i in topics}
+        if not exact:     # what was worked on after the last choice is listed too, until the next choice
+            saved_at = float((curated_block.load(workspace_dir, "memory_topics") or {}).get("at") or 0.0)
+            picked |= {i for i, t in topics.items() if _epoch(t.get("last_episode_at")) > saved_at}
+        return sorted((topics[i] for i in picked), key=lambda t: t.get("last_episode_at") or "", reverse=True)
+    today, week = recent_topics(workspace_dir, moment)
+    return today + week
 
 
 def memory_topics_system_prompt_clause(workspace_dir: str, tab_id: str | None = None, now: float | None = None) -> str:
@@ -231,12 +300,17 @@ def memory_topics_system_prompt_clause(workspace_dir: str, tab_id: str | None = 
     treated [closed] as anything stronger than a label. [closed] is now a
     hard gate on top of being informational: the instruction below tells
     the model not to act on one without the user's own explicit say-so."""
-    today, week = recent_topics(workspace_dir, now)
+    moment = now if now is not None else time.time()
+    listed = prompt_topics(workspace_dir, tab_id, moment)
+    age = lambda topic: moment - _epoch(topic.get("last_episode_at"))
+    today = [t for t in listed if age(t) <= TODAY_S]
+    week = [t for t in listed if TODAY_S < age(t) <= WEEK_S]
+    older = [t for t in listed if age(t) > WEEK_S]
     current_id = get_current_topic(workspace_dir, tab_id)
-    if not today and not week and not current_id:
+    if not listed and not current_id:
         return ""
     def line(topic: dict[str, Any]) -> str:
-        text = f"- {(topic.get('description') or '').strip()[:MAX_DESCRIPTION_CHARS]}"
+        text = f"- {(topic.get('description') or '').strip()}"
         if topic.get("id") == current_id:
             text += "  [CURRENT TRACK of this tab]"
         if topic.get("status") == "closed":
@@ -249,7 +323,7 @@ def memory_topics_system_prompt_clause(workspace_dir: str, tab_id: str | None = 
     parts = [
         "Topics you and the user have been discussing lately, from your topic memory (short descriptions only -- "
         "call request_info for where a topic stands, what was decided, what is still open, and its letters and "
-        "documents; topics older than a week are not listed here but are still found by request_info). Before ever "
+        "documents; topics not listed here are still found by request_info). Before ever "
         "telling the user you have no record of something, or that context was lost, check: this tab's current "
         "track if one is marked below, any track here not marked [closed], and your recent dialogue history -- in "
         "that order -- not just your own immediate memory of the conversation.\n"
@@ -277,7 +351,9 @@ def memory_topics_system_prompt_clause(workspace_dir: str, tab_id: str | None = 
         parts.append("In the last 24 hours:\n" + "\n".join(line(topic) for topic in today))
     if week:
         parts.append("Earlier this week:\n" + "\n".join(line(topic) for topic in week))
-    if current_id and not any(topic.get("id") == current_id for topic in today + week):
+    if older:
+        parts.append("Older, but still in use or important:\n" + "\n".join(line(topic) for topic in older))
+    if current_id and not any(topic.get("id") == current_id for topic in listed):
         detail = cached_topic_detail(workspace_dir, current_id)
         description = ((detail or {}).get("topic") or {}).get("description") or topic_description(workspace_dir, current_id) or current_id
         parts.append(f"This tab's current track (older than a week, so not listed above):\n- {description}  [CURRENT TRACK of this tab]")

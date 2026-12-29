@@ -875,7 +875,7 @@ class EngineLifecycleMixin:
                     product_role.role_clause(self.tab_id),  # opt-in: CAROLINE_PRODUCT_ROLE_FILE, set only by a host of one product (app/product_role.py)
                     owner_profile_system_prompt_clause(get_owner_profile(self.workspace_dir)),
                     self._remember_instructions_in_prompt(),
-                    working_memory_system_prompt_clause(load_working_memory(tab_profile.state_dir(self.workspace_dir, self.tab_id))),
+                    working_memory_system_prompt_clause(load_working_memory(tab_profile.state_dir(self.workspace_dir, self.tab_id)), tab_profile.state_dir(self.workspace_dir, self.tab_id)),
                     action_ledger.system_prompt_clause(tab_profile.state_dir(self.workspace_dir, self.tab_id)),
                     memory_topics_system_prompt_clause(tab_profile.state_dir(self.workspace_dir, self.tab_id), self.tab_id),
                     *[fn() for fn in ALWAYS_ON_INSTRUCTIONS],
