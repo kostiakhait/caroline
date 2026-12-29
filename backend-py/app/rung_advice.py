@@ -33,6 +33,20 @@ ADVICE_TIMEOUT_S = 12.0
 REACTION_WAIT_S = 4.0
 REQUEST_CHARS = 200
 
+# Whether the turn a tab is on may act for the user: send in the user's name or spend the user's money (2026-12-29, the
+# owner's order: the dialogue permission guard, turn.permission.identify, runs only when the preliminary assessment of the
+# turn says so). Per tab, never shared between tabs. None: not known (no assessment, or it failed) -- the guard runs.
+_may_act: dict[str, bool | None] = {}
+
+
+def note_may_act(tab_id: str, value: bool | None) -> None:
+    """The assessment of the tab's current turn: True or False, None for not known."""
+    _may_act[tab_id] = value
+
+
+def may_act(tab_id: str) -> bool | None:
+    return _may_act.get(tab_id)
+
 # (model, what it is good for), cheapest first -- what the microagent is shown.
 CLAUDE_LADDER: tuple[tuple[str, str], ...] = (
     ("haiku", "fast and cheap; small talk, lookups, simple errands and routine tool work"),
@@ -156,7 +170,10 @@ async def advise(engine: str, ladder: list[tuple[str, str]] | tuple, request: st
     except Exception as exc:  # noqa: BLE001 -- no advice: the engine starts where it always did
         log_event("engine", "turn_rung_advice", tab_id=tab_id, engine=engine, start_rung=None, failed=True,
                   error=str(exc)[:200] or type(exc).__name__, ms=int((time.monotonic() - started) * 1000))
+        note_may_act(tab_id, None)
         return None, ""
+    acts = (output or {}).get("may_act_for_user")
+    note_may_act(tab_id, acts if isinstance(acts, bool) else None)
     rung = (output or {}).get("start_rung")
     why = str((output or {}).get("why") or "")
     if isinstance(rung, int) and not isinstance(rung, bool) and rung == len(shown) < len(ladder):
@@ -164,6 +181,6 @@ async def advise(engine: str, ladder: list[tuple[str, str]] | tuple, request: st
     if not isinstance(rung, int) or isinstance(rung, bool) or not 0 <= rung < len(shown):
         rung = None
     log_event("engine", "turn_rung_advice", tab_id=tab_id, engine=engine, start_rung=rung,
-              model=ladder[rung][0] if rung is not None else None, why=why[:300],
+              model=ladder[rung][0] if rung is not None else None, why=why[:300], may_act_for_user=may_act(tab_id),
               reaction=(output or {}).get("reaction"), ms=int((time.monotonic() - started) * 1000))
     return rung, why

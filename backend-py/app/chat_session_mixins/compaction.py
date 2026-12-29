@@ -206,7 +206,7 @@ class CompactionMixin:
             log_event("engine", "memory_flush_before_compaction", tab_id=self.tab_id, reason=reason)
             from app import action_ledger
 
-            self.inject_proactive(
+            self.inject_own_note(
                 MEMORY_FLUSH_BEFORE_COMPACTION_TEXT + action_ledger.flush_addendum(tab_profile.state_dir(self.workspace_dir, self.tab_id)), suppress_narration=True,
             )
             return

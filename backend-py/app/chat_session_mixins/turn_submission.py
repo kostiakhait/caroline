@@ -270,7 +270,7 @@ class TurnSubmissionMixin:
             # pending_unapproved_action before the model's NEXT turn starts, not
             # only the next time an outbound message triggers a re-check -- fire-
             # and-forget, same mechanism as refresh_language_in_background below.
-            asyncio.ensure_future(self._check_permission_guard())
+            asyncio.ensure_future(self._check_permission_guard(on_user_message=True))
             # Per explicit instruction (2026-10-18), the action-boundary
             # tracking system's point 3: every real user message is also
             # checked for whether it grants/revokes sanction on any of this
@@ -586,8 +586,18 @@ class TurnSubmissionMixin:
             self.small_model_pending_comments.append(text if is_real_user else f"{_SYNTHETIC_TURN_MARKER}{text}")
             return
         self._start_small_model_turn(text, attachments, is_real_user, is_voice, suppress_narration, request_text, relay)
+    def inject_own_note(self, text: str, *args: Any, **kwargs: Any) -> bool:
+        """inject_proactive for a note of her own making -- a recheck after a limit, a state check, a watchdog's or a
+        checker's note, a late memory look-up, a background task's report. Such a note brings nothing from outside that
+        could be sent or paid, so the dialogue permission guard is not run for it (2026-12-29, the owner's order: the
+        guard runs only when the assessment of the turn allows an action in the user's name or with the user's money;
+        on 2026-12-29 four of five of its 2,800 runs were for such notes). The turn it continues keeps its own
+        assessment, and every send or payment is still checked when it is made (operations.dispatch)."""
+        return self.inject_proactive(text, *args, own_note=True, **kwargs)
+
     def inject_proactive(self, text: str, attachments: list[Any] | None = None, is_voice: bool = False, pending_text: str | None = None, suppress_narration: bool = True,
-                         request_text: str | None = None, relay: bool = False, advice_for: str | None = None) -> bool:
+                         request_text: str | None = None, relay: bool = False, advice_for: str | None = None,
+                         own_note: bool = False) -> bool:
         """Bug fix (2026-09-11), per explicit instruction: no more
         silent/silent_turn parameter -- whether a proactive reply is worth
         showing is now decided ENTIRELY by the model's own reply content
@@ -658,7 +668,13 @@ class TurnSubmissionMixin:
         # the note for the model to act on, so it has a head start on the model's
         # own (typically slower) turn -- best-effort, same fail-open philosophy as
         # every other call to this, not a hard guarantee of ordering.
-        asyncio.ensure_future(self._check_permission_guard(extra_context=text))
+        # An event from outside (a message, a letter, a reminder, an agent's round) may lead to a reply in the user's name
+        # or a payment: its turn is assessed as one that may act (2026-12-29). A note of her own changes nothing.
+        if not own_note:
+            from app import rung_advice
+
+            rung_advice.note_may_act(self.tab_id, True)
+            asyncio.ensure_future(self._check_permission_guard(extra_context=text))
         # Internal turns follow the same chat-mode gate as real ones (2026-10-03):
         # in "sw" mode they run through the small-model cascade; everything else
         # (other modes, attachments, pending_text replays) keeps the SDK path.

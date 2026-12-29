@@ -145,7 +145,7 @@ class WatchdogMixin:
                     if home is not None:
                         log_event("engine", "background_report_to_main_session", tab_id=home.tab_id, from_tab=self.tab_id,
                                   task_id=message.task_id, status=message.status)
-                        home.inject_proactive(notification_text, suppress_narration=True)
+                        home.inject_own_note(notification_text, suppress_narration=True)
                         return
                     # The pseudo-session this goes to has none of the user's conversation: hand it over (2026-10-26).
                     known = context_block(self.workspace_dir, real_tab_id, sessions_getter)
@@ -154,14 +154,14 @@ class WatchdogMixin:
                     if sessions_getter is not None:
                         pseudo = await pseudo_tab.get_or_create_pseudo_session(real_tab_id, message.task_id, sessions_getter)
                         pseudo_tab.set_pseudo_turn_task(pseudo.tab_id, description)
-                        pseudo.inject_proactive(notification_text, suppress_narration=True)
+                        pseudo.inject_own_note(notification_text, suppress_narration=True)
                     else:
                         # Fail-open: the sessions getter is only unset this early in
                         # process startup, before main.py's own registration call
                         # runs -- never silently drop a real sub-agent's report over
                         # that, even though this one instance can't be isolated.
                         log_event("engine", "track_background_tasks_no_sessions_getter", tab_id=self.tab_id, task_id=message.task_id)
-                        self.inject_proactive(notification_text, suppress_narration=True)
+                        self.inject_own_note(notification_text, suppress_narration=True)
             elif isinstance(message, TaskUpdatedMessage) and (message.status or (message.patch or {}).get("status")) in TERMINAL_TASK_STATUSES:
                 agent_registry.finish(self.workspace_dir, self.tab_id, message.task_id, message.status or (message.patch or {}).get("status"))
             elif isinstance(message, TaskProgressMessage):
@@ -186,7 +186,7 @@ class WatchdogMixin:
     def _tell_model_agents_were_lost(self, lost: list[dict[str, Any]]) -> None:
         listing = "; ".join(f"agentId {e['task_id']}: {e.get('description') or '?'}" for e in lost)
         log_event("engine", "agents_lost_note_injected", tab_id=self.tab_id, count=len(lost))
-        self.inject_proactive(
+        self.inject_own_note(
             "[The app restarted while these agents/background tasks you had launched were still running, and a "
             f"restart kills them -- they are GONE and will never report back: {listing}. If the work is still "
             "needed, launch it again (check first what they may already have produced, e.g. files on disk). Never "
@@ -415,7 +415,7 @@ class WatchdogMixin:
             return False
         self._awaiting_post_turn_check_reply = True
         self._owe_content()
-        return bool(self.inject_proactive(f"{nudge}\n\nAn independent check found: {note or 'the work is not finished'}."))
+        return bool(self.inject_own_note(f"{nudge}\n\nAn independent check found: {note or 'the work is not finished'}."))
     # edition:end
     async def _check_hang(self) -> None:
         if sw_codex.small_model(load_chat_mode(self.workspace_dir, self.tab_id)):
@@ -656,7 +656,7 @@ class WatchdogMixin:
         if cancelled:
             log_event("engine", "hang_soft_interrupt_cancelled_operations", tab_id=self.tab_id, count=cancelled)
         if self.hang_interrupt_result_pending:  # the interrupt reached the CLI
-            self.inject_proactive(self._hang_interrupt_note())
+            self.inject_own_note(self._hang_interrupt_note())
 
     def _hang_interrupt_note(self) -> str:
         """Per explicit instruction (2026-10-30), confirmed live: the CLI records the
@@ -855,6 +855,6 @@ class WatchdogMixin:
             else:
                 log_event("engine", "handle_failure_continue_or_silent_nudge", tab_id=self.tab_id, lang=lang)
                 refresh_language_in_background(self.last_saved_session_id, self.tab_id)
-                self.inject_proactive(f"{watchdog_note}\n\n{CONTINUE_OR_SILENT_NUDGE_TEMPLATE.format(language=lang)}")
+                self.inject_own_note(f"{watchdog_note}\n\n{CONTINUE_OR_SILENT_NUDGE_TEMPLATE.format(language=lang)}")
         log_event("engine", "handle_failure_done", tab_id=self.tab_id)
     # edition:end

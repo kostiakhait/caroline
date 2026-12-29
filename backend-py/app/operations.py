@@ -413,7 +413,9 @@ async def dispatch(
     is_send = _is_send(tool_name)
     pending_before = _guarded_action(tool_name) and has_permission_block(tab_id)
     send_blocked_reason = None
-    if is_send:
+    # A payment is checked fresh at the call too (2026-12-29): the dialogue guard no longer runs for every turn, only
+    # for one assessed as possibly acting for the user, so the call itself must not rely on a block it may have armed.
+    if is_send or tool_name in _FINANCIAL_TOOLS:
         note_send_identity(tab_id, False)
         send_blocked_reason = await check_send_action(tab_id, tool_name, args)
     own_send = is_send and not send_blocked_reason and send_was_own(tab_id)

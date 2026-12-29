@@ -436,13 +436,13 @@ class DialogueTranscriptMixin:
             suppressed_text=final_text, delivered_text=remainder,
         )
         if remainder:
-            self.inject_proactive(
+            self.inject_own_note(
                 f"[Internal: your last message repeated a question the user already answered earlier in this "
                 f"conversation -- {answer} Only that question was cut; the rest of the message reached the user. "
                 f"Proceed using that answer now; do not ask it again.]"
             )
         else:
-            self.inject_proactive(
+            self.inject_own_note(
                 f"[Internal: you just started to ask the user a question they already answered earlier in this "
                 f"conversation -- {answer} That message was suppressed, the user never saw it. Proceed using "
                 f"that answer now; do not ask it again.]"
@@ -547,7 +547,7 @@ class DialogueTranscriptMixin:
         pointer = result.get("pointer") or ""
         # Rewritten 2026-11-17 (explicit instruction): the note never orders new content. It only repairs a promise the
         # message itself made, and only when the user asked for that content; it never asks for a new draft or task.
-        self.inject_proactive(
+        self.inject_own_note(
             f"[Internal: your last message says \"{pointer}\", but the content it points at is not in it -- {missing} "
             f"If the user asked for that content, give exactly that content now, nothing else. If they did not ask "
             f"for it, do not write it up: say in one line that you have not shown it, or answer [[NO_UPDATE]] if "

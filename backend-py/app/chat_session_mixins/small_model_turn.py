@@ -67,7 +67,7 @@ class SmallModelTurnMixin:
             self.last_real_user_question = text
             # Per explicit instruction (2026-10-11): same re-check as the SDK
             # path's own submit() -- see that call site's comment for why.
-            asyncio.ensure_future(self._check_permission_guard())
+            asyncio.ensure_future(self._check_permission_guard(on_user_message=True))
             refresh_language_in_background(self.last_saved_session_id, self.tab_id)
             save_pending_turn(self.workspace_dir, self.tab_id, text, [])
 

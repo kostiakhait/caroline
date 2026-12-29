@@ -31,6 +31,9 @@ class Session(EngineLifecycleMixin):
         self._pending_tool_calls = {}
         self.injected = []
 
+    def inject_own_note(self, text, *a, **k):   # her own notes (2026-12-29): the same, without the guard
+        return self.inject_proactive(text)
+
     def inject_proactive(self, text):
         self.injected.append(text)
 

@@ -615,7 +615,7 @@ class EngineLifecycleMixin:
             keep_for_next(self.tab_id, block)
             log_event("engine", "memory_advisor_late_kept", tab_id=self.tab_id, block_chars=len(block))
             return
-        self.inject_proactive(
+        self.inject_own_note(
             "[The memory look-up for the user's latest message finished after you got it. Use it in the reply you are "
             "working on; never answer it separately. If that reply has already gone out and this changes nothing in it, "
             "answer with exactly [[NO_UPDATE]].]\n" + block
@@ -1258,7 +1258,7 @@ class EngineLifecycleMixin:
                         still_running = agent_registry.running(self.workspace_dir, self.tab_id)
                         if still_running:
                             listing = "; ".join(f"agentId {i}: {e.get('description') or '?'}" for i, e in still_running.items())
-                            self.inject_proactive(
+                            self.inject_own_note(
                                 "[Your context was just compacted. Agents/background tasks you launched that are STILL "
                                 f"RUNNING and will report back on their own: {listing}. Do not re-launch them and do not "
                                 "assume they are done; the full, current list is in the file named in your instructions. "
@@ -1468,7 +1468,7 @@ class EngineLifecycleMixin:
                                     self.resumed_answer_nudges += 1
                                     resumed_nudged = True
                                     log_event("engine", "resumed_question_silent_reply_renudged", tab_id=self.tab_id, attempt=self.resumed_answer_nudges)
-                                    self.inject_proactive(
+                                    self.inject_own_note(
                                         "[The user's message below was interrupted by a restart and you have NOT yet shown them any "
                                         "visible answer to it -- they are waiting and currently see nothing. A reply of [[NO_UPDATE]] "
                                         "is not allowed here. Answer it now, in "

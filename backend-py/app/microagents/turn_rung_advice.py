@@ -39,12 +39,18 @@ _PROMPT = (
     "3. THE USER'S REACTION: dissatisfaction with the previous answer (\"you did not read it\", \"that is not what "
     "it says\", \"wrong again\") means the step that gave it was not enough -- start above it.\n"
     "Do not waste the top steps on small things; do not put a serious matter on the bottom step.\n\n"
+    "Judge one more thing, separately: MAY ACT FOR THE USER -- whether answering this message may lead the assistant "
+    "to send, post or publish anything to other people in the user's name or from the user's accounts, or to spend, "
+    "pay, buy or commit the user's money. Asking for it, replying to someone, forwarding, sending a draft, a purchase, "
+    "a payment, a subscription -- true. A question, a lookup, a report, a note to remember, writing a text for the "
+    "user to read, work on the user's own files -- false. When in doubt, true.\n\n"
     "LADDER (step: model -- what it is good for):\n{ladder}\n\n"
     "RECENT TURNS OF THIS CONVERSATION, as the ladder saw them (oldest first):\n{history}\n\n"
     "USER'S REACTION TO THE PREVIOUS ANSWER (-1 strongly dissatisfied .. +1 pleased, 0 none): {reaction}\n\n"
     "RECENT DIALOGUE:\n---\n{dialogue}\n---\n\n"
     "THE MESSAGE TO ANSWER NOW:\n---\n{request}\n---\n\n"
-    'Reply with a JSON object: {{"start_rung": <step number>, "why": "<one short sentence>"}}'
+    'Reply with a JSON object: {{"start_rung": <step number>, "why": "<one short sentence>", '
+    '"may_act_for_user": <true or false>}}'
 )
 
 
@@ -80,6 +86,8 @@ def verify_rung_advice(input: Any, output: Any) -> Optional[str]:
         return '"start_rung" must be one of the ladder\'s step numbers'
     if not str(output.get("why") or "").strip():
         return '"why" must say in one sentence why'
+    if not isinstance(output.get("may_act_for_user"), bool):
+        return '"may_act_for_user" must be true or false'
     return None
 
 
@@ -98,7 +106,7 @@ def llm_agents() -> List["M.Agent"]:
                 },
                 required=["request", "ladder"],
             ),
-            output_schema=_object({"start_rung": {"type": "integer"}, "why": _STRING}),
+            output_schema=_object({"start_rung": {"type": "integer"}, "why": _STRING, "may_act_for_user": {"type": "boolean"}}),
             build_prompt=prompt_rung_advice, verify=verify_rung_advice,
         ),
     ]
