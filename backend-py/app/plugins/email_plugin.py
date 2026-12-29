@@ -262,12 +262,15 @@ def _truncate_body(data: dict[str, Any], body_offset: int) -> None:
     continuation note is appended to "text" (the one field the model actually
     reads as prose) -- same shape as files_plugin.py's read_document_pages
     "N more pages beyond this range -- call again with page_start=N"."""
+    # A block ends at a paragraph or sentence (in HTML at a tag), never inside a word (owner's order 2026-12-29).
+    from app.context_cap import block_end
+
     for field in ("text", "html"):
         value = data.get(field)
         if not isinstance(value, str):
             continue
         total = len(value)
-        window = value[body_offset:body_offset + EMAIL_BODY_MAX_CHARS]
+        window = value[body_offset:block_end(value, body_offset, EMAIL_BODY_MAX_CHARS, markup=field == "html")]
         if body_offset + len(window) < total:
             data[field] = window
             if field == "text":

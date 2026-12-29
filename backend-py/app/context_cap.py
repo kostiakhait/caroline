@@ -29,6 +29,7 @@ rather than picking fresh ones here."""
 
 from __future__ import annotations
 
+import re
 from typing import Callable, Sequence, TypeVar
 
 ITEM_MAX_CHARS = 20_000
@@ -36,6 +37,36 @@ BATCH_MAX_CHARS = 200_000
 LIST_MAX_COUNT = 200
 
 T = TypeVar("T")
+
+
+_SENTENCE_END = re.compile(r"[.!?…。][\)\]\"'»”]*(?=\s)")
+
+
+def block_end(text: str, start: int, size: int, markup: bool = False) -> int:
+    """Where a block of at most `size` characters of `text` from `start` ends, so that it is not cut inside a paragraph or a
+    sentence (owner's order 2026-12-29: a long letter is read in blocks aligned to paragraphs and sentences): after the last
+    paragraph break in it, else the last sentence end, else the last line break, else the last space; in markup (HTML) after
+    the last tag. A boundary in the first half of the block is not taken: the block would be too short. The end of the text
+    when it fits."""
+    end = start + size
+    if end >= len(text):
+        return len(text)
+    window = text[start:end]
+    half = size // 2
+    candidates = []
+    if markup:
+        candidates.append(window.rfind(">") + 1)
+    else:
+        para = window.rfind("\n\n")
+        candidates.append(para + 2 if para >= 0 else 0)
+        ends = [m.end() for m in _SENTENCE_END.finditer(window)]
+        candidates.append(ends[-1] if ends else 0)
+        candidates.append(window.rfind("\n") + 1)
+    candidates.append(window.rfind(" ") + 1)
+    for cut in candidates:
+        if cut > half:
+            return start + cut
+    return end
 
 
 def truncate(text: str, max_chars: int = ITEM_MAX_CHARS, offset: int = 0, continue_param: str = "offset") -> tuple[str, str | None]:

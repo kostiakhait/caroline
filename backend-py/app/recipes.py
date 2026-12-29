@@ -36,7 +36,6 @@ MATCH_MIN = 0.5            # share of the words two requests have in common (Dic
 MAX_SHOWN = 2
 STEM = 4
 _WORD = re.compile(r"[^\W_]{3,}", re.UNICODE)
-_SENTENCE_END = re.compile(r"[.!?。](?=\s)|\n")
 _STOP = frozenset(
     "the and for with that this from you your are was were has have not but all any can will please just now "
     "что это как для или при его она они мне мой моя мои про над под все всё вот так уже еще ещё надо нужно можно пожалуйста "
@@ -56,16 +55,11 @@ def similarity(a: frozenset[str], b: frozenset[str]) -> float:
 def digest(method: str, size: int = DIGEST_CHARS) -> str:
     """The method itself when it fits `size`, else its beginning up to the last paragraph or sentence end that fits (a word at
     worst), never cut inside a sentence while a sentence end exists."""
+    from app.context_cap import block_end
+
     if len(method) <= size:
         return method
-    head = method[:size]
-    cut = head.rfind("\n\n")
-    if cut < size // 3:
-        ends = [m.end() for m in _SENTENCE_END.finditer(head)]
-        cut = ends[-1] if ends else -1
-    if cut < size // 3:
-        cut = head.rfind(" ")
-    return head[:cut if cut > 0 else size].rstrip() + " [...]"
+    return method[:block_end(method, 0, size)].rstrip() + " [...]"
 
 
 def _rid(request: str, at: int) -> str:
