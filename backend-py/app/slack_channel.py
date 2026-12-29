@@ -53,6 +53,7 @@ own doc comment).
 from __future__ import annotations
 
 import asyncio
+import os
 import secrets
 import webbrowser
 from dataclasses import asdict, dataclass
@@ -117,7 +118,7 @@ SLACK_BOT_SCOPES = (
 # Fixed local port for the OAuth redirect -- must match exactly what's
 # registered as a Redirect URL on the Slack App (api.slack.com), so it has
 # to be a constant, not a randomly chosen free port.
-OAUTH_CALLBACK_PORT = 17623
+OAUTH_CALLBACK_PORT = int(os.environ.get("CAROLINE_SLACK_OAUTH_PORT") or 17623)
 OAUTH_LOGIN_TIMEOUT_S = 300.0
 
 

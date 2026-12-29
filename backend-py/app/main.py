@@ -19,17 +19,18 @@ from pathlib import Path
 from typing import Any, Awaitable, Callable
 
 from fastapi import FastAPI, Request, WebSocket, WebSocketDisconnect
-from fastapi.responses import JSONResponse, Response
+from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, Response
 from pydantic import BaseModel
 
 from app import memory_turns
+from app import dialogue_log as dialogue_log_module
 from app import pseudo_tab
 from app.session_context import register_sessions_getter
 from app.chat_session import ChatSession, STARTUP_GREETING_NUDGE_TEMPLATE, clear_tab_disk_state, current_language_name, refresh_language_in_background
 # edition:cut claude cli
 from app.cli_control import auth_logout as cli_auth_logout, mcp_add as cli_mcp_add, mcp_list as cli_mcp_list, mcp_remove as cli_mcp_remove, open_web_url as cli_open_web_url, spawn_auth_login as cli_spawn_auth_login
 # edition:end
-from app import product_role
+from app import product_role, tab_profile, visual_service
 from app.filler_packs import ensure_filler_packs
 from app.durability import forget_unfinished_work, clear_pending_api_retry, clear_pending_one_shot_followup, clear_pending_operation, dehydrated_dir, has_chat_mode, load_chat_mode,load_tab_session_id, peek_pending_api_retry, peek_pending_one_shot_followup, peek_pending_operations, peek_pending_turn, save_chat_mode, unwrap_resume_note
 from app.archive_prune import prune_workspace_archives
@@ -40,17 +41,19 @@ from app import openai_account
 from app.openai_mode import get_own_openai_api_key, openai_available, set_own_openai_api_key
 # edition:end
 from app.history import read_archived_entries, read_recent_history_for_session
+from urllib.parse import quote
+
 from app import closed_tabs, closing_flush, file_download, memory_nudge, settings_mirror, transcript_journal, vault_backup, wizard
 from app.operations import REGISTRY
 from app.login_api import clear_credentials, is_logged_in, logged_in_email, open_login_request, register_and_save_login, take_login_request, verify_and_save_login
 from app.logging_setup import log_event
-from app.origin_guard import is_cross_origin_browser_request, is_foreign_host
+from app.origin_guard import host_allowed_origins, is_cross_origin_browser_request, is_foreign_host
+from app.mail_api import router as mail_router
 from app.persona import get_persona, get_persona_edit_state, get_persona_gender, reset_profile, save_custom_persona, save_profile_override, set_profile_key
 from app.plugins.files_plugin import open_file_with_default_app
 from app.plugins.notes_api import load_credentials
 from app.plugins.office_editor import finish_office_edit_session
-from app.plugins.ratatosk_api import find_or_create_dm, send_message
-from app.plugins.ratatosk_own_account import ensure_own_ratatosk_account, get_own_v2_session, has_own_ratatosk_account, own_ratatosk_email
+from app.plugins.ratatosk_own_account import ensure_own_ratatosk_account, has_own_ratatosk_account, own_ratatosk_email
 from app.plugins.companion_api import (
     AmbiguousDeviceError,
     NoPairedDeviceError,
@@ -62,8 +65,15 @@ from app.plugins.companion_api import (
     resolve_device as companion_resolve_device,
     resume_companion_operations,
     request_tab_list_publish as companion_request_tab_list,
+    INBOX_LOOP_INTERVAL_S as COMPANION_INBOX_INTERVAL_S,
+    current_tab_list as companion_tab_list,
+    on_tab_list_change as companion_tab_list_changed,
+    remove_tab as companion_remove_tab,
+    rename_tab as companion_rename_tab,
+    tab_list_seq as companion_tab_list_seq,
     load_visible_transcript, save_visible_transcript, start_companion_inbox_loop, start_contacts_sync_loop, start_sms_sync_loop,
 )
+from app import remote_tabs
 from app.plugins.companion_sms_store import (
     last_synced_at as companion_last_synced_at,
     list_all_threads as companion_list_all_threads,
@@ -77,9 +87,11 @@ from app.plugins.scheduler_plugin import BACKUP_KIND, start_due_check_loop
 from app.plugins.sw_api import get_session_user, mint_v2_session
 from app.plugins.viewer_plugin import take_viewer_request
 from app.plugins.voice_api import clean_text_for_speech, speech_needs_cleanup, synthesize_speech, transcribe_audio, voice_for_gender
-from app import akinakes_channel, akinakes_org_settings
+from app import akinakes_channel, akinakes_org_settings, akinakes_sessions
+from app.failure_classification import CC_CLI_LIMIT_PATTERN
 from app.update_service import UpdateService
-from app.ratatosk_channel import get_ratatosk_channel_status, start_ratatosk_owner_channel, start_ratatosk_presence_heartbeat
+from app import delta_chat
+from app.delta_channel import get_delta_channel_status, start_delta_channel
 from app import notification_policy
 from app.slack_channel import get_slack_channel_status, start_slack_channel
 from app.telegram_channel import get_telegram_channel_status, start_telegram_channel
@@ -126,7 +138,7 @@ from app.visual_mode import (
 )
 from app.local_stt import is_local_stt_available, is_local_stt_enabled, set_local_stt_enabled, transcribe_local
 from app.window_registry import unregister_window
-from app.workspace_dir import WORKSPACE_DIR
+from app.workspace_dir import WORKSPACE_DIR, hosted as _backend_is_hosted
 
 PORT = int(os.environ.get("CAROLINE_PORT", "48765"))
 PRIMARY_TAB_ID = "1"
@@ -180,6 +192,22 @@ async def _require_remote_owner_session(request: Request, call_next):
         if is_foreign_host(request.headers.get("host")):
             log_event("engine", "local_api_rejected_foreign_host", host=request.headers.get("host"), path=request.url.path)
             return JSONResponse({"ok": False, "error": "Requests must address 127.0.0.1 or localhost."}, status_code=403)
+        # The host's own page (chrome://caroline in RoCat) is another origin: its JSON POSTs come after a preflight, and it
+        # reads the answers. Without these headers the preflight got 405 and nothing it sent arrived (closing a tab, the
+        # tab list, the remote tabs): seen 2026-12-27, a closed tab came back with its conversation. Only the host's exact
+        # origins (CAROLINE_ALLOWED_ORIGINS) get them.
+        origin = (request.headers.get("origin") or "").rstrip("/")
+        if origin and origin in host_allowed_origins():
+            cors = {"Access-Control-Allow-Origin": origin, "Vary": "Origin"}
+            if request.method == "OPTIONS" and request.headers.get("access-control-request-method"):
+                cors.update({"Access-Control-Allow-Methods": "GET, POST, OPTIONS", "Access-Control-Allow-Headers": "Content-Type",
+                             "Access-Control-Max-Age": "600"})
+                if request.headers.get("access-control-request-private-network"):
+                    cors["Access-Control-Allow-Private-Network"] = "true"
+                return Response(status_code=204, headers=cors)
+            response = await call_next(request)
+            response.headers.update(cors)
+            return response
         return await call_next(request)
 
     rejection = await _remote_owner_rejection(request.headers.get("authorization") or "")
@@ -236,6 +264,63 @@ async def _websocket_rejection(websocket: WebSocket) -> str | None:
 
 
 sessions: dict[str, ChatSession] = {}
+
+
+class _WsLink:
+    """The window end of a tab's session: the session sends through it, so the window can go and come back without the session
+    noticing (2026-12-13, owner's critical defect: in RoCat a closed Caroline tab closed the socket, the socket's end disposed the
+    session, and every background thing -- ticks, reminders, sub-agent reports, mail and message handling, the day's work -- stopped
+    for the night; the standalone Caroline had a window that always held its socket). While no window is attached the session's
+    events are dropped here; what was said is in the dialogue files, which a window reads when it comes back."""
+
+    def __init__(self, websocket: WebSocket) -> None:
+        self.websocket: WebSocket | None = websocket
+        self.session: ChatSession | None = None
+
+    async def send(self, event: dict[str, Any]) -> None:
+        websocket = self.websocket
+        if websocket is None:
+            return
+        try:
+            await websocket.send_json(event)
+        except (WebSocketDisconnect, RuntimeError) as exc:
+            # The window's socket closed before its receive loop noticed and detached it (2026-12-29, owner's screenshot: the
+            # send into the closed socket -- "Unexpected ASGI message 'websocket.send', after sending 'websocket.close'" --
+            # surfaced as a failure of the session's own engine, which cut the turn short, replayed it and showed the error in
+            # the status line; 64 times in the log since 2026-12-16). A closed window is no window: this socket is detached and
+            # the event dropped, as while no window is attached. Any other RuntimeError is not about the window and goes on up.
+            if isinstance(exc, RuntimeError) and "close" not in str(exc):
+                raise
+            log_event("ws", "window_send_after_close", tab_id=getattr(self.session, "tab_id", None), event_type=event.get("type"),
+                      error=str(exc)[:200])
+            self.detach(websocket)
+
+    def detach(self, websocket: WebSocket) -> None:
+        if self.websocket is websocket:
+            self.websocket = None
+            if self.session is not None:
+                self.session.window_detached = True
+
+    def attach(self, websocket: WebSocket) -> None:
+        self.websocket = websocket
+        if self.session is not None:
+            self.session.window_detached = False
+
+
+async def _close_quietly(websocket: WebSocket) -> None:
+    try:
+        await websocket.close(code=1000)
+    except Exception:  # noqa: BLE001 -- already gone
+        pass
+
+
+def _session_outlives_window(tab_id: str) -> bool:
+    """A hosted (RoCat) secretary tab goes on working when its window is closed. A Ferret constructor tab belongs to its project's
+    window and ends with it, as before; so does everything outside RoCat."""
+    return _backend_is_hosted() and not tab_profile.is_constructor(tab_id)
+
+
+_window_links: dict[str, _WsLink] = {}
 update_service = UpdateService()
 # Per explicit instruction (2026-10-19): lets chat_session_mixins/watchdog.py
 # (a ChatSession mixin, which cannot import main.py -- see pseudo_tab.py's
@@ -300,7 +385,16 @@ _has_greeted = False
 # the work and a greeting next to them is a second, competing thing to answer.
 
 
+# A window that connects later than this after the process started is one that was reopened, not a start of Caroline: inside a browser she
+# runs on while her page is closed or unloaded (2026-12-14: greeted "just started up" after two hours of work).
+GREETING_AFTER_START_S = 300.0
+_PROCESS_STARTED = time.monotonic()
+
+
 def _startup_greeting_wanted(tab_id: str) -> bool:
+    if time.monotonic() - _PROCESS_STARTED > GREETING_AFTER_START_S:
+        log_event("engine", "startup_greeting_skipped", tab_id=tab_id, why="not a start")
+        return False
     try:
         if peek_pending_operations(WORKSPACE_DIR, tab_id) or peek_pending_api_retry(WORKSPACE_DIR, tab_id)                 or peek_pending_one_shot_followup(WORKSPACE_DIR, tab_id):
             log_event("engine", "startup_greeting_skipped", tab_id=tab_id, why="work to resume")
@@ -334,8 +428,10 @@ async def _start_background_model(send, name: str | None) -> None:
         return
     problem = await builtin_space_problem(missing_builtin_models(WORKSPACE_DIR) or [name])
     if problem:
+        # No room for it within the tenth the models and the cache share: nobody asked for it, so nothing is said to the
+        # person; the next start of the backend asks again (the cache may have shrunk, the disk may have room).
         background_downloads.stop()
-        await send(download_refused_message(problem))
+        log_event("engine", "visual_model_background_skipped", model_name=name, reason=problem)
         return
     log_event("engine", "visual_model_background_download_start", model_name=name, queued=list(background_downloads.queue))
     await send(builtin_download_message(name))
@@ -415,7 +511,7 @@ _forced_startup_compaction_for_tab: set[str] = set()
 _language_refreshed_for_tab: set[str] = set()
 
 
-REMINDER_DIALOGUE_WINDOW_MINUTES = 24 * 60
+REMINDER_DIALOGUE_WINDOW_MINUTES = dialogue_log_module.OWNER_DIALOGUE_WINDOW_MINUTES
 
 # 2026-11-27, live: the turn of a reminder about a shop discount read the dialogue, took up the owner's unfinished letter
 # and tried to send it.
@@ -476,6 +572,10 @@ def _rules_first() -> str:
             "where they differ, follow the instructions.\n\n")
 
 
+# Follow-ups held while their tab was working (see _on_reminder_due): their firing is told to do only what is left.
+_DEFERRED_WHILE_TAB_WORKED: set[str] = set()
+
+
 def _on_reminder_due(reminder: dict[str, Any]) -> bool:
     """Ported from server.ts's startDueCheckLoop callback. Reminders are
     Caroline's own proactive behavior (memory backup, checking things), not
@@ -494,6 +594,16 @@ def _on_reminder_due(reminder: dict[str, Any]) -> bool:
     real_tab_id = reminder.get("tabId") or PRIMARY_TAB_ID
     owner = sessions.get(real_tab_id)
     if reminder.get("priority") == "background" and owner is not None and owner.has_live_dialog():
+        return False
+    # A follow-up of hers waits while the tab itself is working (2026-12-25, live: her 01:45 and 02:00 returns to the
+    # Play Console upload fired while the owner's own message about it was being worked on, and two of her worked on
+    # the same thing at once -- four browser opens in seven seconds). The scheduler asks again on its next tick; the
+    # firing then does only what the conversation left (_DEFERRED_WHILE_TAB_WORKED). A recurring routine is not held.
+    event_kind = reminder.get("eventType") or ("service" if reminder.get("kind") == BACKUP_KIND else "user")
+    if event_kind == "user" and not reminder.get("cron") and owner is not None and owner.turn_pending:
+        if reminder.get("id") and reminder["id"] not in _DEFERRED_WHILE_TAB_WORKED:
+            _DEFERRED_WHILE_TAB_WORKED.add(reminder["id"])
+            log_event("engine", "reminder_deferred_tab_working", reminder_id=reminder["id"], tab_id=real_tab_id)
         return False
     # The previous firing of this same reminder is still waiting out a usage
     # cap in its own session (pseudo_tab.is_waiting_on_retry): that turn
@@ -545,6 +655,27 @@ def _on_reminder_due(reminder: dict[str, Any]) -> bool:
             "something is actually broken and needs the user's attention -- don't narrate or report on routine "
             "success."
         )
+    elif reminder.get("whose") == "owner":
+        # The owner's reminder that his calendar cannot hold (scheduler_plugin: a rhythm it has no rule for) -- the only
+        # owner's one left in her schedule (2026-12-27).
+        instruction = (
+            "Nobody prompted you for this -- it is the OWNER's reminder: he is to be reminded of something of his. Tell him "
+            "now, in your own words, addressed to him, in one clear message that begins by saying what you are reminding "
+            "him of. Do not take his matter on yourself. " + REMINDER_SCOPE_RULE
+        )
+    elif not reminder.get("cron"):
+        # Her own one-off reminder is a note to herself, not to the owner (2026-12-27, live: her return to the Play Console
+        # release told the owner "Напоминаю о подготовке..." instead of doing it; the instruction said to begin "by saying
+        # what you are reminding them of", from the days when these were the owner's reminders, before 2026-12-09).
+        instruction = (
+            "Nobody prompted you for this -- it is your own reminder to yourself, set on your own initiative. Its note is "
+            "addressed to YOU, not to the owner: do the work it names now, yourself, to the end, with your tools. Never pass "
+            "the note on to the owner and never remind him of your own work -- that is not doing it. Don't narrate what "
+            "you're doing while you work (no step-by-step \"now checking X\" commentary). When you're actually done, tell "
+            "the owner the outcome in one clear message; if the work stops at something only he can give (a decision, an "
+            "approval, a code), tell him exactly what you need. Where the note itself says to tell or remind the owner of "
+            "something of his, tell him that yourself, in your own words, addressed to him. " + REMINDER_SCOPE_RULE
+        )
     else:
         instruction = (
             "Nobody prompted you for this -- it's a self-scheduled follow-up, acting on your own initiative. Act "
@@ -586,11 +717,25 @@ def _on_reminder_due(reminder: dict[str, Any]) -> bool:
             waiting_messages += message_reports.report_block(WORKSPACE_DIR)
         except Exception as exc:  # noqa: BLE001 -- the report still runs
             log_event("engine", "reminder_waiting_messages_failed", error=str(exc)[:200])
+    worked_meanwhile = (
+        "\n\nWhile this came due, your conversation with the owner was itself working, very likely on this same thing. "
+        "First see in that dialogue and in the real state what is already done; do only what is still left, never a "
+        "step twice. If nothing is left, answer [[NO_UPDATE]]."
+        if reminder.get("id") in _DEFERRED_WHILE_TAB_WORKED else ""
+    )
+    if event_type == "user" and not reminder.get("cron"):
+        # Her one-off return to a task (a promise to come back, a check she set) is pushed on like any other work: the turn
+        # is checked when it ends, against the reminder's note. Unchecked, a firing that hit one failed call wrote a report
+        # and stopped (2026-12-25, live, tab 2: her 20:44 return to the Play Console release reported instead of releasing).
+        # Checked as an owner's request is, whatever the turn said: a bare [[NO_UPDATE]] went unchecked (2026-12-27).
+        pseudo.post_turn_reminder_task = str(reminder.get("note") or "")
+        pseudo._check_turn_as_task = True
     delivered = pseudo.inject_proactive(
-        f"{_rules_first()}⏰ Reminder due ({when}): {reminder.get('note')}{previous}{owner_dialogue}{waiting_messages}\n\n{instruction}",
+        f"{_rules_first()}⏰ Reminder due ({when}): {reminder.get('note')}{previous}{owner_dialogue}{waiting_messages}{worked_meanwhile}\n\n{instruction}",
         suppress_narration=True,
     )
     if delivered:
+        _DEFERRED_WHILE_TAB_WORKED.discard(reminder.get("id"))
         log_event("engine", "reminder_delivered", reminder_id=reminder.get("id"))
         # Marked as running until its reply gets through (pseudo_tab clears the mark then): a restart, an update or a
         # crash in the middle of the turn no longer loses the firing -- the next start runs it once more (2026-12-02,
@@ -599,6 +744,26 @@ def _on_reminder_due(reminder: dict[str, Any]) -> bool:
             from app.plugins.scheduler_plugin import mark_reminder_running
             mark_reminder_running(str(reminder["id"]))
     return delivered
+
+
+MATTER_QUESTIONS_ID = "matter-questions"
+
+
+def _ask_about_matters() -> None:
+    """The owner's matters she has to ask him about now -- whether one with no grounds matters to him at all (once),
+    whether a date he never confirmed is right (once a day, every two hours when near) -- in one message of hers, at a
+    quiet moment (owner's orders 2026-12-27, app/matters.py). Marked asked once the turn is on its way."""
+    from app import matters
+
+    now = datetime.now().astimezone()
+    items = matters.open_items(WORKSPACE_DIR, now)
+    if not items:
+        return
+    asking = {"id": MATTER_QUESTIONS_ID, "note": matters.questions_note(items), "dueAtIso": now.isoformat(),
+              "eventType": "user", "priority": "background", "tabId": PRIMARY_TAB_ID, "whose": "caroline"}
+    if _on_reminder_due(asking):
+        matters.mark_asked(WORKSPACE_DIR, items, now)
+        log_event("engine", "matter_questions_asked", refs=[i["ref"] for i in items])
 
 
 def _inject_companion_message(tab_id: str, text: str, attachments: list[dict[str, Any]] | None = None) -> bool:
@@ -679,6 +844,99 @@ def _companion_history_snapshot(tab_id: str) -> list[dict[str, Any]] | None:
     session file, which contains internal/synthetic turns and errors the
     UI deliberately never renders."""
     return load_visible_transcript(WORKSPACE_DIR, tab_id)
+
+
+async def _tab_available(tab_id: str) -> dict[str, bool]:
+    """Which modes a tab can be switched to on this machine (the tab menu's enabled items)."""
+    # edition:cut claude-openai answer source (tab modes)
+    eligible = await chat_mode_eligible(WORKSPACE_DIR, tab_id)
+    resolved = await resolve_mode(WORKSPACE_DIR, tab_id)
+    return {
+        "claude": resolved.chat_source in ("own-anthropic-oauth", "own-anthropic-key"),
+        "sw": eligible,
+        "openai": openai_available(WORKSPACE_DIR),
+    }
+    # edition:end
+#ic|     return {"claude": False, "sw": True, "openai": False}
+
+
+# tab -> (monotonic time, its available modes): asking costs a balance check, so it is asked again only after a refresh
+# period of the machine's info or after a mode change
+_available_cache: dict[str, tuple[float, dict[str, bool]]] = {}
+
+
+async def _companion_tab_details(tab_ids: list[str]) -> dict[str, dict[str, Any]]:
+    """Callback for the companion loop: each tab's mode, available modes and lamp state, for machines/<this>/info."""
+    from app.plugins.companion_api import TAB_LIST_REFRESH_S
+    out: dict[str, dict[str, Any]] = {}
+    for tab_id in tab_ids:
+        cached = _available_cache.get(tab_id)
+        if cached is None or time.monotonic() - cached[0] >= TAB_LIST_REFRESH_S:
+            try:
+                cached = (time.monotonic(), await _tab_available(tab_id))
+            except Exception as exc:  # noqa: BLE001 -- the tab is still listed, with what was known
+                log_event("engine", "tab_available_failed", tab_id=tab_id, error=str(exc)[:200])
+                cached = cached or (time.monotonic(), {})
+            _available_cache[tab_id] = cached
+        status = _companion_tab_status(tab_id) or {"state": "ready", "reason": ""}
+        out[tab_id] = {"mode": load_chat_mode(WORKSPACE_DIR, tab_id) or "claude", "available": cached[1], **status}
+    return out
+
+
+async def _companion_tab_command(tab_id: str, msg: dict[str, Any]) -> bool:
+    """Callback for the companion loop: a command from another device (the phone, her on another machine) to one of
+    this machine's tabs. Done here exactly as the tab's own menu does it; the window is told. False = try again."""
+    op = msg.get("op")
+    session = sessions.get(tab_id)
+    if op == "mode":
+        response = await handle_control_request({"op": "chat_mode_set", "tabId": tab_id, "mode": msg.get("mode")}, None, session)
+        _available_cache.pop(tab_id, None)
+        if not response.get("ok"):
+            log_event("engine", "remote_mode_refused", tab_id=tab_id, mode=msg.get("mode"), why=response.get("stderr"))
+        if session is not None:
+            await session.send(await handle_control_request({"op": "chat_mode_get", "tabId": tab_id}, None, session))
+        return True
+    if op == "rename":
+        if not companion_rename_tab(WORKSPACE_DIR, tab_id, str(msg.get("name") or "")):
+            log_event("engine", "remote_rename_refused", tab_id=tab_id)
+        return True
+    if op == "clear":
+        response = await handle_control_request({"op": "clear_tab", "tabId": tab_id}, None, session)
+        if session is not None and response.get("ok"):
+            await session.send({"type": "control_response", "op": "clear_tab", "ok": True})
+        return True
+    if op == "close":
+        tabs = companion_tab_list(WORKSPACE_DIR)
+        named = next((t for t in tabs if t["id"] == tab_id), None)
+        if named is None or len(tabs) <= 1:
+            log_event("engine", "remote_close_refused", tab_id=tab_id, tabs=len(tabs))   # a machine always keeps one tab
+            return True
+        response = await handle_control_request({"op": "close_tab", "tabId": tab_id, "name": named["name"]}, None, session)
+        if not response.get("ok"):
+            return False
+        companion_remove_tab(WORKSPACE_DIR, tab_id)
+        return True
+    log_event("engine", "remote_command_unknown", tab_id=tab_id, op=str(op))
+    return True
+
+
+def _tabs_directory_event() -> dict[str, Any]:
+    """This machine's tabs and the other machines' ones, for the tab strip (chrome://caroline) to draw."""
+    return {"type": "tabs_directory", "local": companion_tab_list(WORKSPACE_DIR), "remote": remote_tabs.directory(),
+            "seq": companion_tab_list_seq(WORKSPACE_DIR)}
+
+
+def _publish_tabs_directory() -> None:
+    """Sends the tab strip what changed (another machine's tabs, or this machine's after a command): through every chat
+    window of this machine, which hands it to the page around it."""
+    try:
+        loop = asyncio.get_running_loop()
+    except RuntimeError:
+        return
+    event = _tabs_directory_event()
+    for tab_id, session in list(sessions.items()):
+        if tab_id.isdigit():
+            loop.create_task(session.send(event))
 
 
 ARCHIVE_PRUNE_INTERVAL_S = 6 * 3600.0
@@ -777,8 +1035,22 @@ async def _start_ratatosk_background_loops() -> None:
         except Exception as exc:  # noqa: BLE001 -- applied again before every task
             log_event("engine", "akinakes_org_settings_startup_failed", error=str(exc))
         akinakes_channel.start_akinakes_channel(_inject_from_akinakes, _akinakes_before_task)
-    start_ratatosk_owner_channel(WORKSPACE_DIR, _inject_from_ratatosk_owner, _inject_from_ratatosk_owner_account, _ratatosk_stop_session)
-    start_ratatosk_presence_heartbeat(WORKSPACE_DIR)
+    # Akinakes agents (app/akinakes_agents.py): installs the one gate every background activity passes (the reliable
+    # stop), carries the old standing agents over once, puts the tabs on the agent bus and resumes every agent from
+    # where it was.
+    from app import akinakes_agents
+    akinakes_agents.start(sessions.get, lambda: list(sessions))
+    # Everything else here is the secretary's work: messengers, reminders, mail, calendar, the phone. The Ferret programmer
+    # (CAROLINE_FERRET_EDITOR) has none of it.
+    # The server memory is shared by both: its save queue and topic cache run for each, in its own workspace.
+    start_save_drain_loop()
+    start_topic_prefetch_loop()
+    if not tab_profile.process_is_constructor():
+        await _start_secretary_background()
+
+
+async def _start_secretary_background() -> None:
+    start_delta_channel(_inject_from_delta_owner, _inject_delta_news, _ratatosk_stop_session)
     # Slack Socket Mode connection (docs/MESSENGER_INTEGRATIONS_PLAN.md,
     # 2026-10-06) -- a no-op loop (just rechecks every 30s) until
     # slack_set_tokens has actually been called once.
@@ -792,30 +1064,21 @@ async def _start_ratatosk_background_loops() -> None:
     # Checked every 20s (plus once immediately, catching anything that came
     # due while the app was closed); a reminder is only marked fired once
     # it's actually been injected into a live session (see _on_reminder_due).
-    start_due_check_loop(_on_reminder_due)
+    start_due_check_loop(_on_reminder_due, on_questions=_ask_about_matters)
     asyncio.create_task(_migrate_past_instructions())
-    # Standing agents (app/standing_agents.py): installs the one gate every background activity passes (the reliable
-    # stop) and resumes every agent from where it was.
-    from app import standing_agents
-    standing_agents.start(sessions.get)
-    # Per explicit instruction (2026-10-13): the durable save-queue drain and
-    # the background topic-prefetch loop -- see memory_plugin.py's own
-    # start_save_drain_loop/start_topic_prefetch_loop docstrings. Plain
-    # data-layer background loops, not routed through any ChatSession/
-    # tool-call machinery (including the background/reminder-task session
-    # above) -- they only ever call memory_plugin's own _memory()-backed
-    # helpers directly, same as _refresh_topics_if_stale already does.
-    start_save_drain_loop()
-    start_topic_prefetch_loop()
     # The sw cascade's tier statistics: merged into the account's Notes hourly (app/sw_tier_stats.py).
     start_tier_stats_sync_loop(WORKSPACE_DIR)
-    # Android companion app: drain phone-originated messages from
-    # tabs/<tabId>/inbox into live sessions, and mirror recent history back
-    # out to tabs/<tabId>/history. No-op while not logged into SW.
+    # The account's other devices (the Android companion, her on other machines): drain what they sent from
+    # machines/<this>/tabs/<tabId>/inbox into live sessions (messages, Stop, commands), publish this machine's tabs
+    # (machines/<this>/info) and mirror what each window shows (machines/<this>/tabs/<tabId>/history_v2). No-op while
+    # not logged into SW. The other machines' tabs are read by remote_tabs (app/remote_tabs.py).
     start_companion_inbox_loop(
         WORKSPACE_DIR, _active_tab_ids, _inject_companion_message, _companion_history_snapshot,
-        _companion_tab_status, _stop_from_companion,
+        _companion_tab_details, _stop_from_companion, _companion_tab_command,
     )
+    remote_tabs.on_change(_publish_tabs_directory)
+    companion_tab_list_changed(_publish_tabs_directory)
+    remote_tabs.start_refresh_loop(WORKSPACE_DIR, COMPANION_INBOX_INTERVAL_S, is_logged_in)
     # Independent background loop keeping Caroline's own local copy of the
     # phone's SMS fresh (companion_sms_store.py) -- per explicit
     # instruction (2026-09-25), a phone isn't reliably reachable the way an
@@ -922,7 +1185,7 @@ def _recover_mangled_local_path(path: str) -> Path | None:
 
 
 @app.get("/api/local-file")
-async def get_local_file(path: str) -> Any:
+async def get_local_file(path: str, download: bool = False) -> Any:
     """Per explicit instruction (2026-09-13): the chat page's own inline
     Markdown image rendering (chat.js's renderMarkdown) used to only work
     for Caroline's own shipped assets/ photos -- any OTHER local image
@@ -938,14 +1201,23 @@ async def get_local_file(path: str) -> Any:
     reads/writes anything on this machine's disk via its own tool
     implementations; this endpoint doesn't grant new access, only a new
     transport for content this process could already reach directly."""
-    file_path = Path(path)
-    if not file_path.is_file():
+    file_path = file_download.resolve_path(path, WORKSPACE_DIR, allow_dir=True)
+    if file_path is None:
         recovered = _recover_mangled_local_path(path)
         if recovered is None:
             return JSONResponse({"ok": False, "error": f'No such file: "{path}"'}, status_code=404)
         file_path = recovered
+    if file_path.is_dir():
+        # 2026-12-28 (PLAN-AKINAKES-AGENTS 1в): a link to a folder lists it; it is never a download.
+        return HTMLResponse(file_download.list_folder_html(file_path, ""))
     mime, _ = mimetypes.guess_type(str(file_path))
-    return Response(content=file_path.read_bytes(), media_type=mime or "application/octet-stream")
+    headers = {"Content-Disposition": f"attachment; filename*=UTF-8''{quote(file_path.name)}"} if download else None
+    return Response(content=file_path.read_bytes(), media_type=mime or "application/octet-stream", headers=headers)
+
+
+app.include_router(mail_router)          # RoCat's mail page, forwarded by rocatd
+from app.topup_gate import router as _topup_router  # noqa: E402
+app.include_router(_topup_router)         # the balance and the payment page for RoCat's top-up window
 
 
 @app.get("/api/status")
@@ -980,6 +1252,97 @@ async def get_update_activity() -> JSONResponse:
 def _update_body() -> dict[str, Any]:
     activity = _update_activity()
     return {"ok": True, **update_service.status(), **activity, "action": update_service.action(activity["busy"])}
+
+
+# ---- her visual mode as a service (app/visual_service.py): the clips are made here, the browser (RoCat) plays them -----------------------------
+@app.middleware("http")
+async def _visual_cors(request: Request, call_next):
+    """The pages of the host (chrome://caroline) are another origin than this port: the visual routes answer the preflight and carry
+    Access-Control-Allow-Origin for exactly the origins the host allowed (CAROLINE_ALLOWED_ORIGINS) and the shell's own, never a wildcard."""
+    if not request.url.path.startswith(("/api/visual/", "/api/settings/hotkeys")):
+        return await call_next(request)
+    origin = request.headers.get("origin")
+    ok = bool(origin) and not is_cross_origin_browser_request(origin, PORT)
+    headers = {"Access-Control-Allow-Origin": origin, "Vary": "Origin", "Access-Control-Allow-Headers": "Content-Type",
+               "Access-Control-Allow-Methods": "GET, POST, OPTIONS"} if ok else {}
+    if request.method == "OPTIONS":
+        return Response(status_code=204 if ok else 403, headers=headers)
+    response = await call_next(request)
+    response.headers.update(headers)
+    return response
+
+
+@app.post("/api/visual/config")
+async def post_visual_config(body: dict[str, Any]) -> JSONResponse:
+    """{modelPath}: warm the model (None or empty: visual mode is off)."""
+    return JSONResponse(await visual_service.service.configure(body.get("modelPath")))
+
+
+@app.post("/api/visual/render")
+async def post_visual_render(body: dict[str, Any]) -> JSONResponse:
+    """{requestId, audioBase64} -> {ok, clipUrl} (VP9 + alpha .webm served by GET /api/visual/clip/<name>) or {ok: false, error}."""
+    return JSONResponse(await visual_service.service.render(str(body.get("requestId") or ""), str(body.get("audioBase64") or "")))
+
+
+@app.get("/api/visual/clip/{name}")
+async def get_visual_clip(name: str) -> Response:
+    path = visual_service.service.clip_path(name)
+    if path is None:
+        return JSONResponse({"ok": False, "error": "no such clip"}, status_code=404)
+    return FileResponse(path, media_type="video/webm")
+
+
+@app.get("/api/visual/rest.png")
+async def get_visual_rest() -> Response:
+    path = visual_service.service.rest_path()
+    if path is None:
+        return JSONResponse({"ok": False, "error": "the model is not warm"}, status_code=404)
+    return FileResponse(path, media_type="image/png")
+
+
+@app.post("/api/visual/model_download")
+async def post_visual_model_download(body: dict[str, Any]) -> JSONResponse:
+    return JSONResponse(await visual_service.service.start_download(str(body.get("modelName") or ""), str(body.get("url") or ""), body.get("shaUrl")))
+
+
+@app.get("/api/visual/model_download")
+async def get_visual_model_download(name: str) -> JSONResponse:
+    return JSONResponse(visual_service.service.download_status(name))
+
+
+_HOTKEY_KEYS = {"modifiers": "hotkeys.modifiers", "virtualKey": "hotkeys.virtual_key",
+                "voiceModifiers": "hotkeys.voice_modifiers", "voiceVirtualKey": "hotkeys.voice_virtual_key"}
+
+
+def _hotkeys_body() -> dict[str, Any]:
+    from app import owner_settings
+    from app.workspace_dir import hosted
+
+    return {**{name: owner_settings.get(WORKSPACE_DIR, key) for name, key in _HOTKEY_KEYS.items()}, "hosted": hosted()}
+
+
+@app.get("/api/settings/hotkeys")
+async def get_hotkeys() -> JSONResponse:
+    """Her global hotkeys, for the host that registers them (RoCat): {modifiers, virtualKey, voiceModifiers, voiceVirtualKey}
+    (modifiers Alt=1, Ctrl=2, Shift=4, Win=8; keys are Windows VK codes; default Ctrl+Alt+C and Ctrl+Shift+C). `hosted` tells the chat
+    whether a host uses them. Kept in her workspace settings, never in the standalone shell's %APPDATA% file."""
+    return JSONResponse(_hotkeys_body())
+
+
+@app.post("/api/settings/hotkeys")
+async def post_hotkeys(body: dict[str, Any]) -> JSONResponse:
+    """Any of the four fields; a bad value changes nothing."""
+    from app import owner_settings
+
+    changes = {_HOTKEY_KEYS[k]: v for k, v in body.items() if k in _HOTKEY_KEYS}
+    try:
+        for key, value in changes.items():
+            owner_settings.SETTINGS[key].parse(value)
+    except (ValueError, TypeError) as exc:
+        return JSONResponse({"ok": False, "error": str(exc)}, status_code=400)
+    for key, value in changes.items():
+        owner_settings.set_value(WORKSPACE_DIR, key, value)
+    return JSONResponse({"ok": True, **_hotkeys_body()})
 
 
 @app.get("/api/update/status")
@@ -1086,7 +1449,8 @@ async def get_companion_sms_threads(fromNumber: str | None = None, unreadOnly: b
             device = await companion_resolve_device(fromNumber)
         except (AmbiguousDeviceError, UnknownDeviceError, NoPairedDeviceError) as exc:
             return _companion_device_error(exc)
-        threads = companion_list_threads(store, device["deviceId"], unread_only=unreadOnly)
+        sim = device.get("sim")   # one SIM of a phone with two (2026-12-17)
+        threads = companion_list_threads(store, device["deviceId"], unread_only=unreadOnly, sub_id=sim.get("subId") if sim else None)
         synced = companion_last_synced_at(store, device["deviceId"])
     else:
         threads = companion_list_all_threads(store, unread_only=unreadOnly)
@@ -1225,6 +1589,11 @@ async def post_openai_cancel() -> JSONResponse:
 
 # edition:end
 # --- the start-up wizard (app/wizard.py; page app/assets/wizard.html) -----------
+# The owner's calendar page (/calendar) and its API (2026-12-09): app/user_calendar_api.py.
+from app.user_calendar_api import router as _user_calendar_router
+app.include_router(_user_calendar_router)
+
+
 # Served by the backend itself so the page and its API share one origin -- the shells only open
 # http://127.0.0.1:<port>/wizard in a window of their own.
 
@@ -1339,21 +1708,11 @@ async def _sw_session_or_none() -> str | None:
 
 
 async def _notify_owner_ratatosk_turn_had_no_reply(missing_group_ids: list[str]) -> None:
-    """Sends the "couldn't reply" fallback notice to each group that had a
-    new message this turn but never got a ratatosk_send_message reply --
-    NOT unconditionally to the owner's DM (see this module's own top-of-file
-    comment on _ratatosk_turn_origin_group_ids for why). Falls back to the
-    DM only when no origin group is known at all (shouldn't happen for a
-    genuine owner-channel turn, but is the honest fallback if it ever
-    does -- better than staying silent)."""
+    """Sends the "couldn't reply" notice to each Delta Chat chat that had a new message this turn but never got a
+    delta_send_message reply."""
     try:
-        if not has_own_ratatosk_account(WORKSPACE_DIR) or not is_logged_in():
+        if not missing_group_ids:
             return
-        caroline_email = own_ratatosk_email(WORKSPACE_DIR)
-        owner_email = logged_in_email()
-        if not caroline_email or not owner_email:
-            return
-        session = await get_own_v2_session(WORKSPACE_DIR)
         notice = (
             "⚠️ I couldn't properly answer the previous message (a failure or a usage limit) -- please write "
             "again if it still matters."
@@ -1367,10 +1726,9 @@ async def _notify_owner_ratatosk_turn_had_no_reply(missing_group_ids: list[str])
                 notice = await translate_text(notice, language) or notice
         except Exception as exc:  # noqa: BLE001 -- an untranslated notice is still better than none
             log_event("engine", "ratatosk_failure_notice_translate_failed", error=str(exc))
-        targets = missing_group_ids or [await find_or_create_dm(session, caroline_email, owner_email)]
-        for group_id in targets:
-            await send_message(session, group_id, caroline_email, notice)
-        log_event("engine", "ratatosk_no_reply_notice_sent", group_ids=targets)
+        for chat in missing_group_ids:
+            await delta_chat.ask("self", "send", {"chat": int(chat), "text": notice})
+        log_event("engine", "ratatosk_no_reply_notice_sent", group_ids=missing_group_ids)
     except Exception as exc:
         log_event("engine", "notify_owner_ratatosk_turn_had_no_reply_failed", error=str(exc))
 
@@ -1386,8 +1744,8 @@ async def _ratatosk_session_send(event: dict[str, Any]) -> None:
     message = event.get("message") or {}
     if message.get("type") == "assistant":
         for block in (message.get("message") or {}).get("content") or []:
-            if block.get("type") == "tool_use" and block.get("name") == "mcp__caroline-ratatosk__ratatosk_send_message":
-                group_id = (block.get("input") or {}).get("groupId")
+            if block.get("type") == "tool_use" and block.get("name") == "mcp__caroline-delta_chat__delta_send_message":
+                group_id = str((block.get("input") or {}).get("chat") or "")
                 if group_id:
                     _ratatosk_turn_replied_group_ids.add(group_id)
     elif message.get("type") == "result":
@@ -1459,14 +1817,37 @@ def _akinakes_session_send_for(chain_id: str) -> Callable[[dict[str, Any]], Awai
         if event.get("type") != "sdk_message":
             return
         message = event.get("message") or {}
+        said = str(message.get("result") or "")
+        if message.get("type") == "result" and message.get("is_error") and CC_CLI_LIMIT_PATTERN.search(said):
+            await akinakes_channel.on_usage_limit(chain_id, said)
+            await akinakes_channel.on_turn_end(chain_id)
+            session = sessions.get(akinakes_tab_id(chain_id))
+            if session is not None:  # its retries every 90 s would answer nobody
+                await akinakes_sessions.close(sessions, session)
+            return
         if message.get("type") == "result" and not event.get("wasInternalCheckReply"):
             await akinakes_channel.on_turn_end(chain_id)
+            _close_akinakes_session_later(akinakes_tab_id(chain_id))
     return _send
+
+
+_akinakes_closers: dict[str, asyncio.Task] = {}
+
+
+def _close_akinakes_session_later(tab_id: str) -> None:
+    """A finished turn restarts the idle time of its chain's session (app/akinakes_sessions.py)."""
+    session = sessions.get(tab_id)
+    if session is None:
+        return
+    previous = _akinakes_closers.pop(tab_id, None)
+    if previous is not None:
+        previous.cancel()
+    _akinakes_closers[tab_id] = asyncio.create_task(akinakes_sessions.close_when_idle(sessions, session))
 
 
 async def get_or_create_akinakes_session(chain_id: str) -> ChatSession:
     """One headless ChatSession per Agent Bus chainId, all sharing this agent's workspace (and so its memory).
-    Kept for the process lifetime: a later message of the same chain continues the same conversation."""
+    Closed when idle (app/akinakes_sessions.py); a later message of the same chain continues the same conversation."""
     tab_id = akinakes_tab_id(chain_id)
     existing = sessions.get(tab_id)
     if existing is not None and not existing.ended:
@@ -1482,6 +1863,9 @@ async def get_or_create_akinakes_session(chain_id: str) -> ChatSession:
 
 def _inject_from_akinakes(chain_id: str, text: str, request_text: str | None = None, relay: bool = False) -> None:
     async def _do() -> None:
+        closer = _akinakes_closers.pop(akinakes_tab_id(chain_id), None)
+        if closer is not None:
+            closer.cancel()
         session = await get_or_create_akinakes_session(chain_id)
         session.inject_proactive(text, request_text=request_text, relay=relay)
 
@@ -1492,9 +1876,10 @@ async def _akinakes_before_task() -> None:
     await akinakes_org_settings.apply_org_settings(WORKSPACE_DIR)
 
 
-def _inject_from_ratatosk_owner(text: str, origin_group_ids: list[str]) -> None:
+def _inject_from_delta_owner(text: str, chats: list[int]) -> None:
+    """The owner's word to her, written to her Delta Chat address."""
     _ratatosk_turn_origin_group_ids.clear()
-    _ratatosk_turn_origin_group_ids.extend(origin_group_ids)
+    _ratatosk_turn_origin_group_ids.extend(str(c) for c in chats)
     _ratatosk_turn_replied_group_ids.clear()
 
     async def _do() -> None:
@@ -1504,17 +1889,9 @@ def _inject_from_ratatosk_owner(text: str, origin_group_ids: list[str]) -> None:
     asyncio.create_task(_do())
 
 
-def _inject_from_ratatosk_owner_account(text: str) -> None:
-    """Per explicit instruction (2026-10-13): the owner's OWN Ratatosk
-    account's new-message notification -- read-only/informational (see
-    ratatosk_channel.py's own account="owner" framing), unlike
-    _inject_from_ratatosk_owner above (which is "self" -- Caroline's own
-    account -- despite this module's naming). Deliberately does NOT touch
-    _ratatosk_turn_origin_group_ids/_ratatosk_turn_replied_group_ids: that
-    "did Caroline actually reply" tracking belongs only to her own account's
-    turns -- if this reused the same callback (even with an empty group-id
-    list), it could clear the self account's still-pending tracking for the
-    SAME poll cycle before that turn even started."""
+def _inject_delta_news(text: str) -> None:
+    """What came in Delta Chat that is not the owner's word to her: she is told of it. Kept apart from the reply
+    tracking of the owner's turns."""
     def deliver(note: str) -> None:
         async def _do() -> None:
             session = await get_or_create_ratatosk_session()
@@ -1522,7 +1899,7 @@ def _inject_from_ratatosk_owner_account(text: str) -> None:
 
         asyncio.create_task(_do())
 
-    notification_policy.route(WORKSPACE_DIR, text, deliver, deliver, service="ratatosk")
+    notification_policy.route(WORKSPACE_DIR, text, deliver, deliver, service="delta")
 
 
 def _inject_from_slack(text: str) -> None:
@@ -1682,6 +2059,9 @@ async def _handle_control_request_inner(
         # narration, see ChatSession.on_client_speech_state. No reply payload needed.
         if session is not None:
             session.on_client_speech_state(bool(parsed.get("speaking")))
+            from app import speech_volume
+
+            await speech_volume.speech_state(str(getattr(session, "tab_id", "") or ""), bool(parsed.get("speaking")))
         return {"type": "control_response", "op": op, "ok": True, "requestId": request_id}
     if op == "visible_transcript_set":
         entries = parsed.get("entries")
@@ -1714,6 +2094,18 @@ async def _handle_control_request_inner(
             return {"type": "control_response", "op": op, "ok": False, "stderr": str(exc)[:200], "requestId": request_id}
         log_event("engine", "transcript_reconcile", tab_id=history_tab, client=len(client_entries), missing=len(missing))
         return {"type": "control_response", "op": op, "ok": True, "stdout": json.dumps(missing), "requestId": request_id}
+    if op == "tab_list_get":
+        # The chat tabs of this workspace as the last host published them (companion-tab-list.json, also what an imported standalone Caroline brought):
+        # a host page whose own memory is empty (a new origin: RoCat) asks for it instead of starting with a single tab.
+        tabs: list[dict[str, str]] = []
+        try:
+            raw = json.loads((Path(WORKSPACE_DIR) / "companion-tab-list.json").read_text(encoding="utf-8"))
+            for t in raw if isinstance(raw, list) else []:
+                if isinstance(t, dict) and str(t.get("id", "")).isdigit():
+                    tabs.append({"id": str(t["id"]), "name": str(t.get("name") or f"Tab {t['id']}")})
+        except Exception:  # noqa: BLE001 -- no file or an unreadable one: no tabs known
+            tabs = []
+        return {"type": "control_response", "op": op, "ok": True, "stdout": json.dumps(tabs, ensure_ascii=False), "requestId": request_id}
     if op == "tab_list_set":
         # WPF's MainWindow.xaml.cs's own SyncTabListToBackend() -- tab id +
         # display name are otherwise known ONLY there (a WebView2 connects
@@ -1728,8 +2120,20 @@ async def _handle_control_request_inner(
         if isinstance(tabs, list):
             # Only records the desired list; companion_api's inbox loop
             # publishes it and keeps retrying until SW is reachable.
-            companion_request_tab_list(WORKSPACE_DIR, tabs)
+            seq = parsed.get("seq")
+            companion_request_tab_list(WORKSPACE_DIR, tabs, seq if isinstance(seq, int) and not isinstance(seq, bool) else None)
         return {"type": "control_response", "op": op, "ok": True, "requestId": request_id}
+    if op == "tabs_directory_get":
+        # The tab strip (chrome://caroline) at its start: this machine's tabs as the backend holds them (changed from another
+        # device too) and the other machines' (app/remote_tabs.py). Later changes come as {"type": "tabs_directory"}.
+        event = _tabs_directory_event()
+        return {"type": "control_response", "op": op, "ok": True,
+                "stdout": json.dumps({k: event[k] for k in ("local", "remote", "seq")}, ensure_ascii=False), "requestId": request_id}
+    if op == "remote_tab_command":
+        # The tab strip's menu on a remote tab: mode, rename, clear, close -- done by the machine the tab is on.
+        cmd = parsed.get("command") if isinstance(parsed.get("command"), dict) else {}
+        error = await remote_tabs.command(WORKSPACE_DIR, str(parsed.get("tabId") or ""), cmd)
+        return {"type": "control_response", "op": op, "ok": error is None, **({"stderr": error} if error else {}), "requestId": request_id}
     if op == "stt":
         audio_b64 = parsed.get("audioBase64")
         fmt = parsed.get("format")
@@ -1770,25 +2174,66 @@ async def _handle_control_request_inner(
         log_event("engine", "stt_done", request_id=request_id, text_len=len(text), sanity=checked.verdict, sanity_by=checked.by)
         return {"type": "control_response", "op": op, "ok": True, "stdout": text, "requestId": request_id}
     if op in ("agents_get", "agent_delete", "agent_correct", "stop_everything", "resume_everything"):
-        # Standing agents and reminders, from the agents panel (app/standing_agents.py): the owner's own controls.
-        from app import standing_agents
+        # Agents and reminders, from the agents panel of the chat (app/akinakes_agents.py): the owner's own controls.
+        from app import akinakes_agents
         try:
             if op == "agent_delete":
                 target = str(parsed.get("id") or "")
-                if standing_agents.is_agent_activity(target):
-                    standing_agents.delete(target)
+                if akinakes_agents.is_agent_activity(target):
+                    akinakes_agents.delete(target)
                 else:
-                    standing_agents.cancel_reminder_now(target)
+                    akinakes_agents.cancel_reminder_now(target)
             elif op == "agent_correct":
-                standing_agents.correct(str(parsed.get("id") or ""), str(parsed.get("instruction") or ""))
+                akinakes_agents.correct(str(parsed.get("id") or ""), str(parsed.get("instruction") or ""))
             elif op == "stop_everything":
-                standing_agents.stop_everything()
+                akinakes_agents.stop_everything()
             elif op == "resume_everything":
-                standing_agents.resume_everything()
+                akinakes_agents.resume_everything()
         except ValueError as exc:
             return {"type": "control_response", "op": op, "ok": False, "stderr": str(exc), "requestId": request_id}
         log_event("engine", "agents_control", op=op, id=parsed.get("id"))
-        return {"type": "control_response", "op": op, "ok": True, "stdout": json.dumps(standing_agents.overview_rows(), ensure_ascii=False), "requestId": request_id}
+        return {"type": "control_response", "op": op, "ok": True, "stdout": json.dumps(akinakes_agents.overview_rows(), ensure_ascii=False), "requestId": request_id}
+    if isinstance(op, str) and op.startswith("akinakes_"):
+        # The Akinakes Agents page in Cat Tools (chrome://caroline/agents.html, wwwroot/agents.html): cards, one card
+        # opened, and the owner's controls. There is no way to instruct an agent from the page: that goes through Caroline.
+        from app import akinakes_agents
+        agent_id = str(parsed.get("id") or "")
+        try:
+            if op == "akinakes_list":
+                data: Any = akinakes_agents.rows()
+            elif op == "akinakes_detail":
+                data = akinakes_agents.detail(agent_id)
+                if data is None:
+                    raise ValueError(f"no agent {agent_id}")
+            elif op == "akinakes_create":
+                data = akinakes_agents.create(
+                    str(parsed.get("name") or ""), str(parsed.get("purpose") or ""), description=str(parsed.get("description") or ""),
+                    conditions=str(parsed.get("conditions") or ""), mode=str(parsed.get("mode") or "claude"),
+                    idle_s=int(parsed.get("idleS") or akinakes_agents.DEFAULT_IDLE_S), domains=parsed.get("domains"),
+                    tab_id=str(parsed.get("tabId") or PRIMARY_TAB_ID))
+            elif op == "akinakes_update":
+                fields = {k: parsed[k] for k in ("name", "purpose", "description", "conditions", "mode", "idleS", "domains", "tabId") if k in parsed}
+                data = akinakes_agents.update(agent_id, **fields)
+            elif op == "akinakes_suspend":
+                data = akinakes_agents.suspend(agent_id)
+            elif op == "akinakes_resume":
+                data = akinakes_agents.resume(agent_id)
+            elif op == "akinakes_delete":
+                data = akinakes_agents.delete(agent_id)
+            elif op == "akinakes_stop_all":
+                data = akinakes_agents.stop_everything()
+            elif op == "akinakes_resume_all":
+                akinakes_agents.resume_everything()
+                data = True
+            elif op == "akinakes_tabs":
+                data = sorted(t for t in sessions if not t.startswith("_"))
+            else:
+                raise ValueError(f"unknown op {op}")
+        except (ValueError, TypeError) as exc:
+            return {"type": "control_response", "op": op, "ok": False, "stderr": str(exc), "requestId": request_id}
+        if op not in ("akinakes_list", "akinakes_detail", "akinakes_tabs"):
+            log_event("engine", "akinakes_control", op=op, id=agent_id)
+        return {"type": "control_response", "op": op, "ok": True, "stdout": json.dumps(data, ensure_ascii=False), "requestId": request_id}
     if op == "local_stt_get":
         stdout = json.dumps({"enabled": is_local_stt_enabled(WORKSPACE_DIR), "available": is_local_stt_available()})
         return {"type": "control_response", "op": op, "ok": True, "stdout": stdout, "requestId": request_id}
@@ -1843,10 +2288,11 @@ async def _handle_control_request_inner(
         log_event("engine", "tts_done", request_id=request_id, audio_bytes=len(audio_b64))
         return {"type": "control_response", "op": op, "ok": True, "stdout": audio_b64, "requestId": request_id}
     if op == "ferret_tool_result":
-        # The Ferret browser editor's page answering a tool call of plugins/ferret_editor_plugin.py. Only a backend started with
-        # CAROLINE_FERRET_EDITOR=1 ever sends the call, so on every other deployment nothing waits and nothing sends this.
+        # The Ferret browser editor's page answering a tool call of plugins/ferret_editor_plugin.py. Only a constructor tab (the
+        # whole backend with CAROLINE_FERRET_EDITOR=1, or a tab with the constructor profile, app/tab_profile.py) ever sends the call, so on any
+        # other tab nothing waits and nothing sends this. An answer from another tab than the caller is not taken.
         from app.plugins import ferret_editor_plugin
-        taken = bool(request_id) and ferret_editor_plugin.resolve(request_id, bool(parsed.get("ok")), parsed.get("result"), parsed.get("error"))
+        taken = bool(request_id) and ferret_editor_plugin.resolve(request_id, bool(parsed.get("ok")), parsed.get("result"), parsed.get("error"), session.tab_id if session is not None else None)
         return {"type": "control_response", "op": op, "ok": taken, "stderr": None if taken else "no ferret tool call is waiting for this answer", "requestId": request_id}
     if op == "editor_result":
         outcome, path = parsed.get("outcome"), parsed.get("path")
@@ -1898,7 +2344,7 @@ async def _handle_control_request_inner(
         # state (tick count, cached groupId, cursor, last error) -- lets a
         # human (or a script over /api/control) see what it's actually
         # doing without needing to grep caroline.log by hand.
-        status = get_ratatosk_channel_status()
+        status = get_delta_channel_status()
         return {"type": "control_response", "op": op, "ok": True, "stdout": json.dumps(status), "requestId": request_id}
     if op == "slack_channel_status":
         # Same diagnostic-only shape as ratatosk_channel_status above.
@@ -1961,6 +2407,13 @@ async def _handle_control_request_inner(
         if ok and model_name and drop_legacy_model_safely(model_name) and send is not None and is_visual_mode_enabled(WORKSPACE_DIR):
             # The old .xcfa was the file in use: point the host at the .fxa that replaced it.
             await send({"type": "visual_mode_config", "enabled": True, "modelPath": (resolve_visual_model(WORKSPACE_DIR) or {}).get("modelPath")})
+        if ok and model_name in BUILTIN_MODEL_NAMES and send is not None and not missing_builtin_models(WORKSPACE_DIR):
+            # The models of her animation are all here: she introduces herself, once.
+            from app import intro
+
+            intro.note_models_arrived(WORKSPACE_DIR)
+            if (intro_event := intro.message(WORKSPACE_DIR)) is not None:
+                await send(intro_event)
         if model_name in BUILTIN_MODEL_NAMES:
             # The Settings-toggle-triggered download (visual_mode_set above),
             # not a purchased model -- tracked in its own pending list, and
@@ -2114,14 +2567,9 @@ async def _handle_control_request_inner(
             log_event("engine", "chat_mode_reverted_openai_unavailable", tab_id=tab_id)
             current_mode = "claude"
             save_chat_mode(WORKSPACE_DIR, tab_id, current_mode)
-        eligible = await chat_mode_eligible(WORKSPACE_DIR, tab_id)
-        resolved = await resolve_mode(WORKSPACE_DIR, tab_id)
-        available = {
-            "claude": resolved.chat_source in ("own-anthropic-oauth", "own-anthropic-key"),
-            "sw": eligible,
-            "openai": openai_available(WORKSPACE_DIR),
-        }
-        stdout = json.dumps({"mode": current_mode, "eligible": eligible, "available": available})
+        available = await _tab_available(tab_id)
+        _available_cache[tab_id] = (time.monotonic(), available)
+        stdout = json.dumps({"mode": current_mode, "eligible": available["sw"], "available": available})
         return {"type": "control_response", "op": op, "ok": True, "stdout": stdout, "requestId": request_id}
     if op == "chat_mode_set":
         tab_id = str(parsed.get("tabId") or (session.tab_id if session is not None else PRIMARY_TAB_ID))
@@ -2252,7 +2700,8 @@ async def _handle_control_request_inner(
     if op == "open_payment_from_settings":
         log_event("engine", "open_payment_from_settings")
         try:
-            checkout_url = await create_topup_checkout_url()
+            checkout_url = await create_topup_checkout_url(
+                str(parsed.get("provider") or "revolut"), parsed.get("amountMinor") or 1000)
         except Exception as exc:
             log_event("engine", "open_payment_from_settings_failed", error=str(exc))
             return {"type": "control_response", "op": op, "ok": False, "stderr": str(exc), "requestId": request_id}
@@ -2260,7 +2709,8 @@ async def _handle_control_request_inner(
         if send is not None:
             import uuid as _uuid
             await send({"type": "open_payment", "requestId": _uuid.uuid4().hex, "checkoutUrl": checkout_url})
-        return {"type": "control_response", "op": op, "ok": True, "requestId": request_id}
+        # the address too: a host with no window of its own for it (RoCat) shows it as a link in her form
+        return {"type": "control_response", "op": op, "ok": True, "stdout": json.dumps({"checkoutUrl": checkout_url}), "requestId": request_id}
     # edition:cut claude cli mcp management
     if op == "mcp_list":
         r = await cli_mcp_list(WORKSPACE_DIR)
@@ -2479,7 +2929,7 @@ async def _handle_control_request_inner(
             return {"type": "control_response", "op": op, "ok": False, "stderr": "find_attachment requires attachmentName and attachmentTs", "requestId": request_id}
         try:
             candidates: list[tuple[str, float]] = []
-            for directory in (Path(WORKSPACE_DIR) / "uploads", dehydrated_dir(WORKSPACE_DIR)):
+            for directory in (Path(tab_profile.state_dir(WORKSPACE_DIR, session.tab_id if session is not None else None)) / "uploads", dehydrated_dir(WORKSPACE_DIR)):
                 if not directory.exists():
                     continue
                 for f in directory.iterdir():
@@ -2520,11 +2970,20 @@ async def _handle_control_request_inner(
         if not path:
             return {"type": "control_response", "op": op, "ok": False, "stderr": "open_file requires path", "requestId": request_id}
         # a Linux absolute path loses its leading "/" to the file:/// link (see app/file_download.py)
-        path = str(file_download.resolve_path(path, WORKSPACE_DIR) or path)
+        path = str(file_download.resolve_path(path, WORKSPACE_DIR, allow_dir=True) or path)   # a folder opens in Explorer/Finder
         if not Path(path).exists():
             log_event("engine", "open_file_not_found", path=path)
             return {"type": "control_response", "op": op, "ok": False, "stderr": f"No such file: {path}", "requestId": request_id}
-        open_file_with_default_app(path)
+        from app.plugins import viewer_plugin
+
+        if send is not None and viewer_plugin.is_office_document(path):
+            try:
+                await viewer_plugin.open_office_document(path, send, session.tab_id if session is not None else None,
+                                                         "opened from the chat")
+            except viewer_plugin.OfficeEditorError as exc:
+                return {"type": "control_response", "op": op, "ok": False, "stderr": f"OnlyOffice: {exc}", "requestId": request_id}
+        else:
+            open_file_with_default_app(path)
         log_event("engine", "open_file", path=path)
         return {"type": "control_response", "op": op, "ok": True, "requestId": request_id}
     log_event("engine", "control_op_not_implemented", op=op)
@@ -2561,6 +3020,22 @@ async def ws_endpoint(websocket: WebSocket) -> None:
         return
     await websocket.accept()
     log_event("ws", "connected", tab_id=tab_id)
+    if remote_tabs.parse(tab_id) is not None:
+        # A tab of another machine of the account (owner, 2026-12-27): no session here, she works there; this window is
+        # its companion (app/remote_tabs.py). What the page asks that is not the tab's (settings) is this machine's.
+        window = remote_tabs.RemoteWindow(
+            WORKSPACE_DIR, tab_id, websocket.send_json,
+            lambda data: handle_control_request(data, websocket.send_json, None), COMPANION_INBOX_INTERVAL_S,
+        )
+        try:
+            await window.serve(websocket.receive_json)
+        except WebSocketDisconnect:
+            log_event("ws", "disconnected", tab_id=tab_id)
+        return
+    # The tab's profile (/?tab=<id>&profile=constructor, app/tab_profile.py) is registered before its ChatSession exists.
+    declared = tab_profile.declare_from_connection(tab_id, websocket.query_params)
+    if declared is not None:
+        log_event("ws", "tab_profile", tab_id=tab_id, profile=declared.name)
 
     # Bug fix (2026-09-29), confirmed live: the comment below ("previous
     # connection's session is disposed on its own 'close'") assumed a
@@ -2580,7 +3055,22 @@ async def ws_endpoint(websocket: WebSocket) -> None:
     # duplicate/overlapping connect -- whatever its cause -- can never
     # orphan one again.
     old_session = sessions.get(tab_id)
+    link: _WsLink | None = None
+    kept = _window_links.get(tab_id)
+    if old_session is not None and kept is not None and kept.session is old_session and not old_session.ended:
+        # the window came back to a session that went on without it, or a new window of the tab opened while the old one's socket
+        # was still open (the RoCat panel reopened, 2026-12-13: each such reopen replaced the session and greeted again): either way
+        # it is the same session, nothing starts over; the newest window takes it and an older socket is closed
+        previous = kept.websocket
+        log_event("ws", "window_reattached", tab_id=tab_id, replaced_open_window=previous is not None)
+        kept.attach(websocket)
+        if previous is not None:
+            asyncio.create_task(_close_quietly(previous))
+        link = kept
+        session = old_session
+        old_session = None
     if old_session is not None:
+        _window_links.pop(tab_id, None)
         log_event("ws", "replacing_live_session", tab_id=tab_id)
         old_session.dispose()
         if sessions.get(tab_id) is old_session:
@@ -2594,9 +3084,14 @@ async def ws_endpoint(websocket: WebSocket) -> None:
     # <id>.json), not from in-memory state surviving on some stale object.
     # The previous connection's session (if any) is disposed on its own
     # "close" below, or right above if it was still live at connect time.
-    session = ChatSession(tab_id=tab_id, workspace_dir=WORKSPACE_DIR, send=websocket.send_json)
-    sessions[tab_id] = session
-    await session.start()
+    if link is None:
+        link = _WsLink(websocket)
+        session = ChatSession(tab_id=tab_id, workspace_dir=WORKSPACE_DIR, send=link.send)
+        link.session = session
+        sessions[tab_id] = session
+        if _session_outlives_window(tab_id):
+            _window_links[tab_id] = link
+        await session.start()
 
     # Bug fix (2026-09-11): send the SAME status message (READY/WORKING/
     # RECOVERING/ERROR) the client will keep getting from here on, via the
@@ -2604,6 +3099,8 @@ async def ws_endpoint(websocket: WebSocket) -> None:
     # separate hand-rolled "caroline_status: connected" the client had to
     # reconcile against everything else.
     await session._publish_status()
+    if tab_id.isdigit():
+        await websocket.send_json(_tabs_directory_event())   # the tab strip around the window: tabs here and on other machines
 
     # Bug fix (2026-09-10): confirmed live -- this was never ported from
     # server.ts at all (flagged as a known gap in the migration plan and
@@ -2626,6 +3123,11 @@ async def ws_endpoint(websocket: WebSocket) -> None:
 
         # Downloads wait for a real window; asking the server for sizes must not hold up the connection.
         _spawn_model_downloads(_start_model_downloads(websocket.send_json))
+        # The day after the models arrived (or the first start after that day) she tells about Ferret, once.
+        from app import intro
+
+        if (ferret_event := intro.ferret_message(WORKSPACE_DIR)) is not None:
+            await websocket.send_json(ferret_event)
 
     # Per explicit instruction: Caroline must never come back up silently.
     # Fires once per backend-process lifetime, tied to the primary tab.
@@ -2659,7 +3161,7 @@ async def ws_endpoint(websocket: WebSocket) -> None:
     # this time: peek ONCE, before either decision, and have both branches
     # share that single result, so there is no second read left to disagree
     # with the first.
-    if not product_role.self_resume_applies():      # the constructor: what was left unfinished is dropped, not taken up again
+    if not product_role.self_resume_applies(tab_id):      # the constructor: what was left unfinished is dropped, not taken up again
         forget_unfinished_work(WORKSPACE_DIR, tab_id)
     pending_turn_for_primary = peek_pending_turn(WORKSPACE_DIR, PRIMARY_TAB_ID) if tab_id == PRIMARY_TAB_ID else None
     if tab_id == PRIMARY_TAB_ID and not _has_greeted and not pending_turn_for_primary and _startup_greeting_wanted(tab_id):
@@ -2890,13 +3392,19 @@ async def ws_endpoint(websocket: WebSocket) -> None:
     except WebSocketDisconnect:
         log_event("ws", "disconnected", tab_id=tab_id)
     finally:
-        session.dispose()
-        if sessions.get(tab_id) is session:
-            del sessions[tab_id]
-        # Bug fix (2026-10-26), confirmed live: the resume check is once per process, but the backend can
-        # outlive the window (app restarted/updated, tab reloaded) -- the dispose above cancels the running
-        # turn, so the NEXT connect of this tab must look for its pending turn again, or the request is lost.
-        _resumed_unfinished_turn_for_tab.discard(tab_id)
+        if _window_links.get(tab_id) is link and sessions.get(tab_id) is session and not session.ended and _session_outlives_window(tab_id):
+            link.detach(websocket)  # the window is gone, the session is not
+            log_event("ws", "window_detached_session_kept", tab_id=tab_id)
+        else:
+            if _window_links.get(tab_id) is link:
+                del _window_links[tab_id]
+            session.dispose()
+            if sessions.get(tab_id) is session:
+                del sessions[tab_id]
+            # Bug fix (2026-10-26), confirmed live: the resume check is once per process, but the backend can
+            # outlive the window (app restarted/updated, tab reloaded) -- the dispose above cancels the running
+            # turn, so the NEXT connect of this tab must look for its pending turn again, or the request is lost.
+            _resumed_unfinished_turn_for_tab.discard(tab_id)
 
 
 if __name__ == "__main__":
@@ -2909,5 +3417,8 @@ if __name__ == "__main__":
     # ._pth-sensitive sys.path dance run_server.py exists for.
     import uvicorn
 
+    from app import claude_home
+
+    claude_home.apply(WORKSPACE_DIR)  # her own Claude Code home, before any claude.exe starts
     log_event("engine", "starting", port=PORT, remote_port=REMOTE_PORT, workspace_dir=WORKSPACE_DIR)
     uvicorn.run(app, host="127.0.0.1", port=PORT)

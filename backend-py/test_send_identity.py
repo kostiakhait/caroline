@@ -16,7 +16,7 @@ def ws(tmp_path):
 
 
 @pytest.mark.parametrize("tool", ["telegram_send_message", "whatsapp_send_file", "signal_send_message",
-                                  "slack_send_message", "messenger_send_message", "ratatosk_send_message"])
+                                  "slack_send_message", "messenger_send_message", "delta_send_message"])
 def test_messenger_account(tool, ws):
     assert si.resolve(tool, {"chat": "1", "text": "hi"}, ws) == si.ASSISTANT_OWN       # default "self"
     assert si.resolve(tool, {"text": "hi", "account": "self"}, ws) == si.ASSISTANT_OWN

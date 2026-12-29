@@ -291,6 +291,11 @@
   // applyCarolineStatus below, the only place these two are written.
   let carolineStatus = "ready"; // "ready" | "working" | "recovering" | "error"
   let carolineStatusReason = "";
+  // "working" only because her executors (sub-agents, background tasks) work after her turn is over (backend kind
+  // "executors", PLAN-AKINAKES-AGENTS section 1): the lamp blinks and the status bar says who, but there is no turn
+  // of hers to time, self-heal or Stop.
+  let carolineExecutorsOnly = false;
+  let carolineExecutors = 0;   // how many executors of this tab run now (backend agent_registry), for the counter
 
   function setStatusBarText(text, transientMs) {
     statusBarText.textContent = text;
@@ -322,7 +327,13 @@
     else if (carolineStatus === "working") color = "green-blink";
     else color = "green";
     lampBackend.className = "lamp lamp-" + color;
+    // The same lamp on this tab in the tab strip around the page (chrome://caroline), told when its colour changes.
+    if (color !== postedLamp) {
+      postedLamp = color;
+      if (window.chrome?.webview) window.chrome.webview.postMessage({ type: "tab_lamp", tabId, lamp: color });
+    }
   }
+  var postedLamp = null;   // var: updateBackendLamp may run before this line has (no temporal dead zone)
 
   // Tracks the actual WebSocket connection only -- NOT the same thing as
   // carolineStatus, which also goes "error" for in-app notices (a depleted
@@ -337,6 +348,7 @@
     if (!wsConnected) return "reconnecting…";
     if (carolineStatus === "error") return carolineStatusReason || "Something needs your attention.";
     if (carolineStatus === "recovering") return carolineStatusReason || "Recovering…";
+    if (carolineExecutorsOnly) return carolineStatusReason || "Executor working…";
     // Bug fix (2026-09-16), per explicit instruction ("при исчерпании
     // баланса... высвечивалась на статус-баре"): "ready"/"working" used
     // to hardcode away carolineStatusReason entirely -- fine for every
@@ -386,9 +398,12 @@
   // dialog again on every turn.
   let noChatSourceDialogShown = false;
 
-  function applyCarolineStatus(state, reason, kind) {
+  function applyCarolineStatus(state, reason, kind, executors) {
     console.log(`[caroline] status state=${state} reason=${JSON.stringify(reason)} kind=${kind} (was ${carolineStatus})`);
-    const wasWorking = carolineStatus === "working";
+    const wasWorking = carolineStatus === "working" && !carolineExecutorsOnly;   // her own turn, not only executors
+    const executorsCount = executors | 0;
+    if (executorsCount !== carolineExecutors) { carolineExecutors = executorsCount; renderAgents(lastAgentsData); }
+    carolineExecutorsOnly = state === "working" && kind === "executors";
     if (kind === "not_logged_in" && !noChatSourceDialogShown) {
       // Bug fix (2026-09-12): this used to be silent -- state="error" alone
       // turns the lamp red and updates the status-bar text, but a user who
@@ -432,8 +447,9 @@
     carolineStatus = state;
     carolineStatusReason = reason || "";
     refreshConnectionUi();
-    if (state === "working" && !wasWorking) startHeartbeat();
-    else if (state !== "working" && wasWorking) stopHeartbeat();
+    const turnWorking = state === "working" && !carolineExecutorsOnly;
+    if (turnWorking && !wasWorking) startHeartbeat();
+    else if (!turnWorking && wasWorking) { stopHeartbeat(); refreshConnectionUi(); }
   }
 
 
@@ -619,6 +635,13 @@
   // also stops a reconnect from re-requesting it every time.
   let historyRequested = false;
 
+  // Inside a browser (chrome:// or ferret://) the page is made again while Caroline keeps running: saying the conversation was
+  // "restored" reads as if she had been restarted. Only her own window says it, where a new page does mean a new start.
+  function addRestoredLine() {
+    if (location.protocol === "chrome:" || location.protocol === "ferret:") return;
+    addStatusLine("— earlier conversation restored —");
+  }
+
   async function replayTranscript() {
     const entries = loadTranscript();
     for (const entry of entries) {
@@ -633,7 +656,7 @@
       addBubble(entry.role, entry.text, attachments, { persist: false, ts: entry.ts });
     }
     if (entries.length > 0) {
-      addStatusLine("— earlier conversation restored —");
+      addRestoredLine();
     }
   }
 
@@ -775,9 +798,21 @@
     // project:<path> (a file of the open Ferret project) and ferret-build:fex
     // (the project's game, built on click) are the host's: the click goes to
     // the native host, which downloads it.
+    // The href is an absolute address that downloads the file as it stands: copying the link or opening it in a new
+    // tab must not give an address of the chat page itself. A click still goes through the control ops below. In the
+    // editor her HTTP is not reachable, so there the link stays a click-only one.
+    const fileHref = (path) => window.carolineDownloadOnly ? "#"
+      : attrEscape(`http://127.0.0.1:${port}/api/local-file?download=1&path=${encodeURIComponent(path)}`);
     const fileLink = (label, path) => {
-      const p = attrEscape(safeDecodeURIComponent(unescapeHtml(path)));
-      return stash(`<span class="file-ref"><a href="#" class="doc-link" data-path="${p}">📄 ${label}</a> <a href="#" class="file-download" data-path="${p}" title="Download">⬇</a></span>`);
+      const raw = safeDecodeURIComponent(unescapeHtml(path));
+      const p = attrEscape(raw);
+      const href = fileHref(raw);
+      // A folder (a trailing slash of any kind, or a last segment without an extension): the click opens it in Explorer/
+      // Finder (open_file); no download button, the link itself lists it. The backend takes any slash form (2026-12-28).
+      if (/[\\/]$/.test(raw) || !/\.[A-Za-z0-9]{1,8}$/.test(raw.split(/[\\/]/).pop() || "")) {
+        return stash(`<span class="file-ref"><a href="${href}" class="doc-link" data-path="${p}" data-folder="1">📁 ${label}</a></span>`);
+      }
+      return stash(`<span class="file-ref"><a href="${href}" class="doc-link" data-path="${p}">📄 ${label}</a> <a href="${href}" class="file-download" data-path="${p}" title="Download">⬇</a></span>`);
     };
     html = html.replace(/\[([^\]]+)\]\(&lt;file:\/\/\/(.+?)&gt;\)/g, (_, label, path) => fileLink(label, path));
     html = html.replace(/\[([^\]]+)\]\(file:\/\/\/([^\s)"']+)\)/g, (_, label, path) => fileLink(label, path));
@@ -786,6 +821,17 @@
 
     html = html.replace(/\[([^\]]+)\]\((https?:\/\/[^\s)]+)\)/g,
       (_, label, url) => stash(`<a href="${attrValue(url)}" target="_blank" rel="noopener">${label}</a>`));
+    // Any other link target is a file on her machine (C:\..., /D:/..., /home/..., a path in her workspace) or a web
+    // address written without its scheme. Left alone, the browser would read it against the chat page's own address.
+    html = html.replace(/\[([^\]\n]+)\]\((?:&lt;(.+?)&gt;|([^()\n]*(?:\([^()\n]*\))?[^()\n]*))\)/g, (whole, label, angled, plain) => {
+      const target = (angled || plain || "").trim();
+      if (!target || target.startsWith("#") || /^(mailto|tel|data):/i.test(target)) return whole;
+      if (/^(www\.|[\w-]+(\.[\w-]+)*\.(com|org|net|ru|io|ai|dev|info)(\/|$))/i.test(target)) {
+        return stash(`<a href="${attrValue("https://" + target)}" target="_blank" rel="noopener">${label}</a>`);
+      }
+      const isPath = /^(file:|sandbox:|[a-z]:[\\/]|\/|\\\\|~\/|\.{1,2}[\\/])/i.test(target) || /\.[a-z0-9]{1,8}$/i.test(target);
+      return isPath ? fileLink(label, target.replace(/^(sandbox:|file:\/\/(?=[^/]))/i, "")) : whole;
+    });
     // Bare URLs not already wrapped in an <a> tag from the rule above.
     // Bug fix (2026-09-11): confirmed live -- "*"/"_" weren't excluded, so
     // a bare URL wrapped in **bold** or _italic_ (no [text](url) syntax,
@@ -1669,7 +1715,7 @@
   // toggleVoiceRecording/stopVoiceSession) -- OR'd together, not just the
   // first one.
   function updateStopBtnVisibility() {
-    const busy = carolineStatus === "working" || carolineStatus === "recovering";
+    const busy = (carolineStatus === "working" && !carolineExecutorsOnly) || carolineStatus === "recovering";
     // Also while a reply is being read aloud (2026-10-12): the turn is over by then, so
     // the chat had no Stop at all for the voice -- seen live, the only Stop left was the
     // one on the talking-head window.
@@ -1863,6 +1909,11 @@
       return;
     }
 
+    if (evt.type === "open_topup") {
+      showTopUpForm();
+      return;
+    }
+
     if (evt.type === "visual_mode_config") {
       // Pushed once at Caroline's own startup (see server.ts's OutEvent doc
       // comment), AND again by main.py's visual_model_download_done once a
@@ -1905,6 +1956,12 @@
       return;
     }
 
+    if (evt.type === "tabs_directory") {
+      // This machine's tabs and the other machines' ones (backend remote_tabs.py): for the tab strip around this page.
+      if (window.chrome?.webview) window.chrome.webview.postMessage(evt);
+      return;
+    }
+
     if (evt.type === "user_message_echo") {
       // A user message that did NOT originate in this page (sent from the
       // phone companion app): draw it as a normal user bubble and keep
@@ -1934,7 +1991,7 @@
     if (evt.type === "status") {
       // The one authoritative signal for ready/working/recovering/error --
       // see applyCarolineStatus and chat_session.py's _compute_public_status.
-      applyCarolineStatus(evt.state, evt.reason || "", evt.kind);
+      applyCarolineStatus(evt.state, evt.reason || "", evt.kind, evt.executors);
       return;
     }
 
@@ -1942,8 +1999,12 @@
     const msg = evt.message;
 
     if (msg.type === "assistant") {
-      touchTurnActivity();
-      if (turnQueue.length === 0) {
+      // A remark about her executors after her turn is over (backend isExecutorNarration, PLAN-AKINAKES-AGENTS
+      // section 1): no turn of hers, no result will follow -- it gets a throwaway turn, never a turnQueue slot that
+      // would then steal the next real turn's result.
+      const executorRemark = !!evt.isExecutorNarration && turnQueue.length === 0;
+      if (!executorRemark) touchTurnActivity();
+      if (turnQueue.length === 0 && !executorRemark) {
         // Activity for a turn this page never called send() for -- it was
         // already running on the backend before this page (re)connected
         // (app restart, or a reconnect after a dropped connection). Only the
@@ -1954,7 +2015,7 @@
         // not this page was even connected yet to receive it.
         turnQueue.push({ isVoice: false, assistantText: "", spoken: false });
       }
-      const turn = turnQueue[0]; // oldest still-unresolved turn -- see turnQueue's doc comment
+      const turn = executorRemark ? { isVoice: false, assistantText: "", spoken: false } : turnQueue[0]; // oldest still-unresolved turn -- see turnQueue's doc comment
       const blocks = msg.message.content || [];
       // A message that also contains a tool_use block is, by construction, NOT
       // the turn's final answer -- one SDK "assistant" message is one API
@@ -2094,7 +2155,7 @@
             const filePath = extractDehydratedFilePath(entry.text);
             if (filePath) addExpandLink(div, filePath);
           }
-          if (entries.length > 0) addStatusLine("— earlier conversation restored —");
+          if (entries.length > 0) addRestoredLine();
         } catch { /* leave the chat empty rather than show garbage */ }
       }
     // edition:cut claude-openai answer source (control responses)
@@ -2144,6 +2205,20 @@
       }
       renderSwUpsellHint();
     // edition:end
+    } else if (evt.op === "open_payment_from_settings") {
+      swTopUpStatus.textContent = "";
+      let url = "";
+      try { url = JSON.parse(evt.stdout || "{}").checkoutUrl || ""; } catch { /* the error is shown below */ }
+      if (evt.ok && url.startsWith("https://")) {
+        const a = document.createElement("a");
+        a.href = url;
+        a.target = "_blank";
+        a.rel = "noopener";
+        a.textContent = "Open the payment page";
+        swTopUpStatus.appendChild(a);
+      } else {
+        swTopUpStatus.textContent = evt.stderr || "The payment could not be created.";
+      }
     } else if (evt.op === "sw_status") {
       // Bug fix (2026-09-16), same reasoning as auth_status above: "Log in
       // / Register with SquirrelWisdom" showed unconditionally next to the
@@ -2392,7 +2467,10 @@
     const link = e.target.closest(".doc-link");
     if (!dl && !link) return;
     e.preventDefault();
-    if (dl || window.carolineDownloadOnly) downloadBackendFile((dl || link).dataset.path);
+    if (link && link.dataset.folder && !dl) {
+      if (window.carolineDownloadOnly) addBanner("A folder cannot be downloaded or opened here; ask Caroline for the files in it.");
+      else sendControl("open_file", { path: link.dataset.path });
+    } else if (dl || window.carolineDownloadOnly) downloadBackendFile((dl || link).dataset.path);
     else sendControl("open_file", { path: link.dataset.path });
   });
 
@@ -2565,8 +2643,43 @@
   });
 
   // edition:end
+  // Global hotkeys (backend GET/POST /api/settings/hotkeys): shown only when a host registers them (RoCat); a change tells the host.
+  const hotkeyBase = `http://127.0.0.1:${port}/api/settings/hotkeys`;
+  const vkOf = (text) => {
+    const t = text.trim().toUpperCase();
+    if (/^[A-Z0-9]$/.test(t)) return t.charCodeAt(0);
+    const f = /^F(\d{1,2})$/.exec(t);
+    return f && +f[1] >= 1 && +f[1] <= 24 ? 0x70 + +f[1] - 1 : 0;
+  };
+  const keyName = (vk) => (vk >= 0x70 && vk <= 0x87 ? `F${vk - 0x6f}` : String.fromCharCode(vk));
+  const setMods = (box, flags) => box.querySelectorAll("input").forEach((i) => { i.checked = (flags & +i.dataset.bit) !== 0; });
+  const getMods = (box) => Array.from(box.querySelectorAll("input")).reduce((a, i) => a | (i.checked ? +i.dataset.bit : 0), 0);
+  function loadHotkeys() {
+    fetch(hotkeyBase).then((r) => (r.ok ? r.json() : null)).then((h) => {
+      const section = document.getElementById("hotkeysSection");
+      if (!h || !h.hosted) { section.style.display = "none"; return; }
+      section.style.display = "";
+      setMods(document.getElementById("hotkeyMods"), h.modifiers);
+      setMods(document.getElementById("hotkeyVoiceMods"), h.voiceModifiers);
+      document.getElementById("hotkeyKey").value = keyName(h.virtualKey);
+      document.getElementById("hotkeyVoiceKey").value = keyName(h.voiceVirtualKey);
+    }).catch(() => {});
+  }
+  document.getElementById("hotkeysSaveBtn").addEventListener("click", () => {
+    const status = document.getElementById("hotkeysStatus");
+    const body = {
+      modifiers: getMods(document.getElementById("hotkeyMods")), virtualKey: vkOf(document.getElementById("hotkeyKey").value),
+      voiceModifiers: getMods(document.getElementById("hotkeyVoiceMods")), voiceVirtualKey: vkOf(document.getElementById("hotkeyVoiceKey").value),
+    };
+    fetch(hotkeyBase, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) })
+      .then((r) => r.json()).then((r) => {
+        status.textContent = r.ok ? "Saved." : (r.error || "Not saved.");
+        if (r.ok && window.chrome?.webview) window.chrome.webview.postMessage({ type: "hotkeys_changed" });
+      }).catch(() => { status.textContent = "Not saved."; });
+  });
   function openSettings(section) {
     settingsOverlay.classList.add("open");
+    loadHotkeys();
     // edition:cut claude-openai answer source (settings)
     sendControl("openai_status");
     sendControl("openai_key_get");
@@ -2584,7 +2697,8 @@
     }
   }
 
-  // Standing agents and reminders (backend app/standing_agents.py): the list with spend, Delete, Correct, Stop everything.
+  // Reminders and agents (backend app/akinakes_agents.py): the list with spend; a reminder is deleted here, an agent is
+  // handled on its own page (agents.html, Akinakes Agents in Cat Tools); Stop everything.
   function agentsWhen(row) {
     const parts = [];
     if (row.state === "round") parts.push("running now");
@@ -2600,16 +2714,23 @@
     return `${s.rounds} round${s.rounds === 1 ? "" : "s"} · ${Math.round(s.pia)} PIA ($${s.usd.toFixed(2)})`;
   }
 
+  var lastAgentsData = null;   // var: a status can arrive before this line has run (no temporal dead zone)
   function renderAgents(data) {
-    if (!data) return;
+    if (data) lastAgentsData = data;
+    // The counter also counts this tab's running executors (PLAN-AKINAKES-AGENTS section 1), so it shows even
+    // before the agents list has come.
+    if (!data) {
+      if (!carolineExecutors) return;
+      data = { rows: [], total: { pia: 0 } };
+    }
     const rows = data.rows || [];
     agentsStopAllBtn.style.display = data.stopped ? "none" : "";
     agentsResumeBtn.style.display = data.stopped ? "" : "none";
-    if (rows.length || data.stopped) {
+    if (rows.length || data.stopped || carolineExecutors) {
       agentsChip.style.display = "";
       agentsChip.classList.toggle("stopped", !!data.stopped);
-      const agents = rows.filter((r) => r.kind === "agent").length;
-      const reminders = rows.length - agents;
+      const agents = rows.filter((r) => r.kind === "agent").length + carolineExecutors;
+      const reminders = rows.length - (agents - carolineExecutors);
       agentsChip.textContent = data.stopped
         ? "All stopped"
         : `${agents} agent${agents === 1 ? "" : "s"} · ${reminders} reminder${reminders === 1 ? "" : "s"} · ${Math.round(data.total.pia)} PIA`;
@@ -2634,23 +2755,21 @@
       const actions = document.createElement("div");
       actions.className = "agents-actions";
       if (row.kind === "agent") {
-        const input = document.createElement("input");
-        input.placeholder = "Correction, e.g. pause until Monday";
-        const correctBtn = document.createElement("button");
-        correctBtn.className = "secondary";
-        correctBtn.textContent = "Correct";
-        correctBtn.addEventListener("click", () => {
-          const text = input.value.trim();
-          if (text) sendControl("agent_correct", { id: row.id, instruction: text });
-        });
-        actions.append(input, correctBtn);
+        const openBtn = document.createElement("button");
+        openBtn.className = "secondary";
+        openBtn.textContent = "Open";
+        openBtn.addEventListener("click", () => openAgentsPage(row.id));
+        actions.append(openBtn);
+        box.append(title, meta, actions);
+        agentsList.append(box);
+        continue;
       }
       const deleteBtn = document.createElement("button");
       deleteBtn.textContent = "Delete";
       deleteBtn.title = row.kind === "agent" ? "Delete the agent with everything tied to it, the agents it created too" : "Cancel the reminder";
       deleteBtn.addEventListener("click", () => {
         const what = row.kind === "agent" ? `the agent "${row.title}" and the agents it created` : `the reminder "${row.title}"`;
-        if (confirm(`Delete ${what}?`)) sendControl("agent_delete", { id: row.id });
+        askConfirm(`Delete ${what}?`, "Delete", () => sendControl("agent_delete", { id: row.id }));
       });
       actions.append(deleteBtn);
       box.append(title, meta, actions);
@@ -2662,6 +2781,10 @@
     agentsList.append(total);
   }
 
+  function openAgentsPage(id) {
+    window.open(`agents.html?port=${encodeURIComponent(port)}${id ? `#${encodeURIComponent(id)}` : ""}`, "_blank");
+  }
+  document.getElementById("agentsPageBtn").addEventListener("click", () => openAgentsPage());
   agentsStopAllBtn.addEventListener("click", () => sendControl("stop_everything"));
   agentsResumeBtn.addEventListener("click", () => sendControl("resume_everything"));
   agentsRefreshBtn.addEventListener("click", () => sendControl("agents_get"));
@@ -2697,9 +2820,27 @@
   swLoginBtn.addEventListener("click", () => {
     sendControl("open_login_from_settings");
   });
+  const swTopUpForm = document.getElementById("swTopUpForm");
+  const swTopUpStatus = document.getElementById("swTopUpStatus");
   swTopUpBtn.addEventListener("click", () => {
-    sendControl("open_payment_from_settings");
+    swTopUpForm.style.display = swTopUpForm.style.display === "none" ? "" : "none";
   });
+  for (const [id, provider] of [["swPayPalBtn", "paypal"], ["swRevolutBtn", "revolut"]]) {
+    document.getElementById(id).addEventListener("click", () => {
+      const amountMinor = Math.round(Number(document.getElementById("swTopUpAmount").value) * 100);
+      if (!(amountMinor >= 100 && amountMinor <= 100000)) {
+        swTopUpStatus.textContent = "The amount must be from 1 to 1000 US dollars.";
+        return;
+      }
+      swTopUpStatus.textContent = "Creating the payment...";
+      sendControl("open_payment_from_settings", { provider, amountMinor });
+    });
+  }
+  function showTopUpForm() {
+    openSettings();
+    swTopUpForm.style.display = "";
+    swTopUpForm.scrollIntoView({ block: "center" });
+  }
 
   personaSaveBtn.addEventListener("click", () => {
     const profileKey = personaProfile.value;
@@ -2747,6 +2888,22 @@
   // стилизованной модалкой"): the confirm modal is the ONLY thing that can
   // trigger clear_tab -- the button itself just opens it.
   window.carolineRequestClear = () => clearConfirmOverlay.classList.add("open");
+
+  // A yes/no question inside the page (confirm() shows nothing in RoCat's side panel and answers "no").
+  const askConfirmOverlay = document.getElementById("askConfirmOverlay");
+  const askConfirmTitle = document.getElementById("askConfirmTitle");
+  const askConfirmOkBtn = document.getElementById("askConfirmOkBtn");
+  let askConfirmAction = null;
+  function askConfirm(text, okLabel, onYes) {
+    askConfirmTitle.textContent = text;
+    askConfirmOkBtn.textContent = okLabel;
+    askConfirmAction = onYes;
+    askConfirmOverlay.classList.add("open");
+  }
+  const askConfirmClose = () => { askConfirmOverlay.classList.remove("open"); askConfirmAction = null; };
+  document.getElementById("askConfirmCancelBtn").addEventListener("click", askConfirmClose);
+  askConfirmOverlay.addEventListener("click", (e) => { if (e.target === askConfirmOverlay) askConfirmClose(); });
+  askConfirmOkBtn.addEventListener("click", () => { const act = askConfirmAction; askConfirmClose(); if (act) act(); });
   // edition:cut claude-openai answer source (tab header)
   window.carolineSetChatMode = (mode) => sendControl("chat_mode_set", { mode });
   // edition:end

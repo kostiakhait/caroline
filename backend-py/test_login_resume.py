@@ -1,0 +1,92 @@
+"""A turn broken by a lost Claude login, and the messages after it, wait and go on by themselves once the login works
+again (PLAN-AKINAKES-AGENTS section 1a, 2026-12-28). Run: python -m pytest test_login_resume.py -q"""
+
+import asyncio
+
+import pytest
+
+from app import subscription_mode, topup_gate
+from app.chat_session import ChatSession
+
+
+@pytest.fixture
+def session(tmp_path, monkeypatch):
+    sent = []
+
+    async def send(envelope):
+        sent.append(envelope)
+
+    monkeypatch.setattr(topup_gate, "known_positive", lambda: True)
+    monkeypatch.setattr(subscription_mode, "invalidate_claude_auth_status", lambda: None)
+    s = ChatSession(tab_id="2", workspace_dir=str(tmp_path), send=send)
+    s.sent = sent
+    s.engine_kind = "claude"
+    s.conn_state = {"kind": "not_logged_in", "reason": "Sign in"}
+    return s
+
+
+def logged_in(monkeypatch, source):
+    class Mode:
+        chat_source = source
+        sw_logged_in = False
+
+    async def resolve(_ws, _tab):
+        return Mode()
+
+    monkeypatch.setattr(subscription_mode, "resolve_mode", resolve)
+
+
+def test_the_broken_turn_is_kept_once(session):
+    session.pending_user_text, session.pending_attachments, session.pending_is_real_user, session.turn_is_voice = "do X", [], True, False
+    session._hold_broken_turn_for_login()
+    session._hold_broken_turn_for_login()
+    assert [h["text"] for h in session.login_blocked_queued_turns] == ["do X"]
+    assert session.login_blocked_queued_turns[0]["is_real_user"] is True
+
+
+def test_a_message_while_signed_out_waits_and_the_tab_says_how_many(session, monkeypatch):
+    logged_in(monkeypatch, "none")
+
+    async def go():
+        session.submit("continue", [], True, False)
+        await asyncio.sleep(0)
+
+    asyncio.run(go())
+    assert [h["text"] for h in session.login_blocked_queued_turns] == ["continue"]
+    assert not session.queue                              # nothing went to the engine
+    state, reason = session._compute_public_status()
+    assert state == "error" and "1 message waiting" in reason
+
+
+def test_signed_in_again_the_held_turns_go_on_in_order(session, monkeypatch):
+    logged_in(monkeypatch, "own-anthropic-oauth")
+    session.login_blocked_queued_turns = [
+        {"text": "first", "attachments": [], "is_real_user": True, "is_voice": False, "pending_text": None},
+        {"text": "second", "attachments": [], "is_real_user": True, "is_voice": True, "pending_text": None},
+    ]
+    resubmitted = []
+    session.submit = lambda text, attachments, is_real_user, is_voice, pending_text=None: resubmitted.append((text, is_voice))
+    assert asyncio.run(session._check_login_restored(force=True)) is True
+    assert resubmitted == [("first", False), ("second", True)]
+    assert session.login_blocked_queued_turns == []
+    assert session.conn_state["kind"] == "restarting"
+
+
+def test_still_signed_out_nothing_moves_and_it_is_not_read_again_at_once(session, monkeypatch):
+    logged_in(monkeypatch, "none")
+    session.login_blocked_queued_turns = [{"text": "x", "attachments": [], "is_real_user": True, "is_voice": False}]
+    assert asyncio.run(session._check_login_restored(force=True)) is False
+    assert len(session.login_blocked_queued_turns) == 1
+    logged_in(monkeypatch, "own-anthropic-oauth")
+    assert asyncio.run(session._check_login_restored()) is False   # within LOGIN_PROBE_EVERY_S of the last read
+
+
+def test_signed_in_with_nothing_held_the_tab_is_simply_connected(session, monkeypatch):
+    logged_in(monkeypatch, "own-anthropic-key")
+    assert asyncio.run(session._check_login_restored(force=True)) is True
+    assert session.conn_state["kind"] == "connected"
+
+
+def test_another_engine_is_never_held(session):
+    session.engine_kind = "openai"
+    assert session._login_blocked() is False

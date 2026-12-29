@@ -41,6 +41,7 @@ from app.account_state import CachedAsyncValue
 from app.logging_setup import log_event
 from app.plugins.notes_api import load_credentials, verify_password
 from app.plugins.sw_api import API_URL, mint_v2_session
+from app import sw_reach
 from app.workspace_dir import WORKSPACE_DIR
 
 SQUIRRELWISDOM_ORIGIN = "https://www.squirrelwisdom.com"
@@ -270,7 +271,12 @@ async def _fetch_sw_status() -> SwStatus:
     email = creds["email"]
     session = await mint_v2_session(creds["email"], creds["password"])
     async with httpx.AsyncClient(verify=ssl_context(), timeout=30.0) as client:
-        res = await client.post(API_URL, json={"command": "wallet:getBalance", "key": SW_SERVICE_KEY, "session": session})
+        try:
+            res = await client.post(API_URL, json={"command": "wallet:getBalance", "key": SW_SERVICE_KEY, "session": session})
+        except httpx.TransportError as exc:
+            sw_reach.failed(f"{type(exc).__name__}: {exc}")
+            raise
+        sw_reach.status(res.status_code)
         data = res.json()
     if data.get(".status") != "ok":
         raise RuntimeError(str(data.get(".reason") or "Balance check failed"))
@@ -334,25 +340,26 @@ async def run_account_state_refresher() -> None:
 
 DEFAULT_TOPUP_AMOUNT_MINOR = 1000  # $10.00
 DEFAULT_TOPUP_CURRENCY = "USD"
+# the buyer's choice of where to pay -> Camerlengo's route that makes the order; both credit the same PIA wallet
+TOPUP_PROVIDERS = {"revolut": "/revolut/topups", "paypal": "/paypal/orders"}
 
 
-async def create_topup_checkout_url() -> str:
-    """Creates a Revolut-hosted top-up checkout session and returns its
-    checkout_url -- the payment viewer window just navigates straight at
-    this. verify_password mints a V2 session
-    (user:verify -> Api2Auth.make_session); /revolut/topups is a
-    legacy-style REST endpoint, so Camerlengo has to resolve ?session=
-    against the v2 store too -- the two session stores are not
-    interchangeable, and when that route only asked the legacy
-    Authorizer it answered every Caroline top-up with a flat
-    401 UNAUTHORIZED (fixed in Camerlengo's resolveSessionLogin)."""
+async def create_topup_checkout_url(provider: str = "revolut", amount_minor: int = DEFAULT_TOPUP_AMOUNT_MINOR) -> str:
+    """Creates a top-up order with the chosen provider and returns its
+    checkout_url. verify_password mints a V2 session (user:verify ->
+    Api2Auth.make_session); the routes are legacy-style REST endpoints whose
+    ?session= Camerlengo resolves against both session stores."""
+    if provider not in TOPUP_PROVIDERS:
+        raise ValueError(f"Unknown payment provider: {provider}")
+    if not isinstance(amount_minor, int) or not 100 <= amount_minor <= 100_000:
+        raise ValueError("The amount must be from 1 to 1000 US dollars.")
     creds = load_credentials()
     if not creds:
         raise RuntimeError("Not logged in to SquirrelWisdom.")
     session = await verify_password(creds["email"], creds["password"])
-    url = f"{SQUIRRELWISDOM_ORIGIN}/revolut/topups?session={urllib.parse.quote(session)}"
+    url = f"{SQUIRRELWISDOM_ORIGIN}{TOPUP_PROVIDERS[provider]}?session={urllib.parse.quote(session)}"
     async with httpx.AsyncClient(verify=ssl_context(), timeout=30.0) as client:
-        res = await client.post(url, json={"currency": DEFAULT_TOPUP_CURRENCY, "amount_minor": DEFAULT_TOPUP_AMOUNT_MINOR, "purpose": "wallet_topup"})
+        res = await client.post(url, json={"currency": DEFAULT_TOPUP_CURRENCY, "amount_minor": amount_minor, "purpose": "wallet_topup"})
         data = res.json()
     checkout_url = data.get("checkout_url")
     if not checkout_url:

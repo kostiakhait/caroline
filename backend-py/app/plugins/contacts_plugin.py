@@ -24,6 +24,7 @@ concrete, tool-level expression of policies.py's self_sufficiency_instruction).
 
 from __future__ import annotations
 
+import asyncio
 import json
 import secrets
 import string
@@ -218,88 +219,42 @@ async def _address_book(command: str, doing: str, **params: Any) -> dict[str, An
     return reply
 
 
-# Addresses the email autosave below already wrote, with the name it wrote them with (2026-11-05, token spend): each
-# contact:put costs ~20 model calls on the server (the address book is searched by meaning), and the same senders came
-# back with every mail read -- 98 puts in one hour of a mail sweep. An address already written under the same name is
-# not written again; a new name for it still goes to the server, which merges it by meaning.
-_AUTOSAVED_FILE = "contacts-autosaved.json"
-_autosaved: dict[str, str] | None = None
-
-
-def _autosaved_path() -> Path:
-    from app.workspace_dir import WORKSPACE_DIR
-    return Path(WORKSPACE_DIR) / _AUTOSAVED_FILE
-
-
-def _load_autosaved() -> dict[str, str]:
-    global _autosaved
-    if _autosaved is None:
-        try:
-            loaded = json.loads(_autosaved_path().read_text(encoding="utf-8"))
-            _autosaved = {str(k): str(v) for k, v in loaded.items()} if isinstance(loaded, dict) else {}
-        except (OSError, ValueError):
-            _autosaved = {}
-    return _autosaved
-
-
-def _remember_autosaved(address: str, name: str) -> None:
-    known = _load_autosaved()
-    known[address] = name
-    try:
-        path = _autosaved_path()
-        tmp = path.with_suffix(".json.tmp")
-        tmp.write_text(json.dumps(known, ensure_ascii=False), encoding="utf-8")
-        tmp.replace(path)
-    except OSError as exc:
-        log_event("plugin", "contacts_autosaved_write_failed", error=str(exc)[:200])
+# The person's own notebook is filled from their mail (2026-12-19): every sender and addressee of a letter that is read or sent
+# becomes a contact in the personal address book (contact:*, the one the Contacts page shows and Caroline reads), unless that
+# address is already there. Plain storage calls, no model. A contact the person deleted stays deleted: its address still counts
+# as known. The public directory is a separate thing and never gets these.
+_in_book: set[str] = set()      # addresses known to be in the book, so a mail sweep does not list it again and again
+_book_lock = asyncio.Lock()
 
 
 async def upsert_contacts_from_emails(pairs: list[tuple[str | None, str]], exclude: set[str] | None = None) -> None:
-    """Per explicit instruction (2026-10-13): "Кэролайн должна сохранять в адресной книге
-    емейлы всех адресатов и отправителей писем, которые отсылает или читает" -- a
-    deterministic, tool-level enforcement of the SAME obligation _USAGE_INSTRUCTIONS already
-    states for the model ("save or update it with contact_create/contact_update yourself,
-    unprompted"), because relying on the model to always remember and act on that, turn after
-    turn, isn't reliable (the same lesson as this session's permission.guard escalation fix --
-    a standing instruction the model CAN ignore needs a deterministic backstop). Called by
-    email_plugin.py's email_send/email_get_message, fire-and-forget, after a real send/read
-    actually succeeds.
-
-    Goes through the SAME paid contact:put microagent contact_create/contact_update already
-    use (explicit instruction, same call): comparing by MEANING, not exact string, so "Vasya"
-    and a later "Vasily Petrov" sharing one address merge into a single contact instead of
-    becoming two -- cheap exact-match dedup can't do that. `exclude` is the mailbox's own
-    address being sent-from/read (see call sites) -- the OWNER's/Caroline's own account
-    showing up as a "recipient" or "sender" on their own mail is not a new contact to learn.
-
-    Fire-and-forget by design: never worth failing (or even delaying) a real email send/read
-    over this side-channel bookkeeping, so every failure is logged, never raised.
-
-    Sent as background work ("background": true, 2026-11-22): the server queues it in its
-    background pool and answers at once. A mail sweep sends dozens of these together; as live
-    requests they once took every slot of the server's memory and 131 of them timed out."""
+    """Fire-and-forget by design: never worth failing (or delaying) a real send/read over this bookkeeping, so every failure is
+    logged, never raised. `exclude` is the mailbox's own address: the owner's account on their own mail is not a new contact."""
     exclude_lower = {e.strip().lower() for e in (exclude or set()) if e}
-    seen: set[str] = set()
+    wanted: dict[str, str] = {}
     for name, addr in pairs:
         addr = (addr or "").strip()
-        if not addr or "@" not in addr:
-            continue
         key = addr.lower()
-        if key in exclude_lower or key in seen:
+        if not addr or "@" not in addr or key in exclude_lower or key in _in_book or key in wanted:
             continue
-        seen.add(key)
-        contact = {"name": (name or "").strip() or addr, "emails": [{"value": addr}]}
-        known = _load_autosaved().get(key)
-        if known is not None and (known == contact["name"] or contact["name"].lower() == key):
-            continue
-        try:
-            reply = await _address_book("contact:put", "Saving a contact seen in email", contact=contact, background=True)
-            if reply.get("is_error"):
-                log_event("plugin", "contacts_email_autosave_failed", address=key, error=reply.get("text"))
-            else:
-                _remember_autosaved(key, contact["name"])
-        except Exception as exc:  # noqa: BLE001 -- side-channel bookkeeping, must never raise into the caller
-            log_event("plugin", "contacts_email_autosave_failed", address=key, error=str(exc))
+        wanted[key] = (name or "").strip() or addr
+    if not wanted:
+        return
+    try:
+        async with _book_lock:
+            async def work(session: str) -> None:
+                index = await _list_index(session)
+                for c in index.values():
+                    for e in c.get("emails") or []:
+                        _in_book.add(str(e.get("value") or "").strip().lower())
+                for key, name in wanted.items():
+                    if key in _in_book:
+                        continue
+                    await create_contact(session, name, emails=[{"type": "personal", "value": key}])
+                    _in_book.add(key)
+            await _sessions.with_session(work)
+    except Exception as exc:  # noqa: BLE001 -- side-channel bookkeeping, must never raise into the caller
+        log_event("plugin", "contacts_email_autosave_failed", error=str(exc)[:200])
 
 
 async def contact_search(args: dict[str, Any], _rp: Any) -> dict[str, Any]:
@@ -311,10 +266,38 @@ async def contact_search(args: dict[str, Any], _rp: Any) -> dict[str, Any]:
     reply = await _address_book("contact:find", "Searching the address book", query=query)
     if reply.get("is_error"):
         return reply
-    if reply.get("status") == "empty":
-        return {"text": f'No contact in the address book fits "{args["query"]}".'}
-    contacts = (reply.get("output") or {}).get("contacts") or []
-    return {"text": json.dumps([_summarize(contact) for contact in contacts], indent=2, ensure_ascii=False)}
+    contacts = (reply.get("output") or {}).get("contacts") or [] if reply.get("status") != "empty" else []
+    if contacts:
+        return {"text": json.dumps([_summarize(contact) for contact in contacts], indent=2, ensure_ascii=False)}
+    # Not in the address book is not "no number": the owner's phones hold contacts and text messages too (2026-12-17: a
+    # number written in a text exchange earlier the same day was reported as unknown until the owner insisted).
+    elsewhere = _phone_traces(str(args["query"]).strip())
+    if elsewhere:
+        return {"text": f'No contact in the address book fits "{args["query"]}", but it appears on the owner\'s phones:\n'
+                        + json.dumps(elsewhere, indent=2, ensure_ascii=False)}
+    return {"text": f'No contact in the address book fits "{args["query"]}", and nothing in the contacts or text messages '
+                    "kept from the owner's phones. Look in the dialogue and in memory before saying there is no number."}
+
+
+def _phone_traces(query: str) -> dict[str, Any]:
+    """Contacts of the owner's phones and the numbers of their text messages that mention the query."""
+    from app.workspace_dir import WORKSPACE_DIR
+    from app.plugins import companion_contacts_store, companion_sms_store
+
+    found: dict[str, Any] = {}
+    try:
+        contacts = companion_contacts_store.search_contacts(companion_contacts_store.load_store(WORKSPACE_DIR), query)
+        if contacts:
+            found["phoneContacts"] = contacts[:10]
+        messages = companion_sms_store.search_messages(companion_sms_store.load_store(WORKSPACE_DIR), query=query, limit=10)
+        if messages:
+            numbers = sorted({str(m.get("from")) for m in messages if m.get("from")})
+            found["textMessages"] = {"numbersInThemSeenWithThisName": numbers,
+                                     "latest": [{"number": m.get("from"), "date": m.get("date"), "type": m.get("type"),
+                                                 "body": str(m.get("body") or "")[:160]} for m in messages[:3]]}
+    except Exception as exc:  # noqa: BLE001 -- a trace that cannot be read is simply not offered
+        log_event("plugin", "contact_search_phone_traces_failed", error=f"{type(exc).__name__}: {exc}"[:200])
+    return found
 
 
 async def contact_get(args: dict[str, Any], _rp: Any) -> dict[str, Any]:
@@ -325,6 +308,14 @@ async def contact_get(args: dict[str, Any], _rp: Any) -> dict[str, Any]:
     if isinstance(contact.get("notes"), str):
         contact["notes"], _note = truncate(contact["notes"])
     return {"text": json.dumps(contact, indent=2, ensure_ascii=False)}
+
+
+async def directory_search(args: dict[str, Any], _rp: Any) -> dict[str, Any]:
+    """The PUBLIC directory: profiles that people filled in themselves and chose to show. Not the notebook. The service chat
+    address that comes with a result is the way messages are carried, never something to show or say, so it is left out."""
+    found = await _sessions.with_session(lambda s: call_v2("directory:search", session=s, query=str(args.get("query") or ""), limit=20))
+    people = [{k: v for k, v in p.items() if k != "chat" and v} for p in (found or {}).get("results") or []]
+    return {"text": json.dumps(people, indent=2, ensure_ascii=False) if people else "Nobody found in the public directory."}
 
 
 _CONTACT_FIELDS = ("name", "emails", "phones", "addresses", "company", "title", "birthday", "notes", "tags")
@@ -431,6 +422,13 @@ PLUGIN = Plugin(
             "you would ask a person. Optional \"tag\" narrows it. Check here BEFORE asking the user for "
             "someone's contact info. Costs a little, like memory.",
             {"query": str, "tag": str | None}, contact_search,
+        ),
+        PluginTool(
+            "directory_search",
+            "Searches the PUBLIC directory of people (profiles they filled in themselves and chose to show: nickname and, "
+            "if allowed, name, phone, e-mail, country). It is not the address book. Use it to find someone who is not in "
+            "the address book yet; to keep them, add them with contact_create. An empty query lists people.",
+            {"query": str}, directory_search,
         ),
         PluginTool(
             "contact_get",

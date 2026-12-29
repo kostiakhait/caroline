@@ -1,6 +1,15 @@
 from __future__ import annotations
 
 from app.chat_session_shared import *  # noqa: F401,F403 -- see that module's own header
+from app import sw_codex
+
+
+def _loop_running() -> bool:
+    try:
+        asyncio.get_running_loop()
+        return True
+    except RuntimeError:   # called outside the server's loop (a test, a start-up step): nothing to wait on, the turn goes as before
+        return False
 
 
 def _is_pseudo(tab_id: str) -> bool:
@@ -10,7 +19,8 @@ def _is_pseudo(tab_id: str) -> bool:
 
 class TurnSubmissionMixin:
     def submit(self, text: str, attachments: list[Any] | None = None, is_real_user: bool = True, is_voice: bool = False, pending_text: str | None = None, suppress_narration: bool = False,
-               request_text: str | None = None, relay: bool = False, advice_for: str | None = None) -> None:
+               request_text: str | None = None, relay: bool = False, advice_for: str | None = None,
+               skip_fast: bool = False) -> None:
         # Per standing instruction ("ВЕЗДЕ логируем и ВСЁ"): this is the
         # single choke point EVERY turn goes through -- real user messages,
         # every proactive/internal nudge (inject_proactive already logs
@@ -18,6 +28,24 @@ class TurnSubmissionMixin:
         # every replay -- confirmed live tonight this had NO logging of
         # its own at all, unlike inject_proactive.
         attachments = attachments or []
+        # After the owner's Stop only his next message starts work again, and it takes along everything kept meanwhile
+        # (stop_control._latch_owner_stop).
+        if getattr(self, "_owner_stop_latched", False):
+            if not is_real_user:
+                self._keep_until_owner_speaks(text, attachments)
+                return
+            text, attachments = self._join_kept_after_stop(text, attachments)
+        # The piastre balance comes first (owner, 2026-12-17): no turn of any engine starts on an empty one. A known positive
+        # balance lets the turn through at once; otherwise it is read (and a top-up asked for) before the turn goes on.
+        from app import topup_gate
+        if self._topup_pass:
+            self._topup_pass = False
+        elif not topup_gate.known_positive() and _loop_running():
+            asyncio.create_task(self._topup_then_submit(dict(
+                text=text, attachments=attachments, is_real_user=is_real_user, is_voice=is_voice, pending_text=pending_text,
+                suppress_narration=suppress_narration, request_text=request_text, relay=relay, advice_for=advice_for, skip_fast=skip_fast),
+                getattr(self, "_owner_stop_epoch", 0)))
+            return
         # Per explicit instruction (2026-10-15): queue BEFORE anything else
         # below (the stop-note handling, memory_turns.start_turn, chat-mode
         # routing) -- see funds_blocked_queued_turns' own __init__ comment
@@ -28,14 +56,26 @@ class TurnSubmissionMixin:
         # for this call -- _drain_funds_blocked_queue() replays through this
         # exact same submit(), so compaction (if still pending by then)
         # queues it again normally, nothing is skipped or double-handled.
+        # The same queue holds the turns that arrive while squirrelwisdom.com is out of reach (owner, 2026-12-21: she does
+        # not work without the server at all) -- see app/sw_reach.py; it goes on when the server answers again.
+        from app import sw_reach
         funds_reason = get_funds_exhausted_reason()
-        if funds_reason:
+        unreachable = sw_reach.unreachable_reason()
+        if funds_reason or unreachable:
             log_event(
-                "engine", "submit_queued_funds_exhausted", tab_id=self.tab_id, is_real_user=is_real_user,
-                is_voice=is_voice, text_len=len(text), attachment_count=len(attachments), reason=funds_reason,
+                "engine", "submit_queued_funds_exhausted" if funds_reason else "submit_queued_server_unreachable", tab_id=self.tab_id,
+                is_real_user=is_real_user, is_voice=is_voice, text_len=len(text), attachment_count=len(attachments),
+                reason=funds_reason or unreachable,
             )
             self.funds_blocked_queued_turns.append({"text": text, "attachments": attachments, "is_real_user": is_real_user, "is_voice": is_voice, "pending_text": pending_text})
             asyncio.create_task(self._publish_status())
+            return
+        # The Claude login is gone (PLAN-AKINAKES-AGENTS 1a): the message waits with the broken turn and goes on by itself
+        # once the login works again. A new message is also a reason to look at the login right now.
+        if self._login_blocked():
+            self._hold_for_login({"text": text, "attachments": attachments, "is_real_user": is_real_user, "is_voice": is_voice, "pending_text": pending_text})
+            asyncio.create_task(self._publish_status())
+            asyncio.create_task(self._check_login_restored(force=True))
             return
         if is_real_user and self._stop_note_pending:
             # Delivered by _push_message as its own, machine-marked block --
@@ -58,8 +98,14 @@ class TurnSubmissionMixin:
         if self.pending_interim_notes:
             text = self._with_interim_notes(text)
             self.pending_interim_notes = []
-        if load_chat_mode(self.workspace_dir, self.tab_id) == "sw":
+        chat_mode = load_chat_mode(self.workspace_dir, self.tab_id)
+        # While the fast lane is asked, new input waits its turn the way it does behind any small-model turn.
+        if sw_codex.small_model(chat_mode) or self._fast_only_turn:
             self._route_sw_turn(text, attachments, is_real_user, is_voice, suppress_narration, request_text, relay)
+            return
+        if not skip_fast and self._fast_gate_applies(chat_mode, text, attachments, is_real_user):
+            self._fast_only_turn = True
+            self._start_small_model_turn(text, attachments, True, is_voice)
             return
         # Bug fix (2026-09-18), per explicit instruction after a real
         # incident: never push straight into the live client while a
@@ -135,6 +181,7 @@ class TurnSubmissionMixin:
             self.current_turn_started_at_ms = time.time() * 1000
             self._turn_last_visible_text = None
             self._turn_tool_call_count = 0
+        self._take_owed_content(is_real_user, new_turn=is_real_user or not self.turn_pending)
         # Same "only a genuinely new turn" guard as pending_is_real_user
         # just above -- see current_turn_suppress_narration's own __init__
         # comment for why this must never retroactively silence narration
@@ -293,6 +340,40 @@ class TurnSubmissionMixin:
         # _SYNTHETIC_TURN_MARKER's own docstring.
         wire_text = text if is_real_user else f"{_SYNTHETIC_TURN_MARKER}{text}"
         self._push_message(wire_text, attachments, is_voice, memory_advice_for=text if is_real_user else advice_for)
+    _topup_pass: bool = False
+    _topup_waiting: int = 0
+    _topup_refused_at: float = 0.0
+    _topup_lock: "asyncio.Lock | None" = None
+
+    async def _topup_then_submit(self, kw: dict[str, Any], stop_epoch: int = 0) -> None:
+        """The balance is read; an empty one is shown to the person as the top-up window (a request of theirs waits for it) and
+        the turn goes on only when the balance is positive. Turns she makes herself are dropped on an empty balance.
+        Anything that was on its way here when the owner pressed Stop waits for his next message while the Stop holds
+        (stop_control._latch_owner_stop)."""
+        from app import topup_gate
+        if self._topup_lock is None:
+            self._topup_lock = asyncio.Lock()
+        async with self._topup_lock:   # one window at a time; the requests keep their order
+            go = await topup_gate.has_funds()
+            if not go and kw["is_real_user"]:
+                self._topup_waiting += 1
+                await self._publish_status()
+                try:
+                    go = await topup_gate.wait_for_topup()
+                finally:
+                    self._topup_waiting -= 1
+                if not go:
+                    self._topup_refused_at = time.monotonic()
+            log_event("engine", "topup_gate", tab_id=self.tab_id, is_real_user=kw["is_real_user"], goes_on=go)
+            if go and getattr(self, "_owner_stop_epoch", 0) != stop_epoch and getattr(self, "_owner_stop_latched", False):
+                self._keep_until_owner_speaks(kw["text"], kw.get("attachments"))
+                go = False
+            if go:
+                self._topup_pass = True
+                self.submit(**kw)
+            else:
+                await self._publish_status()
+
     def submit_or_try_small_model(self, text: str, attachments: list[Any] | None = None, is_voice: bool = False, is_real_user: bool = True) -> None:
         """The entry point for what the USER sends (the chat window, the
         REST /api/message, the phone). In "sw" mode submit() itself routes
@@ -336,7 +417,6 @@ class TurnSubmissionMixin:
             self._held_user_flush.cancel()
         self._held_user_flush = asyncio.get_running_loop().call_later(USER_MESSAGE_MERGE_WINDOW_S, self._flush_held_user_messages)
         log_event("engine", "user_message_held", tab_id=self.tab_id, held=len(self._held_user_messages), text_len=len(text))
-        self._start_memory_ahead()
         self._start_fast_lane_ahead()
     async def _capture_instructions(self, text: str) -> None:
         """Stored silently: the user is not told about their rules unless they ask (Settings lists them)."""
@@ -367,54 +447,6 @@ class TurnSubmissionMixin:
             "marked as progress updates -- your own past words, do not repeat them as news:\n"
             f"{notes}]\n\n{text}"
         )
-    def _start_memory_ahead(self) -> None:
-        """The memory advisor's block (app/memory_advisor.py) for what is held, started inside the merge window
-        (2026-11-23), typed or spoken. It ran when the window closed, before the fast lane could start: 2.8-5.5 s
-        (median 4.0) after the 5 s window on every real message (caroline.log, Oct-Nov). _memory_block_for_turn takes
-        it if the turn asks about exactly this text and dialogue."""
-        if self._memory_ahead is not None:
-            self._memory_ahead[1].cancel()
-            self._memory_ahead = None
-        if self._memory_ahead_timer is not None:
-            self._memory_ahead_timer.cancel()
-            self._memory_ahead_timer = None
-        if self.ended or self.small_model_active:
-            return
-        held = self._held_user_messages
-        if not held or any(attachments for _text, attachments, _voice in held):
-            return
-        if load_chat_mode(self.workspace_dir, self.tab_id) != "sw":
-            return
-        if not any(voice for _text, _attachments, voice in held):
-            # typed: once the burst has paused (see MEMORY_AHEAD_TYPED_DELAY_S)
-            self._memory_ahead_timer = asyncio.get_running_loop().call_later(MEMORY_AHEAD_TYPED_DELAY_S, self._launch_memory_ahead)
-            return
-        self._launch_memory_ahead()
-    def _launch_memory_ahead(self) -> None:
-        self._memory_ahead_timer = None
-        held = self._held_user_messages
-        if not held or self.ended or self.small_model_active:
-            return
-        from app.memory_advisor import memory_block
-
-        text = self._with_interim_notes("\n\n".join(item_text for item_text, _attachments, _voice in held if item_text))
-        lines = _read_recent_dialogue_lines(self.last_saved_session_id, self.tab_id, self.workspace_dir, RECENT_DIALOGUE_WINDOW)
-        dialogue = lines[-MEMORY_ADVISOR_DIALOGUE_LINES:]
-        self._memory_ahead = ((text, tuple(dialogue)), asyncio.create_task(memory_block(text, dialogue, self.tab_id)))
-    async def _memory_block_for_turn(self, text: str, dialogue: list[str]) -> tuple[str, asyncio.Task[str] | None]:
-        """memory_block for the turn starting now, and the call made ahead in the merge window it came from (None when
-        asked now): taken from that call when it asked about exactly this text and dialogue."""
-        from app.memory_advisor import memory_block
-
-        ahead, self._memory_ahead = self._memory_ahead, None
-        if ahead is not None:
-            key, task = ahead
-            if key == (text, tuple(dialogue)):
-                log_event("engine", "memory_ahead_used", tab_id=self.tab_id, ready=task.done())
-                return await task, task
-            log_event("engine", "memory_ahead_discarded", tab_id=self.tab_id)
-            task.cancel()
-        return await memory_block(text, dialogue, self.tab_id), None
     def _start_fast_lane_ahead(self) -> None:
         """See FAST_LANE_DURING_MERGE_WINDOW. Asks the fast lane exactly what
         _run_small_model_turn will ask if nothing changes before the window closes;
@@ -427,25 +459,18 @@ class TurnSubmissionMixin:
         held = self._held_user_messages
         if any(attachments for _text, attachments, _voice in held) or not any(voice for _text, _attachments, voice in held):
             return
-        if load_chat_mode(self.workspace_dir, self.tab_id) != "sw":
+        if not sw_codex.small_model(load_chat_mode(self.workspace_dir, self.tab_id)):
             return
         text = self._with_interim_notes("\n\n".join(item_text for item_text, _attachments, _voice in held if item_text))
         lines = _read_recent_dialogue_lines(self.last_saved_session_id, self.tab_id, self.workspace_dir, RECENT_DIALOGUE_WINDOW)
         language = current_language_name(self.tab_id)
         log_event("engine", "fast_lane_ahead_started", tab_id=self.tab_id, text_len=len(text), held=len(held))
-        # The memory block the turn will glue to the text, from the call started just before for this same text
-        # (2026-11-23): asked without it, the fast lane's answer was discarded whenever memory added a block and
-        # asked again after the window, its review and speech thrown away with it.
-        memory = self._memory_ahead
-        memory_task = memory[1] if memory is not None and memory[0] == (text, tuple(lines[-MEMORY_ADVISOR_DIALOGUE_LINES:])) else None
-        task = asyncio.create_task(self._fast_lane_ahead_body(get_persona(self.workspace_dir), text, lines, language, memory_task))
-        self._fast_lane_ahead = ((text, language, tuple(lines)), task, memory_task)
+        task = asyncio.create_task(self._fast_lane_ahead_body(get_persona(self.workspace_dir), text, lines, language))
+        self._fast_lane_ahead = ((text, language, tuple(lines)), task)
     async def _fast_lane_ahead_body(
-        self, persona: Any, text: str, lines: list[str], language: str, memory_task: asyncio.Task[str] | None = None,
+        self, persona: Any, text: str, lines: list[str], language: str,
     ) -> tuple[str | None, int | None, str | None, asyncio.Task[str | None] | None]:
-        block = await memory_task if memory_task is not None else ""
-        text = f"{text}\n\n{block}" if block else text   # what the turn will ask, as small_model_turn glues it
-        fast, start_tier, first_remark = await try_fast_answer(self.workspace_dir, persona, text, lines, language, True)
+        fast, start_tier, first_remark = await try_fast_answer(self.workspace_dir, persona, text, lines, language, True, self.tab_id)
         # The answer's review as well, inside the window: it is the text that will be
         # reviewed when the turn starts (the review comes before any translation).
         if fast:
@@ -507,26 +532,19 @@ class TurnSubmissionMixin:
         return await review_reply(text, task=task)
     async def _fast_lane_for_turn(
         self, persona: Any, text: str, lines: list[str], language: str, is_voice: bool,
-        raw_text: str | None = None, memory_task: asyncio.Task[str] | None = None,
     ) -> tuple[str | None, int | None, str | None, asyncio.Task[str | None] | None]:
         """try_fast_answer for the turn starting now -- taken from the call made ahead
         during the merge window when that one asked exactly this question of exactly
-        this dialogue; otherwise asked now. `text` is what the turn asks (its memory
-        block glued on); `raw_text` the message before it and `memory_task` the call
-        made ahead the block came from, if it did."""
+        this dialogue; otherwise asked now."""
         ahead, self._fast_lane_ahead = self._fast_lane_ahead, None
         if ahead is not None:
-            key, task, ahead_memory = ahead
-            # Asked ahead with a memory block: the same question only if it is the very call the turn's block
-            # came from (so the block is the same); asked without one: the old rule, exactly this text.
-            same = (key == (raw_text if raw_text is not None else text, language, tuple(lines)) and ahead_memory is memory_task
-                    if ahead_memory is not None else key == (text, language, tuple(lines)))
-            if is_voice and same:
+            key, task = ahead
+            if is_voice and key == (text, language, tuple(lines)):
                 log_event("engine", "fast_lane_ahead_used", tab_id=self.tab_id, ready=task.done())
                 return await task
             log_event("engine", "fast_lane_ahead_discarded", tab_id=self.tab_id)
             task.cancel()
-        fast, start_tier, first_remark = await try_fast_answer(self.workspace_dir, persona, text, lines, language, is_voice)
+        fast, start_tier, first_remark = await try_fast_answer(self.workspace_dir, persona, text, lines, language, is_voice, self.tab_id)
         return fast, start_tier, first_remark, None
     def _flush_held_user_messages(self) -> None:
         held, self._held_user_messages = self._held_user_messages, []
@@ -539,6 +557,17 @@ class TurnSubmissionMixin:
         if len(held) > 1:
             log_event("engine", "user_messages_merged", tab_id=self.tab_id, count=len(held), text_len=len(text))
         self.submit(text, attachments, True, is_voice)
+    def _fast_gate_applies(self, chat_mode: str | None, text: str, attachments: list[Any], is_real_user: bool) -> bool:
+        """Whether the fast lane (small_model_engine.try_fast_answer) is asked before the engine gets this message: a person's
+        own words, nothing attached, the engine idle. SW tabs only: the fast lane is paid from the SquirrelWisdom wallet, and
+        Claude and Codex tabs run on the person's subscription."""
+        from app import product_role
+
+        return (
+            is_real_user and not attachments and "[The user attached these files" not in text
+            and sw_codex.on_codex(chat_mode) and not self.turn_pending and not self.small_model_active
+            and not self.forced_compaction_result_pending and product_role.fast_lane_applies(self.tab_id)
+        )
     def _route_sw_turn(self, text: str, attachments: list[Any], is_real_user: bool, is_voice: bool, suppress_narration: bool = False,
                        request_text: str | None = None, relay: bool = False) -> None:
         """Every turn in "sw" mode goes here, never to the Claude SDK (2026-10-03):
@@ -553,6 +582,7 @@ class TurnSubmissionMixin:
             if is_real_user:
                 self.turn_is_voice = self.turn_is_voice or is_voice
             log_event("engine", "small_model_live_comment_queued", tab_id=self.tab_id, text_len=len(text), is_real_user=is_real_user)
+            self._take_owed_content(is_real_user, new_turn=False)
             self.small_model_pending_comments.append(text if is_real_user else f"{_SYNTHETIC_TURN_MARKER}{text}")
             return
         self._start_small_model_turn(text, attachments, is_real_user, is_voice, suppress_narration, request_text, relay)
@@ -602,7 +632,17 @@ class TurnSubmissionMixin:
             return True
         if self.ended:
             return False
+        if getattr(self, "_owner_stop_latched", False):   # kept for the owner's next message; the status stays idle
+            self._keep_until_owner_speaks(text, attachments)
+            return True
         attachments = attachments or []
+        # No internal note carries encoded data or outgrows a compacted context (2026-12-11: a 1.1M-character
+        # note with a base64 screenshot in it compacted one session 88 times in 90 minutes).
+        from app.operations import cap_internal_text
+        capped = cap_internal_text(text, self.workspace_dir)
+        if len(capped) != len(text):
+            log_event("engine", "proactive_inject_capped", tab_id=self.tab_id, text_len=len(text), capped_len=len(capped))
+        text = capped
         log_event("engine", "proactive_inject", tab_id=self.tab_id, text_len=len(text), attachment_count=len(attachments))
         asyncio.create_task(self.send({"type": "proactive_turn_queued"}))
         if text.startswith("[New "):   # an incoming messenger note: a date in it may deserve a reminder (2026-11-20)

@@ -22,6 +22,7 @@ from __future__ import annotations
 
 import dataclasses
 import importlib
+import json
 import os
 import pkgutil
 from dataclasses import dataclass
@@ -31,9 +32,9 @@ from typing import Any
 from claude_agent_sdk import McpServerConfig, SdkMcpTool, create_sdk_mcp_server, tool as sdk_tool
 from claude_agent_sdk import _build_input_schema as _sdk_build_input_schema
 
-from app import tool_groups
+from app import session_context, tab_profile, tool_groups
 from app.logging_setup import log_event
-from app.operations import ToolHandler, build_operations_mcp_server, dispatch
+from app.operations import ToolHandler, build_operations_mcp_server, dispatch, split_media
 import types as _types
 import typing as _typing
 
@@ -50,20 +51,6 @@ def optional_keys(input_schema: Any) -> list[str]:
     if not isinstance(input_schema, dict) or ("type" in input_schema and "properties" in input_schema):
         return []
     return [name for name, annotation in input_schema.items() if _is_optional_type(annotation)]
-
-
-def missing_required(plugin_tool: "PluginTool", args: dict[str, Any]) -> list[str]:
-    """The required parameters of a tool that a call left out or passed as null -- from a
-    `{name: type}` schema (the ones not declared `X | None`) or a JSON Schema's "required"."""
-    schema = plugin_tool.input_schema
-    if not isinstance(schema, dict):
-        return []
-    if "type" in schema and "properties" in schema:
-        required = list(schema.get("required") or [])
-    else:
-        optional = set(optional_keys(schema))
-        required = [name for name in schema if name not in optional]
-    return [name for name in required if args.get(name) is None]
 
 
 def schema_with_optionals(input_schema: Any) -> Any:
@@ -135,7 +122,7 @@ class Plugin:
     always_loaded: bool = False
 
 
-def _envelope_to_mcp_response(envelope: dict[str, Any]) -> dict[str, Any]:
+def _envelope_to_mcp_response(envelope: dict[str, Any], tool: str = "", call_key: str | None = None) -> dict[str, Any]:
     """Renders dispatch()'s {operation_id, status, result/error} envelope
     into a real MCP tool response ({content: [...], isError?: bool}). A
     handler's own `result` MAY already be MCP-content-shaped (a dict with a
@@ -162,7 +149,29 @@ def _envelope_to_mcp_response(envelope: dict[str, Any]) -> dict[str, Any]:
             blocks.append({"type": "text", "text": result["text"]})
         blocks.append({"type": "image", "data": result["image_base64"], "mimeType": result.get("mime_type", "image/png")})
         return {"content": blocks, **({"isError": True} if result.get("is_error") else {})}
-    return {"content": [{"type": "text", "text": str(envelope)}]}
+    # Pictures anywhere else in a result (a data: URL, a nested image field) go as image blocks, never as text.
+    text_envelope, images = split_media(envelope)
+    from app import tool_output
+    from app.workspace_dir import WORKSPACE_DIR
+    from app.session_context import get_tab_id
+    text = tool_output.render(text_envelope, tool, WORKSPACE_DIR, call_key=call_key if status == "done" else None, tab_id=get_tab_id())
+    return {"content": [{"type": "text", "text": text}, *images]}
+
+
+def explain_missing_parameter(envelope: dict[str, Any], plugin_tool: PluginTool, args: dict[str, Any]) -> dict[str, Any]:
+    """A call that failed because a parameter was not passed says so. The handler's KeyError alone reads "'path'" (2026-12-19: a
+    model repeated read_file({}) 400 times on "failed: 'path'"). A KeyError about anything else is left as it is. A parameter
+    passed as null is not passed either (2026-12-22: email_get_message with "uid": null failed with a bare "'uid'")."""
+    key = envelope.get("missing_key")
+    if envelope.get("status") != "error" or not isinstance(key, str) or args.get(key) is not None:
+        return envelope
+    schema = _sdk_build_input_schema(SdkMcpTool(name="", description="", input_schema=schema_with_optionals(plugin_tool.input_schema), handler=None))
+    if key not in (schema.get("properties") or {}):
+        return envelope
+    passed = ", ".join(k for k, v in args.items() if v is not None) or "nothing"
+    return {**envelope, "error": (
+        f'the parameter "{key}" of {plugin_tool.name} was not passed (passed: {passed}). Do not repeat the call unchanged: make it '
+        f"with its parameters. Their JSON schema: {json.dumps(schema, ensure_ascii=False, default=str)}")}
 
 
 def wrap_tool(plugin_name: str, plugin_tool: PluginTool) -> SdkMcpTool[Any]:
@@ -179,8 +188,9 @@ def wrap_tool(plugin_name: str, plugin_tool: PluginTool) -> SdkMcpTool[Any]:
     async def dispatching_handler(args: dict[str, Any]) -> dict[str, Any]:
         if left_out_ok:
             args = {**{k: None for k in left_out_ok}, **args}  # what a model passing null would have sent
-        envelope = await dispatch(plugin_name, plugin_tool.name, plugin_tool.handler, args)
-        response = _envelope_to_mcp_response(envelope)
+        envelope = explain_missing_parameter(await dispatch(plugin_name, plugin_tool.name, plugin_tool.handler, args, plugin_tool=plugin_tool), plugin_tool, args)
+        call_key = f"{plugin_tool.name} {json.dumps(args, ensure_ascii=False, sort_keys=True, default=str)}"
+        response = _envelope_to_mcp_response(envelope, plugin_tool.name, call_key)
         if envelope.get("memory_note"):
             response["content"] = list(response["content"]) + [{"type": "text", "text": envelope["memory_note"]}]
         return response
@@ -224,15 +234,16 @@ def _with_account_rule(tool: PluginTool) -> PluginTool:
     return dataclasses.replace(tool, description=f"{tool.description} {SENDING_ACCOUNT_RULE}")
 
 
-def discover_plugins() -> list[Plugin]:
+def discover_plugins(tab_id: str | None = None) -> list[Plugin]:
     """Imports every module directly under app/plugins/ (except this loader
     and any module starting with "_") and collects their PLUGIN object.
     Called fresh on every query() build -- see this module's own doc
     comment for why that alone is enough for hot-plugging."""
     plugins: list[Plugin] = []
-    excluded = excluded_plugin_names()
-    only = only_plugin_names()
-    left_out_tools = excluded_tool_names()
+    excluded = excluded_plugin_names(tab_id)
+    only = only_plugin_names(tab_id)
+    left_out_tools = excluded_tool_names(tab_id)
+    constructor_tab = tab_profile.is_constructor(tab_id)
     package_dir = Path(__file__).parent
     for module_info in pkgutil.iter_modules([str(package_dir)]):
         if module_info.name in ("loader",) or module_info.name.startswith("_"):
@@ -259,6 +270,10 @@ def discover_plugins() -> list[Plugin]:
             log_event("engine", "plugin_import_failed", module=module_info.name, error=str(exc), error_type=type(exc).__name__)
             continue
         plugin = getattr(module, "PLUGIN", None)
+        if plugin is None and constructor_tab:
+            # A plugin that exists only for the Ferret constructor (ferret_editor_plugin): the process is not one (no
+            # CAROLINE_FERRET_EDITOR), but this tab is.
+            plugin = getattr(module, "CONSTRUCTOR_TAB_PLUGIN", None)
         if plugin is None:
             log_event("engine", "plugin_skipped", module=module_info.name, reason="no PLUGIN object")
             continue
@@ -273,32 +288,27 @@ def discover_plugins() -> list[Plugin]:
     return plugins
 
 
-def excluded_plugin_names() -> set[str]:
+def excluded_plugin_names(tab_id: str | None = None) -> set[str]:
     """Plugin names this deployment leaves out, from CAROLINE_EXCLUDED_PLUGINS (comma separated, plugin.name values).
     Unset means nothing is left out, so the desktop app is unaffected. A headless deployment (the akinakes agent
     containers) lists what cannot work without a display, e.g. "voice-playback,visual-models"."""
-    raw = os.environ.get("CAROLINE_EXCLUDED_PLUGINS", "")
-    return {name.strip() for name in raw.split(",") if name.strip()}
+    return tab_profile.excluded_plugins(tab_id)      # the variable, plus what this tab's profile leaves out (app/tab_profile.py)
 
 
-def only_plugin_names() -> set[str] | None:
+def only_plugin_names(tab_id: str | None = None) -> set[str] | None:
     """When CAROLINE_ONLY_PLUGINS is set (comma separated plugin.name values), exactly these plugins are loaded and every other one
     is left out; unset means no such limit, so every other deployment is unaffected. A hosted deployment with a fixed, small tool
     set (the Ferret browser editor) lists its plugins here, so a plugin added later never joins it unasked."""
-    raw = os.environ.get("CAROLINE_ONLY_PLUGINS")
-    if raw is None or not raw.strip():
-        return None
-    return {name.strip() for name in raw.split(",") if name.strip()}
+    return tab_profile.only_plugins(tab_id)
 
 
-def excluded_tool_names() -> set[str]:
+def excluded_tool_names(tab_id: str | None = None) -> set[str]:
     """Tool names (not plugins) this deployment takes out of the plugins it loads, from CAROLINE_EXCLUDED_TOOLS (comma separated).
     Unset means no tool is taken out."""
-    raw = os.environ.get("CAROLINE_EXCLUDED_TOOLS", "")
-    return {name.strip() for name in raw.split(",") if name.strip()}
+    return tab_profile.excluded_tools(tab_id)
 
 
-def build_mcp_servers() -> dict[str, McpServerConfig]:
+def build_mcp_servers(tab_id: str | None = None) -> dict[str, McpServerConfig]:
     """Returns the mcp_servers dict for the NEXT query() -- one in-process
     SDK MCP server per discovered plugin. One discover_plugins() call, so
     a plugin's "plugin_loaded" log line appears exactly once per turn.
@@ -323,11 +333,16 @@ def build_mcp_servers() -> dict[str, McpServerConfig]:
     fresh, since which plugins exist can differ across installs and even
     across a single install's own history as plugins are added/removed.
     """
-    plugins = discover_plugins()
+    token = session_context.set_tab_id(tab_id) if tab_id is not None else None      # the tab this build is for
+    try:
+        plugins = discover_plugins()
+    finally:
+        if token is not None:
+            session_context._current_tab_id.reset(token)
     tool_instructions: dict[str, str] = {}
     own_plugins: list[dict[str, Any]] = []
     mcp_servers: dict[str, McpServerConfig] = {}
-    tool_groups.remember_catalog(plugins)
+    tool_groups.remember_catalog(plugins, tab_profile.kind_key(tab_id))
     for plugin in plugins:
         server_name = f"caroline-{plugin.name}"
         if not tool_groups.is_grouped(plugin):
@@ -390,12 +405,13 @@ def _build_group_tools_server(plugins: list[Plugin]) -> McpServerConfig:
         {
             "type": "object",
             "properties": {"name": {"type": "string"}, "args": {"type": "object"}},
-            "required": ["name"],
+            # "name" is checked below, not by the schema: a name put inside "args" is understood (tool_groups.call_parts),
+            # and a schema check would refuse the call before it gets here.
+            "required": [],
         },
     )
     async def call_tool(args: dict[str, Any]) -> dict[str, Any]:
-        name, inner = str(args.get("name") or ""), args.get("args")
-        inner = {} if inner is None else inner
+        name, inner = tool_groups.call_parts(args)
         refusal = tool_groups.refusal_for_call(plugins, name, inner)
         if refusal:
             log_event("engine", "tool_groups_call_refused", tool=name, reason=refusal[:200])

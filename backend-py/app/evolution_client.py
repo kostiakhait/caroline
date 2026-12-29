@@ -272,16 +272,61 @@ async def run_reply_agent(role: str, agent_input: dict[str, Any]) -> dict[str, A
     else:
         winner_side = "champion" if (verdict == "A") == a_is_champion else "challenger"
 
-    await _evolution_post("evolution:recordOutcome", tournamentId=resolution["tournamentId"], winner=winner_side)
+    # The tab's current turn (2026-12-19): when the challenger won, its answer is what
+    # the user gets -- the server records that for the user's reaction to this turn.
+    from app import memory_turns
+    from app.session_context import get_tab_id
+    turn = memory_turns.current_turn(get_tab_id())
+    turn_fields = {"turnId": turn["id"]} if turn else {}
+    await _evolution_post("evolution:recordOutcome", tournamentId=resolution["tournamentId"], winner=winner_side,
+                          **_round_measures(champion_result, challenger_result), **turn_fields)
     return challenger_result if winner_side == "challenger" else champion_result
 
 
-async def send_reaction(turn_id: str, score: float) -> list[dict[str, Any]] | None:
+def _round_measures(champion_result: dict[str, Any], challenger_result: dict[str, Any]) -> dict[str, float]:
+    """What each side's answer cost (the provider's dollars) and how long it took
+    (2026-12-19): they weigh the round's win on the server. A value that is not
+    known is left out -- its ratio is then 1."""
+    measures = {}
+    for side, result in (("champion", champion_result), ("challenger", challenger_result)):
+        usage = result.get("usage") or {}
+        for name, key in (("Cost", "cost"), ("Ms", "ms")):
+            value = usage.get(key)
+            if isinstance(value, (int, float)) and value > 0:
+                measures[side + name] = float(value)
+    return measures
+
+
+async def turn_roles(turn_id: str) -> list[dict[str, Any]] | None:
+    """The evolvable roles that worked in one of the user's turns (2026-12-19):
+    [{"role", "purpose"}] -- the server's roles with the purpose it gives, this
+    client's own roles with their agents' descriptions -- for turn.reaction.degrees.
+    None on a failure (logged)."""
+    data = await _evolution_post("evolution:turnRoles", turnId=turn_id)
+    if data is None:
+        return None
+    roles = []
+    for entry in data.get("roles") or []:
+        role = entry.get("role")
+        if not role:
+            continue
+        purpose = entry.get("purpose")
+        if not purpose and role in EVOLVABLE_ROLES:
+            purpose = EVOLVABLE_ROLES[role].parent_agent().description
+        roles.append({"role": role, "purpose": purpose or ""})
+    return roles
+
+
+async def send_reaction(turn_id: str, score: float, degrees: dict[str, float] | None = None) -> list[dict[str, Any]] | None:
     """The user's reaction to one of their turns (2026-10-24): evolution:reaction
-    applies it to every evolvable role the server recorded for that turn -- the
-    memory roles it ran itself and the client roles resolved with that turn id.
-    Returns what the server did, role by role, or None on a failure (logged)."""
-    data = await _evolution_post("evolution:reaction", turnId=turn_id, score=score)
+    applies it to every evolvable role of that turn to its degree -- `degrees`
+    {role: 0..1} from turn.reaction.degrees (2026-12-19); without them the server
+    gives every role 1 -- and to the version of each whose answer the user got; with
+    no open tournament a bad one adds to the role's displeasure, which past its
+    threshold makes a mutation due. Returns what the server did, role by role, or
+    None on a failure (logged)."""
+    fields = {"degrees": dict(degrees)} if degrees is not None else {}
+    data = await _evolution_post("evolution:reaction", turnId=turn_id, score=score, **fields)
     if data is None:
         return None
     return data.get("applied") or []

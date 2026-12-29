@@ -1,6 +1,15 @@
 from __future__ import annotations
 
 from app.chat_session_shared import *  # noqa: F401,F403 -- see that module's own header
+from app.agent_registry import executors_text
+
+
+def _browser_retry_note() -> str:
+    try:
+        from app.plugins import _rocat_tabs
+        return _rocat_tabs.retry_note()
+    except Exception:  # noqa: BLE001 -- a status must never fail over the browser module
+        return ""
 
 
 class StatusConnMixin:
@@ -39,10 +48,18 @@ class StatusConnMixin:
         network call -- just reads a module-level string) so a change
         reaches the status bar within one tick either direction, not only
         the next time something else happens to trigger a republish."""
+        from app import sw_reach
+        note = _browser_retry_note() if self.turn_pending else ""
+        if note != getattr(self, "_last_browser_note", ""):
+            self._last_browser_note = note
+            asyncio.create_task(self._publish_status())
         current = get_funds_exhausted_reason()
-        if current != self._last_known_funds_exhausted_reason:
-            was_blocked = bool(self._last_known_funds_exhausted_reason)
+        unreachable = sw_reach.unreachable_reason()
+        if current != self._last_known_funds_exhausted_reason or unreachable != self._last_known_unreachable:
+            was_blocked = bool(self._last_known_funds_exhausted_reason or self._last_known_unreachable)
             self._last_known_funds_exhausted_reason = current
+            self._last_known_unreachable = unreachable
+            current = current or unreachable     # the queue goes on only when neither holds it (sw_reach.py)
             asyncio.create_task(self._publish_status())
             # Per explicit instruction (2026-10-15): the transition TO None
             # is what unblocks submit() again -- see funds_blocked_queued_
@@ -54,9 +71,16 @@ class StatusConnMixin:
     def _compute_public_status(self) -> tuple[str, str]:
         kind = self.conn_state.get("kind")
         reason = self.conn_state.get("reason") or ""
+        if kind == "not_logged_in" and getattr(self, "login_blocked_queued_turns", None):
+            n = len(self.login_blocked_queued_turns)
+            return "error", f"{reason} ({n} message{'' if n == 1 else 's'} waiting -- they go on by themselves after you sign in)"
         if kind in ("billing_blocked", "not_logged_in", "auth_failed"):
             return "error", reason
-        if kind in ("restarting", "restart_backoff", "limited", "engine_error"):
+        if kind == "limited":
+            from app.failure_classification import limit_status_text
+            engine = "sw" if getattr(self, "engine_kind", "") == "openai" and getattr(self, "engine_sw", False) else getattr(self, "engine_kind", "")
+            return "recovering", limit_status_text(reason, engine)
+        if kind in ("restarting", "restart_backoff", "engine_error"):
             return "recovering", reason
         # Bug fix (2026-09-16), originally: "при исчерпании баланса на
         # клоде или опенроутере эта информация явно прокидывалась в
@@ -76,10 +100,20 @@ class StatusConnMixin:
         # not just a note riding along on ready/working -- the old
         # ready/working return below would otherwise claim the tab is fine
         # while it's actually refusing every new turn.
+        from app import sw_reach
+        if sw_reach.unreachable_reason():
+            queued_note = f" ({len(self.funds_blocked_queued_turns)} message(s) queued)" if self.funds_blocked_queued_turns else ""
+            return "recovering", f"{sw_reach.UNREACHABLE_TEXT}{queued_note}"
+        if getattr(self, "_topup_waiting", 0):
+            from app.topup_gate import WAITING_TEXT
+            return "recovering", WAITING_TEXT
+        if getattr(self, "_topup_refused_at", 0.0) and time.monotonic() - self._topup_refused_at < 30:
+            from app.topup_gate import REFUSED_TEXT
+            return "ready", REFUSED_TEXT
         funds_reason = get_funds_exhausted_reason()
         if funds_reason:
             queued_note = f" ({len(self.funds_blocked_queued_turns)} message(s) queued)" if self.funds_blocked_queued_turns else ""
-            return "recovering", f"Paused -- the AI provider's balance is exhausted, waiting for it to be topped up ({funds_reason}){queued_note}"
+            return "recovering", f"AI provider balance exhausted ({funds_reason}). Retrying automatically every {API_RETRY_INTERVAL_MS // 1000}s.{queued_note}"
         # Per explicit instruction (2026-09-18): compaction must be visible
         # on the status bar (the yellow "recovering" lamp, same as
         # restarting/restart_backoff/limited above) -- previously silent,
@@ -94,8 +128,29 @@ class StatusConnMixin:
             queued_note = f" ({len(self.compaction_queued_turns)} message(s) queued)" if self.compaction_queued_turns else ""
             return "recovering", f"Compacting conversation, one moment…{queued_note}"
         if self.turn_pending or self._inflight_active():
-            return "working", ""
+            # owner's word 2026-12-28 (PLAN-AKINAKES-AGENTS 1b): the pause after a failed browser attach says the turn
+            # goes on and when the next try is, instead of a silent wait that reads as a refusal
+            return "working", _browser_retry_note()
+        # 2026-12-28, plan PLAN-AKINAKES-AGENTS section 1 (owner): she handed work to an executor (a sub-agent or a
+        # background task, agent_registry), answered, and the tab showed itself free while the work went on. While any
+        # executor of this tab runs, the tab is "working" -- lamp, status bar, remote list, phone -- with who and how long.
+        executors = self._running_executors()
+        if executors:
+            return "working", executors_text(executors)
         return "ready", ""
+
+    def _running_executors(self) -> dict[str, dict[str, Any]]:
+        try:
+            return agent_registry.running(self.workspace_dir, self.tab_id)
+        except Exception:  # noqa: BLE001 -- a status must never fail over the registry file
+            return {}
+
+    def _status_kind(self, state: str) -> str | None:
+        """The "kind" sent with a status: the connection's own, or "executors" when the tab is working only because
+        its executors are (chat.js: no stuck-turn self-heal and no Stop for that -- there is no turn of hers to stop)."""
+        if state == "working" and not (self.turn_pending or self._inflight_active()) and self._running_executors():
+            return "executors"
+        return self.conn_state.get("kind")
     # Messages handed to the CLI whose result has not come back (2026-10-26): turn_pending is cleared by the FIRST result, so a
     # tab that still had queued internal messages (a finished background task, a check) was "ready" -- no Stop button, a tool
     # label left in the status bar -- while the model went on working. The status is "working" while any is in flight, unless
@@ -103,6 +158,7 @@ class StatusConnMixin:
     _inflight_messages: int = 0
     _inflight_since: float = 0.0
     _last_public_state: str | None = None
+    _last_public_reason: str = ""
     INFLIGHT_STALE_S = 45.0
     INFLIGHT_SETTLE_S = 8.0
 
@@ -146,8 +202,9 @@ class StatusConnMixin:
 
     def _publish_status_if_changed(self) -> None:
         try:
-            state, _reason = self._compute_public_status()
-            if state != self._last_public_state:
+            state, reason = self._compute_public_status()
+            # an executor's line ("Executor: ..., 12 min") changes while the state stays "working": sent again too
+            if state != self._last_public_state or (self._status_kind(state) == "executors" and reason != self._last_public_reason):
                 self._last_public_state = state          # at once: two calls in a row must not send the same state twice
                 asyncio.get_running_loop().create_task(self._publish_status())
         except RuntimeError:
@@ -156,6 +213,8 @@ class StatusConnMixin:
     async def _publish_status(self) -> None:
         state, reason = self._compute_public_status()
         self._last_public_state = state
+        self._last_public_reason = reason
+        kind = self._status_kind(state)
         # Per standing instruction ("логи повсеместно"): every status the
         # client is told about is logged here, in ONE place, regardless of
         # which of the several call sites (turn_pending's own setter,
@@ -168,7 +227,8 @@ class StatusConnMixin:
         # from "billing_blocked" even though both publish as state="error",
         # so it can raise a one-time native dialog only for the former (see
         # chat.js's applyCarolineStatus).
-        await self.send({"type": "status", "state": state, "reason": reason, "kind": self.conn_state.get("kind")})
+        await self.send({"type": "status", "state": state, "reason": reason, "kind": kind,
+                         "executors": len(self._running_executors())})
     async def _apply_conn_state(self, kind: str, reason: str | None = None) -> None:
         # Bug fix (2026-09-11), per explicit instruction: used to send one
         # of TWO different wire message types (caroline_status/

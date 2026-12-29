@@ -380,6 +380,10 @@ NARRATION_NETWORK_TIMEOUT_S = 45.0
 # more chances to land a comment.
 NARRATION_FAILURE_RETRY_S = 8.0
 
+# How much earlier than the interval a progress remark is started before the first one of a session has been timed:
+# making one took 15-50 s live (2026-12-28). Then it follows how long the remarks really take (narration_text.py).
+NARRATION_DEFAULT_LEAD_S = 20.0
+
 # Voice narration (2026-10-09), per explicit instruction ("непрерывный диалог, чтобы
 # реплики не накладывались одна на другую, но при этом между ними не было значимых
 # пауз. И чтобы они были осмысленными"): for an sw-mode VOICE turn (TTS or Visual
@@ -573,6 +577,22 @@ RESUMED_ANSWER_MAX_NUDGES = 3
 # alone deliberately: the classifier-refusal explanation and prompt-too-long recovery
 # key off that text.
 ENGINE_ERROR_SUPPRESSED_KINDS = ("authentication_failed", "server_error", "unknown")
+# The CLI's own words in place of a reply (owner's rule: they go to the status bar, never into the dialogue).
+CLI_OWN_TEXT_PATTERN = re.compile(r"^\s*API Error:", re.IGNORECASE)
+IMAGE_REMOVED_PATTERN = re.compile(r"image .{0,80}could not be processed", re.IGNORECASE | re.DOTALL)
+
+
+def cli_own_text(message: Any) -> str | None:
+    """The text of an assistant message the CLI wrote itself (an "API Error: ..." line, or a "<synthetic>" message), else None."""
+    try:
+        text = " ".join(b.text for b in message.content if isinstance(b, TextBlock)).strip()
+    except Exception:  # noqa: BLE001
+        return None
+    if not text:
+        return None
+    if CLI_OWN_TEXT_PATTERN.search(text) or getattr(message, "model", None) == "<synthetic>":
+        return text
+    return None
 RECENT_24H_REFRESH_TIMEOUT_S = 600
 # At most one refresh worker process at a time across every tab.
 _RECENT_24H_REFRESH_SLOT = asyncio.Semaphore(1)
@@ -631,12 +651,6 @@ USER_MESSAGE_MERGE_WINDOW_S = 5.0
 # wasted fast-lane call. Typed messages are left out, they are the ones that come in
 # bursts. False runs the fast lane after the window, as before.
 FAST_LANE_DURING_MERGE_WINDOW = True
-# The memory advisor's block is started inside the merge window too (2026-11-23, _start_memory_ahead): at once for a
-# spoken message, MEMORY_AHEAD_TYPED_DELAY_S after the last one of a typed burst -- typed ones come in bursts, and each
-# new message would cost another advisor call and memory search. The advisor reads the last
-# MEMORY_ADVISOR_DIALOGUE_LINES lines of the dialogue.
-MEMORY_AHEAD_TYPED_DELAY_S = 1.5
-MEMORY_ADVISOR_DIALOGUE_LINES = 6
 # Per explicit instruction (2026-10-10): a compaction loses whatever the
 # model learned and never saved, so an hourly/growth compaction is preceded
 # by a service turn asking it to save first (see _check_forced_compaction).
@@ -1130,7 +1144,9 @@ _ATTACHMENT_PDF_INLINE_CHAR_BUDGET = 40_000
 
 
 def _uploads_dir() -> Path:
-    return Path(WORKSPACE_DIR) / "uploads"
+    from app import tab_profile
+
+    return Path(tab_profile.state_dir(WORKSPACE_DIR)) / "uploads"      # a tab with a profile of its own keeps its own files
 
 
 def _save_attachment_to_uploads(attachment: dict[str, Any]) -> str:
@@ -1397,7 +1413,7 @@ def _gather_recent_usable_lines(session_id: str | None, tab_id: str, workspace_d
     start blind."""
     lines: list[str] = []
     # edition:cut openai transcripts
-    session_ids = [session_id, *(load_tab_session_id(workspace_dir, tab_id, kind) for kind in ("claude", "openai"))]
+    session_ids = [session_id, *(load_tab_session_id(workspace_dir, tab_id, kind) for kind in ("claude", "openai", "sw"))]
     # edition:end
     #ic| session_ids = [session_id, *(load_tab_session_id(workspace_dir, tab_id, kind) for kind in ("claude",))]  # "claude" is the storage key of the tab's session pointer
     paths: list[Path] = []
@@ -1628,9 +1644,24 @@ def current_language_name(tab_id: str) -> str:
     hit = _language_guess_cache.get(tab_id)
     if hit is not None and hit[0] == stamp:
         return hit[1]
-    guess = _language_from_recent_user_messages(tab_id) or "English"
+    guess = _language_from_recent_user_messages(tab_id) or _last_language_of_any_tab() or "English"
     _language_guess_cache[tab_id] = (stamp, guess)
     return guess
+
+
+def _last_language_of_any_tab() -> str | None:
+    """The language the owner was last resolved to write in, on whichever tab. A tab with no language of its own yet and no
+    message of the owner in its record (a restart or an import swapped the workspace; 2026-12-17: her reminders and her
+    "I am back" greeting came out in English for half an hour) speaks the owner's language, not "English"."""
+    try:
+        files = sorted(Path(WORKSPACE_DIR).glob("last-language-*.json"), key=lambda f: f.stat().st_mtime, reverse=True)
+        for f in files:
+            lang = json.loads(f.read_text(encoding="utf-8")).get("lang")
+            if isinstance(lang, str) and lang.strip():
+                return lang.strip()
+    except Exception:  # noqa: BLE001
+        pass
+    return None
 
 
 def _dialogue_stamp(tab_id: str) -> tuple[str, int]:
@@ -1722,7 +1753,8 @@ def refresh_language_in_background(session_id: str | None, tab_id: str) -> None:
 # workspace, not per query() -- re-checked cheaply every call in case the
 # file is ever missing (a fresh install, a cleared workspace).
 _SETTINGS_FILE_NAME = "caroline-settings.json"
-_SETTINGS_FILE_CONTENT = json.dumps({"autoCompactEnabled": True})
+# autoMemoryEnabled: Caroline's memory is her own (Notes), never the CLI's auto-memory -- see app/claude_home.py.
+_SETTINGS_FILE_CONTENT = json.dumps({"autoCompactEnabled": True, "autoMemoryEnabled": False})
 
 # Bug fix (2026-09-14), per explicit instruction: "caroline-browser" is a
 # leftover from the old Node backend (workspace.ts's ensureWorkspace()) --
@@ -1773,8 +1805,9 @@ def clear_tab_disk_state(workspace_dir: str, tab_id: str) -> None:
         except Exception as exc:
             log_event("engine", "clear_tab_delete_session_file_failed", tab_id=tab_id, error=str(exc))
     # edition:cut openai transcripts
-    openai_thread_id = load_tab_session_id(workspace_dir, tab_id, "openai")
-    if openai_thread_id:
+    for openai_thread_id in (load_tab_session_id(workspace_dir, tab_id, "openai"), load_tab_session_id(workspace_dir, tab_id, "sw")):
+        if not openai_thread_id:
+            continue
         try:
             (openai_transcripts_dir(workspace_dir) / f"{openai_thread_id}.jsonl").unlink(missing_ok=True)
         except Exception as exc:
@@ -1933,6 +1966,9 @@ __all__ = [
     'iter_lines_reversed',
     'read_last_context_tokens',
     'CC_CLI_LIMIT_PATTERN',
+    'CLI_OWN_TEXT_PATTERN',
+    'IMAGE_REMOVED_PATTERN',
+    'cli_own_text',
     'CLASSIFIER_REFUSAL_PATTERN',
     'NOT_LOGGED_IN_PATTERN',
     'OVERSIZED_MESSAGE_PATTERN',
@@ -2028,6 +2064,7 @@ __all__ = [
     'NARRATION_GENERATION_RETRY_ATTEMPTS',
     'NARRATION_NETWORK_TIMEOUT_S',
     'NARRATION_FAILURE_RETRY_S',
+    'NARRATION_DEFAULT_LEAD_S',
     'VOICE_NARRATION_TICK_S',
     'VOICE_NARRATION_STALE_REPEAT_WINDOW',
     'VOICE_NARRATION_FILLER_AFTER_S',
@@ -2065,8 +2102,6 @@ __all__ = [
     'COMPACTION_STUCK_TIMEOUT_S',
     'USER_MESSAGE_MERGE_WINDOW_S',
     'FAST_LANE_DURING_MERGE_WINDOW',
-    'MEMORY_AHEAD_TYPED_DELAY_S',
-    'MEMORY_ADVISOR_DIALOGUE_LINES',
     'MEMORY_FLUSH_BEFORE_COMPACTION_TEXT',
     'FORCED_COMPACTION_GROWTH_TOKENS_THRESHOLD',
     'FORCED_COMPACTION_MIN_INTERVAL_MS',

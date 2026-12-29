@@ -27,6 +27,7 @@ import androidx.compose.ui.unit.dp
 import com.partnerssolutions.caroline.companion.ui.theme.CarolineHeader
 import com.partnerssolutions.caroline.companion.data.companion.COMPANION_REQUIRED_PERMISSIONS
 import com.partnerssolutions.caroline.companion.data.companion.CompanionPrefs
+import com.partnerssolutions.caroline.companion.data.companion.SimCards
 import com.partnerssolutions.caroline.companion.data.companion.activateCompanionService
 import com.partnerssolutions.caroline.companion.data.companion.companionPermissionsGranted
 import com.partnerssolutions.caroline.companion.service.CompanionOpsService
@@ -105,6 +106,27 @@ fun CompanionSetupScreen(onBack: () -> Unit) {
                 },
                 modifier = Modifier.fillMaxWidth(),
             )
+            // Two SIMs in one phone (2026-12-17): Caroline sends from either, by its number. Android often does not
+            // know a SIM's number, so each one can be typed here; empty means what Android reports.
+            val sims = remember(enabled) { SimCards.list(context) }
+            if (sims.size > 1) {
+                for (sim in sims) {
+                    var simNumber by remember(sim.subId) { mutableStateOf(CompanionPrefs.simNumber(sim.subId) ?: "") }
+                    OutlinedTextField(
+                        value = simNumber,
+                        onValueChange = {
+                            simNumber = it
+                            CompanionPrefs.setSimNumber(sim.subId, it)
+                        },
+                        label = { Text("SIM ${sim.slot + 1}" + listOfNotNull(sim.carrier ?: sim.name).joinToString("") { " ($it)" }) },
+                        placeholder = { Text(sim.number ?: "") },
+                        supportingText = {
+                            Text(if (sim.defaultSms) "Android sends texts from this SIM by default." else "Number of this SIM.")
+                        },
+                        modifier = Modifier.fillMaxWidth(),
+                    )
+                }
+            }
             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
                 Switch(
                     checked = enabled,

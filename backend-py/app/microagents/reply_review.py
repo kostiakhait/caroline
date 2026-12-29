@@ -66,6 +66,14 @@ REVIEW_RULES_TEXT = (
         "backing up the user's own phone memory, those words are the task's own legitimate vocabulary and must "
         "stay; only strip or rephrase around words that describe the ASSISTANT's internal workings, not the "
         "user's own subject.\n"
+        "This rule ALSO covers a FAILURE of the assistant's own services: error codes and error texts (HTTP 502, "
+        "Bad Gateway, timeout, getaddrinfo), hosts, ports, DNS, proxies, protocols, APIs, 'the memory storage', "
+        "'the server', a microagent or any other part of the assistant, how many times it tried (confirmed live, "
+        "2026-12-21: 'The memory storage answered 502 Bad Gateway three times in a row' reached the user). "
+        "Rewrite it to what the assistant could not do and what that means for the user's task, in plain words "
+        "('I could not look through the older notes just now, so the list may be incomplete'); never drop the fact "
+        "that something was not done, and never say it was done. Technical details of the USER's own subject -- "
+        "their server, site, code, mailbox settings -- are not this and stay exactly as written.\n"
         "This rule ALSO covers raw structured data quoted verbatim -- a JSON object/dict, a key-value blob, "
         "a tool call's literal return value (e.g. {\"ok\": true, \"url\": \"about:blank\", \"cdpPort\": 9900}), "
         "a stack trace, or any other machine-shaped fragment pasted into the reply instead of described in "
@@ -147,7 +155,9 @@ def llm_agents() -> List[M.Agent]:
             # re-seeds the server's genome (evolvable_roles_client.seed_genome).
             # "3" (2026-11-22): the user's own file paths are no longer "internal machinery" --
             # only the assistant's own service files are; re-seeds the genome with that rule.
-            REVIEW, "3",
+            # "4" (2026-12-21): a failure of the assistant's own services is told by what it means for the
+            # user, without codes, addresses or names of its parts.
+            REVIEW, "4",
             "Checks one piece of outbound assistant text for task relevance, absence of internal "
             "implementation details, and human-sounding tone -- rewriting it only if it fails one of those.",
             input_schema=_object({"text": _STRING, "task": _STRING}, required=["text", "task"]),

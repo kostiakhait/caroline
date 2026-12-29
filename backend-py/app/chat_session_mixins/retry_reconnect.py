@@ -1,10 +1,75 @@
 from __future__ import annotations
 
+import time
+
 from app import product_role
 from app.chat_session_shared import *  # noqa: F401,F403 -- see that module's own header
 
 
+LOGIN_PROBE_EVERY_S = 30.0   # while a tab waits for the Claude login: how often `claude auth status` is read afresh
+
+
 class RetryReconnectMixin:
+    # --- held while the login is gone (PLAN-AKINAKES-AGENTS section 1a) ----------------------------------------------
+    def _login_blocked(self) -> bool:
+        return self.conn_state.get("kind") == "not_logged_in" and getattr(self, "engine_kind", "claude") == "claude"
+
+    def _hold_for_login(self, item: dict[str, Any]) -> None:
+        if not item.get("text") and not item.get("attachments"):
+            return
+        held = self.login_blocked_queued_turns
+        if any(h.get("text") == item.get("text") for h in held):
+            return          # the broken turn and its own replay are one message
+        held.append(item)
+        log_event("engine", "turn_held_for_login", tab_id=self.tab_id, count=len(held), is_real_user=item.get("is_real_user"))
+
+    def _hold_broken_turn_for_login(self) -> None:
+        """The turn that just came back "Not logged in": kept with its attachments, not thrown away."""
+        self._hold_for_login({
+            "text": self.pending_user_text, "attachments": list(self.pending_attachments or []),
+            "is_real_user": bool(getattr(self, "pending_is_real_user", False)), "is_voice": bool(self.turn_is_voice),
+            "pending_text": None,
+        })
+
+    async def _check_login_restored(self, force: bool = False) -> bool:
+        """Watchdog tick (and a new message while held): reads the login afresh at most every LOGIN_PROBE_EVERY_S; when
+        it works again, resumes by itself. Returns True when it resumed."""
+        if not self._login_blocked() or self._login_probe_running:
+            return False
+        now = time.monotonic()
+        if not force and now - self._login_probe_at < LOGIN_PROBE_EVERY_S:
+            return False
+        self._login_probe_at = now
+        self._login_probe_running = True
+        try:
+            from app.subscription_mode import invalidate_claude_auth_status, resolve_mode
+            invalidate_claude_auth_status()        # a login done anywhere (Settings, a terminal) is seen, not a cached "no"
+            mode = await resolve_mode(self.workspace_dir, self.tab_id)
+        except Exception as exc:  # noqa: BLE001 -- a probe that fails is tried again next time
+            log_event("engine", "login_probe_failed", tab_id=self.tab_id, error=str(exc))
+            return False
+        finally:
+            self._login_probe_running = False
+        if mode.chat_source == "none" or not self._login_blocked():
+            return False
+        await self._resume_after_login(mode.chat_source)
+        return True
+
+    async def _resume_after_login(self, chat_source: str) -> None:
+        held = self.login_blocked_queued_turns
+        self.login_blocked_queued_turns = []
+        log_event("engine", "login_restored_resuming", tab_id=self.tab_id, chat_source=chat_source, held=len(held))
+        # "restarting" until the first resumed turn's result says "connected"; with nothing held there is no such result
+        if held:
+            await self._apply_conn_state("restarting", "Signed in again -- resuming…")
+        else:
+            await self._apply_conn_state("connected")
+        if self.client:
+            self.force_restart()     # a fresh CLI process reads the new login; the queue below waits for it
+        for item in held:
+            self.submit(item["text"], item.get("attachments") or [], item.get("is_real_user", False), item.get("is_voice", False),
+                        pending_text=item.get("pending_text"))
+
     def _clear_api_retry_timer(self, clear_persisted: bool = True) -> None:
         """`clear_persisted=False` only from dispose(): a retry timer
         cancelled because the PROCESS is tearing down (app closing,
@@ -21,10 +86,27 @@ class RetryReconnectMixin:
         if clear_persisted:
             clear_pending_api_retry(self.workspace_dir, self.tab_id)
     # edition:cut claude-session code no longer reached
+    def _redo_turn_after_image_removed(self) -> None:
+        """The API dropped an image of the conversation and the CLI answered with that instead of a reply: the turn is done again
+        right away (the image is no longer there). Once per ten minutes, so a turn that keeps failing cannot loop."""
+        now = time.monotonic()
+        if now - getattr(self, "_image_redo_at", -1e9) < 600:
+            log_event("engine", "image_removed_redo_skipped", tab_id=self.tab_id)
+            return
+        self._image_redo_at = now
+        is_voice = self.turn_is_voice
+        log_event("engine", "image_removed_redo", tab_id=self.tab_id)
+        self.inject_proactive(
+            "[Internal: your previous reply was lost -- the API could not process an image in the conversation and removed it. "
+            "Do that turn again now.] "
+            f"{CONTINUE_OR_SILENT_NUDGE_TEMPLATE.format(language=current_language_name(self.tab_id))}",
+            is_voice=is_voice,
+        )
+
     def _schedule_api_retry(self, reason: str, is_voice: bool) -> None:
         if self._stopped_by_user("api_retry", reason):
             return
-        if not product_role.self_resume_applies():
+        if not product_role.self_resume_applies(self.tab_id):
             log_event("engine", "api_retry_not_armed_here", tab_id=self.tab_id, reason=reason)
             return
         if self.api_retry_timer:
@@ -95,7 +177,7 @@ class RetryReconnectMixin:
         other than another cap report) comes through."""
         if self._stopped_by_user("one_shot_followup", reason):
             return
-        if not product_role.self_resume_applies():
+        if not product_role.self_resume_applies(self.tab_id):
             log_event("engine", "one_shot_followup_not_armed_here", tab_id=self.tab_id, reason=reason)
             return
         if self.one_shot_followup_timer:
@@ -116,6 +198,11 @@ class RetryReconnectMixin:
                 return
             log_event("engine", "one_shot_followup_firing", tab_id=self.tab_id, reason=reason)
             clear_pending_one_shot_followup(self.workspace_dir, self.tab_id)
+            # The follow-up is a continue-or-silent check like the post-turn one: the work its reply does is checked again when
+            # it ends. Without this the turn that took the task up after the cap was neither a real user turn nor a check reply,
+            # and when it stopped half way (a summary instead of the next step) nothing pushed it on (2026-12-25, live, tab 2:
+            # «Люди Байкала» stood 12 minutes until the owner wrote «Продолжай»).
+            self._awaiting_post_turn_check_reply = True
             self.inject_proactive(
                 f"[Internal: automatic follow-up check -- your previous turn concluded by reporting a usage cap, "
                 f"and this check fires again every 90s until a real reply gets through. The user has not said "

@@ -3,6 +3,7 @@ from __future__ import annotations
 import asyncio
 
 from app.chat_session_shared import *  # noqa: F401,F403 -- see that module's own header
+from app import tab_profile
 from app import compaction_guard
 
 COMPACTION_MODEL = "sonnet"
@@ -73,7 +74,7 @@ class CompactionRecoveryMixin:
         try:
             from app import action_ledger, dialogue_log
 
-            done = action_ledger.checker_note(self.workspace_dir)
+            done = action_ledger.checker_note(tab_profile.state_dir(self.workspace_dir, self.tab_id))
             if done:
                 parts.append(done)
             entries = dialogue_log.select(dialogue_log.read_entries(self.workspace_dir, self.tab_id),

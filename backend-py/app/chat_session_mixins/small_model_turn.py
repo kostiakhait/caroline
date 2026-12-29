@@ -1,12 +1,16 @@
 from __future__ import annotations
 
 from app.chat_session_shared import *  # noqa: F401,F403 -- see that module's own header
+from app import sw_codex
+
+FAST_GATE_MEMORY_WAIT_S = 5.0
 
 
 class SmallModelTurnMixin:
     def _start_small_model_turn(self, text: str, attachments: list[Any], is_real_user: bool, is_voice: bool, suppress_narration: bool = False,
                                 request_text: str | None = None, relay: bool = False) -> None:
         self.small_model_turn_is_real_user = is_real_user
+        self._take_owed_content(is_real_user, new_turn=True)
         # Bug fix (2026-10-28), confirmed live ("вкладка 2, нет нарратора", a typed request answered by sw
         # after the tab switched from claude): submit() hands every sw turn to _route_sw_turn BEFORE it
         # sets current_turn_suppress_narration, so a proactive nudge from the claude days of the tab
@@ -80,6 +84,13 @@ class SmallModelTurnMixin:
         self.small_model_live_dialogue = None
         self.small_model_pending_comments = []
         self._small_model_task = None
+        self._fast_only_turn = False
+        if start_queued_real_turn and self.small_model_queued_real_turns and not sw_codex.small_model(
+                load_chat_mode(self.workspace_dir, self.tab_id)):
+            queued, self.small_model_queued_real_turns = self.small_model_queued_real_turns, []
+            for text, attachments, is_voice in queued:
+                self.submit(text, attachments, True, is_voice)
+            return
         if start_queued_real_turn and self.small_model_queued_real_turns:
             text, attachments, is_voice = self.small_model_queued_real_turns.pop(0)
             log_event("engine", "small_model_queued_real_turn_starting", tab_id=self.tab_id, text_len=len(text), remaining=len(self.small_model_queued_real_turns))
@@ -104,7 +115,9 @@ class SmallModelTurnMixin:
         # _finish_small_model_turn_answered's very end, so narration (and
         # anything else gated on conn_state) is unblocked for the actual
         # DURATION of this fallback's work, not just after it's already over.
-        self._set_conn_state("connected")
+        fast_only = self._fast_only_turn
+        if not fast_only:
+            self._set_conn_state("connected")
         persona = get_persona(self.workspace_dir)
         recent_dialogue_lines = _read_recent_dialogue_lines(
             self.last_saved_session_id, self.tab_id, self.workspace_dir, RECENT_DIALOGUE_WINDOW,
@@ -115,7 +128,9 @@ class SmallModelTurnMixin:
 
         user_language = guess_language_from_text(text) if is_real_user else None
         language = user_language or current_language_name(self.tab_id)
-        history_messages, history_summary = await self._sw_history_context()
+        history_messages, history_summary = (None, None) if fast_only else await self._sw_history_context()
+        if fast_only:
+            self._sw_turn_recorder = None
 
         def on_live_dialogue_update(lines: list[str]) -> None:
             self.small_model_live_dialogue = lines
@@ -179,12 +194,21 @@ class SmallModelTurnMixin:
         task_completed = False
         review_text = text
         try:
-            raw_text, memory_task = text, None
             if is_real_user:
                 # The memory advisor (app/memory_advisor.py): before ANY tier answers, including the fast lane that
-                # answers without tools, the code searches memory when the message implies it -- usually already
-                # done inside the merge window (_start_memory_ahead, 2026-11-23).
-                block, memory_task = await self._memory_block_for_turn(text, recent_dialogue_lines[-MEMORY_ADVISOR_DIALOGUE_LINES:])
+                # answers without tools, the code searches memory when the message implies it.
+                from app.memory_advisor import memory_block
+
+                if fast_only:
+                    # A short wait only: a message that needs a longer look in memory is the engine's, which looks itself.
+                    lookup = asyncio.ensure_future(memory_block(text, recent_dialogue_lines[-6:], self.tab_id))
+                    done, _ = await asyncio.wait({lookup}, timeout=FAST_GATE_MEMORY_WAIT_S)
+                    if not done:
+                        lookup.cancel()
+                        self._fast_lane_declined_to_engine(text, is_voice)
+                        return
+
+                block = lookup.result() if fast_only else await memory_block(text, recent_dialogue_lines[-6:], self.tab_id)
                 if block:
                     text = f"{text}\n\n{block}"
                 self._queue_split_parts()
@@ -194,8 +218,11 @@ class SmallModelTurnMixin:
             # real user questions only, and not with attachments (those need tools).
             if is_real_user and "[The user attached these files" not in text:
                 fast, start_tier, first_remark, first_audio = await self._fast_lane_for_turn(
-                    persona, text, recent_dialogue_lines, language, is_voice, raw_text=raw_text, memory_task=memory_task,
+                    persona, text, recent_dialogue_lines, language, is_voice,
                 )
+                if fast is None and fast_only:
+                    self._fast_lane_declined_to_engine(review_text, is_voice)
+                    return
                 if fast is None and first_remark and self._voice_narration_applies():
                     self._first_voice_remark = first_remark
                     self._first_voice_remark_covers_start = True
@@ -265,6 +292,19 @@ class SmallModelTurnMixin:
             question_text, result["text"], is_voice, translate=translate_answer, write_result=from_cascade,
             task_completed=task_completed, language=user_language,
         )
+    def _fast_lane_declined_to_engine(self, text: str, is_voice: bool) -> None:
+        """The fast lane passed: the message, and whatever came in meanwhile, goes on to the engine in the same order."""
+        queued, self.small_model_queued_real_turns = self.small_model_queued_real_turns, []
+        comments, self.small_model_pending_comments = self.small_model_pending_comments, []
+        self.turn_pending = False
+        self._dr_reset()
+        self._end_small_model_turn(start_queued_real_turn=False)
+        log_event("engine", "fast_gate_to_engine", tab_id=self.tab_id, queued=len(queued) + len(comments))
+        self.submit(text, [], True, is_voice, skip_fast=True)
+        for comment in comments:
+            self.submit(comment, [], not comment.startswith(_SYNTHETIC_TURN_MARKER), is_voice, skip_fast=True)
+        for queued_text, attachments, queued_voice in queued:
+            self.submit(queued_text, attachments, True, queued_voice, skip_fast=True)
     async def _sw_history_context(self) -> tuple[list[dict[str, Any]] | None, str | None]:
         """Phase 2b (2026-10-22, see app/sw_history.py): makes sure this turn's
         session exists, waits for the previous turn's background work (its
@@ -378,7 +418,7 @@ class SmallModelTurnMixin:
                 text = translated
         # Same rule as the SDK path (_translate_wire_visible_text): a reply to an internal message (a finished background
         # task, a check) that only repeats what the user was told a moment ago is not shown.
-        if not silent and not self.small_model_turn_is_real_user and (self._recent_repeat_of(text) or await self._says_nothing_new(text)):
+        if not silent and await self._only_repeats(text, self.small_model_turn_is_real_user):
             silent = True
             log_event("engine", "repeat_reply_suppressed", tab_id=self.tab_id, text=text[:300], engine="sw")
         if not silent:
@@ -394,7 +434,13 @@ class SmallModelTurnMixin:
         asyncio.ensure_future(self._check_permission_guard())
         log_event("engine", "small_model_turn_answered_finishing", tab_id=self.tab_id, text_len=len(text))
         self._reset_voice_narration()
-        persisted_to = _append_small_model_turn_to_session(self.workspace_dir, self.tab_id, self.last_saved_session_id, question_text, text)
+        if self._fast_only_turn:
+            persisted_to = None      # the engine's own session is not written to beside it: it is told with the next message
+            if not silent:
+                self.pending_interim_notes.append(
+                    f'you answered the user\'s message "{question_text[:500]}" yourself, at once: "{text[:1000]}"')
+        else:
+            persisted_to = _append_small_model_turn_to_session(self.workspace_dir, self.tab_id, self.last_saved_session_id, question_text, text)
         if persisted_to:
             self.last_saved_session_id = persisted_to
             if _load_persisted_language(self.tab_id) is None:
@@ -443,4 +489,5 @@ class SmallModelTurnMixin:
         self.consecutive_narration_count = 0
         clear_pending_turn(self.workspace_dir, self.tab_id)
         self.turn_pending = False
+        self._fire_promised_return_check()
         self._end_small_model_turn()

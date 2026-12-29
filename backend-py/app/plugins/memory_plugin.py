@@ -63,6 +63,7 @@ from app.http_tls import ssl_context
 from app.context_cap import truncate
 from app import memory_save_queue
 from app import memory_turns
+from app import sw_reach
 from app.logging_setup import log_event
 from app.memory_topics import DETAIL_STALE_AFTER_S, cached_topic_detail, is_stale, recent_topics, replace_topics, set_current_topic, topic_description, topic_detail_age_s, update_topic
 from app.operations import REGISTRY as OPERATIONS
@@ -157,7 +158,10 @@ async def _post(body: dict[str, Any]) -> dict[str, Any]:
                 break
     except Exception as exc:  # noqa: BLE001 -- logged here, re-raised for the caller to handle as before
         log_event("plugin:memory", "api_call_failed", command=command, reason=f"transport error: {exc}")
+        if isinstance(exc, httpx.TransportError):
+            sw_reach.failed(f"{type(exc).__name__}: {exc}")
         raise
+    sw_reach.status(response.status_code)
     if response.status_code >= 400:
         log_event("plugin:memory", "api_call_failed", command=command, http_status=response.status_code, body=response.text[:500])
         raise SwApiError(f'SquirrelWisdom API HTTP {response.status_code} for command "{command}"')
@@ -309,10 +313,10 @@ async def _open_topup_window() -> bool:
         return False
     _topup_window_shown = True
     try:
-        from app.subscription_mode import create_topup_checkout_url, invalidate_sw_status
-        checkout_url = await create_topup_checkout_url()
+        from app.subscription_mode import invalidate_sw_status
         invalidate_sw_status()  # the balance is about to change on purpose
-        await get_send()({"type": "open_payment", "requestId": uuid.uuid4().hex, "checkoutUrl": checkout_url})
+        # her own form: the user chooses the amount and PayPal or Revolut there, no order is made before that
+        await get_send()({"type": "open_topup", "requestId": uuid.uuid4().hex})
         log_event("plugin:memory", "topup_window_opened")
         return True
     except Exception as exc:
@@ -330,8 +334,8 @@ async def _react_to_status(reply: dict[str, Any]) -> str | None:
         return None
     if status == STATUS_NO_FUNDS_USER:
         if await _open_topup_window():
-            return "I've opened the top-up window for the user -- tell them, and continue once they have topped up."
-        return "The top-up window was already opened for this; point the user to Settings -> Account & Billing."
+            return "I've opened the top-up form for the user -- tell them, and continue once they have topped up."
+        return "The top-up form was already opened for this; point the user to Settings -> Account & Billing."
     if status == STATUS_NO_FUNDS_UPSTREAM:
         reason = (reply.get("error") or {}).get("message") or "the memory service's provider is out of funds"
         if memory_turns.notify_upstream_no_funds(get_tab_id(), reason):

@@ -167,8 +167,9 @@ async def main():
     print(f"code: {len(CODE_CASES) - bad}/{len(CODE_CASES)}")
     if MODE == "code":
         return
-    api_key = await e.get_model_provider_key()
-    ai = e.camerlengo_ai.AI(adapter=e.camerlengo_ai.OpenRouterAdapter(api_key=api_key))
+    ai = await e._model_ai()   # the same access as Caroline's own calls: Camerlengo's proxy, charged to the wallet
+    if ai is None:
+        sys.exit("no model access: not signed in to SquirrelWisdom, or Camerlengo's code not found")
     cfg = e.camerlengo_ai.Config
     if os.environ.get("VERIFIER_MODEL"):
         class cfg:  # noqa: N801 -- stands in for Config with one name changed

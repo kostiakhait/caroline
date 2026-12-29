@@ -32,7 +32,7 @@ _ACCOUNT_DEFAULT = {
     "signal_send_message": "self", "signal_send_file": "self",
     "slack_send_message": "self",
     "messenger_send_message": "self", "messenger_send_file": "self",
-    "ratatosk_send_message": "self",
+    "delta_send_message": "self", "delta_send_file": "self",
     "linkedin_send_message": "owner",   # web_service_channel.DEFAULT_ACCOUNT
     "facebook_post": "owner", "facebook_comment": "owner",
 }

@@ -146,19 +146,23 @@ def test_no_session_is_not_waiting():
     assert not pseudo_tab.is_waiting_on_retry("1", "no-such-reminder")
 
 
-# --- a one-off reminder is always seen --------------------------------------------------------------------------------
+# --- her own one-off reminder: its note is never shown in her place; its session waits for the check of its work ----------
 
-def relay_with_reminder(monkeypatch, *events):
+TEXT = {"type": "sdk_message", "message": {"type": "assistant", "message": {"content": [{"type": "text", "text": "The AAB is uploaded."}]}}}
+
+
+def relay_with_reminder(monkeypatch, *events, fake=None, after=None):
     got = []
 
     class Target:
-        async def deliver_relayed_reply(self, text, task=None, is_voice=False, always=False, reminder=None):
-            got.append((text, always, reminder))
+        async def deliver_relayed_reply(self, text, task=None, is_voice=False, always=False):
+            got.append((text, always))
 
     pseudo_id = pseudo_tab.pseudo_tab_id("7", "reminder-2")
-    monkeypatch.setitem(pseudo_tab._pseudo_sessions, pseudo_id, FakeSession())
+    fake = fake or FakeSession()
+    monkeypatch.setitem(pseudo_tab._pseudo_sessions, pseudo_id, fake)
     pseudo_tab.set_pseudo_turn_always_relay(pseudo_id)
-    pseudo_tab.set_pseudo_turn_reminder(pseudo_id, "Pick up Michelle at 13:00")
+    pseudo_tab.set_pseudo_turn_reminder(pseudo_id, "Continue the release: upload the AAB")
     # Tab 7 is closed: the first tab is told.
     send = pseudo_tab._make_pseudo_session_send("7", pseudo_id, lambda tab: Target() if tab == "1" else None)
 
@@ -166,10 +170,36 @@ def relay_with_reminder(monkeypatch, *events):
         for event in events:
             await send(event)
         await asyncio.sleep(0)
+        if after:
+            after(fake)
+            await asyncio.sleep(0)
+            await asyncio.sleep(0)
 
     asyncio.run(run())
-    return got
+    pseudo_tab._pseudo_turn_reminder.pop(pseudo_id, None)
+    return got, fake
 
 
-def test_a_reminder_whose_turn_said_nothing_still_reaches_the_owner(monkeypatch):
-    assert relay_with_reminder(monkeypatch, RESULT) == [("", True, "Pick up Michelle at 13:00")]
+def test_a_reminder_whose_turn_said_nothing_shows_the_owner_nothing(monkeypatch):
+    """2026-12-27, live: her note to herself ("Continue the preparation...") was shown to the owner as a reminder."""
+    got, fake = relay_with_reminder(monkeypatch, RESULT)
+    assert got == [] and fake.disposed
+
+
+def test_a_reminder_result_reaches_the_first_tab_unlabelled(monkeypatch):
+    got, _ = relay_with_reminder(monkeypatch, TEXT, RESULT)
+    assert got == [("The AAB is uploaded.", True)]
+
+
+def test_a_reminder_session_waits_for_the_check_of_its_work(monkeypatch):
+    """The check runs after the result; the session used to end with the result, and the check died with it."""
+    waiting = FakeSession()
+    waiting._post_turn_verdict_pending = True
+    seen = {}
+
+    def settle(fake):
+        seen["kept"] = not fake.disposed
+        fake.on_post_turn_settled()
+
+    got, fake = relay_with_reminder(monkeypatch, TEXT, RESULT, fake=waiting, after=settle)
+    assert seen["kept"] and fake.disposed and got == [("The AAB is uploaded.", True)]

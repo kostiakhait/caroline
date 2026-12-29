@@ -14,7 +14,7 @@ import httpx
 from app.http_tls import ssl_context
 from app.sw_service_keys_local import REFORCE_KEY
 
-REFORCE_URL = "https://beautysqrl.com"
+REFORCE_URL = "https://squirrelwisdom.com"
 
 
 class ReforceError(Exception):

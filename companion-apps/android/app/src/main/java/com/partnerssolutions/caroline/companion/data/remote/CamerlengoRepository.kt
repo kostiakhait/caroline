@@ -150,6 +150,18 @@ class CamerlengoRepository(private val api: CamerlengoApi = CamerlengoModule.api
         }
     }
 
+    /** Names of the namespaces right under [path] (var:listMine), e.g. every machine under "machines". */
+    suspend fun listMine(path: String = ""): List<String> = timedCall("listMine($path)") {
+        withSession { session ->
+            val response = api.call(VarCommandRequest(command = "var:listMine", session = session, path = path))
+            if (!response.ok) {
+                if (response.reason?.contains("no such variable", ignoreCase = true) == true) return@withSession emptyList<String>()
+                throw CamerlengoException(response.reason ?: "var:listMine failed")
+            }
+            (response.value as? List<*>).orEmpty().mapNotNull { it as? String }
+        }
+    }
+
     suspend fun setMine(path: String, value: Any?) = timedCall("setMine($path)") {
         withSession { session ->
             val response = api.call(VarCommandRequest(command = "var:setMine", session = session, path = path, value = value))

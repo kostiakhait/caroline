@@ -18,7 +18,9 @@ import contextvars
 from typing import Any, Awaitable, Callable
 
 SendFn = Callable[[dict[str, Any]], Awaitable[None]]
-InjectProactiveFn = Callable[[str], bool]
+# (text) or (text, attachments): attachments are {name, mimeType, dataBase64} dicts, e.g. a finished
+# background screenshot's picture (operations._notify_operation_completed).
+InjectProactiveFn = Callable[..., bool]
 CliPidSinkFn = Callable[[int], None]
 PermissionBlockerFn = Callable[[str, "dict[str, Any]"], "str | None"]
 SendActionGuardFn = Callable[[str, "dict[str, Any]"], Awaitable["str | None"]]
@@ -143,8 +145,8 @@ def get_permission_block(tab_id: str | None, tool_name: str = "", args: "dict[st
     return fn(tool_name, args or {}) if fn else None
 
 
-# Tabs whose latest checked send goes out under the assistant's own identity or a persona: an unanswered question of
-# hers does not hold such a send back (2026-11-30).
+# Tabs whose latest checked send is not held by the dialogue guard's pending block: it goes out under the assistant's
+# own identity or a persona (2026-11-30), or the user's yes to its exact text was just verified (2026-12-14).
 _own_send_tabs: set[str] = set()
 
 

@@ -35,7 +35,7 @@ def test_a_status_check_returns_the_result_once_the_operation_finishes(monkeypat
 
     reply, took = asyncio.run(scenario())
     text = reply["content"][0]["text"]
-    assert "'status': 'done'" in text and "'ok'" in text
+    assert text == "ok"   # a finished operation: its result alone (app/tool_output.py)
     assert took < 2.0
 
 
@@ -48,7 +48,7 @@ def test_a_status_check_answers_running_when_the_wait_is_up(monkeypatch):
         op.task.cancel()
         return reply
 
-    assert "'status': 'running'" in asyncio.run(scenario())["content"][0]["text"]
+    assert '"status":"running"' in asyncio.run(scenario())["content"][0]["text"]
 
 
 def test_a_finished_operation_is_answered_at_once(monkeypatch):
@@ -62,4 +62,4 @@ def test_a_finished_operation_is_answered_at_once(monkeypatch):
         return reply, asyncio.get_running_loop().time() - started
 
     reply, took = asyncio.run(scenario())
-    assert "'status': 'done'" in reply["content"][0]["text"] and took < 0.5
+    assert reply["content"][0]["text"] == "ok" and took < 0.5

@@ -7,7 +7,7 @@
 #   runtime/python  runtime/codex  runtime/java  runtime/signal-cli  runtime/ffmpeg  runtime/git
 #   browsers/ (Playwright's Chromium)   art/whisper-model/ (local speech recognition)
 # x86_64 on an Apple Silicon Mac runs under Rosetta. Downloads are kept in $CAROLINE_DOWNLOADS (verified by sha256).
-# A part that is already in place at the right version is left alone.
+# A part that is already in place at the right version is left alone. SKIP_SPEECH_MODEL=1 leaves the speech model out (RoCat).
 set -euo pipefail
 
 [ "$(uname)" = "Darwin" ] || { echo "macOS only"; exit 1; }
@@ -117,8 +117,10 @@ if ! have "$GIT" "$GIT_TAG-$ARCH"; then
   done_ "$GIT" "$GIT_TAG-$ARCH"
 fi
 
-echo "== speech recognition model"
+# SKIP_SPEECH_MODEL=1: the host (RoCat) does not carry the model; local speech recognition is off until it is there
 MODEL="$ROOT/art/whisper-model"
+if [ -z "${SKIP_SPEECH_MODEL:-}" ]; then
+echo "== speech recognition model"
 URL=https://downloader.multi-portal.org/apps/caroline/models/whisper-distil-large-v3.zip
 MSHA=$(curl -sfL --retry 5 "$URL.sha256" | grep -oE '[0-9a-fA-F]{64}' | head -1)
 [ -n "$MSHA" ] || { echo "no checksum for the speech model"; exit 1; }
@@ -126,6 +128,7 @@ if ! have "$MODEL" "$MSHA"; then
   t=$(fetch "$URL" "$MSHA" whisper-distil-large-v3.zip)
   rm -rf "$MODEL"; mkdir -p "$MODEL"; unzip -q "$t" -d "$MODEL"
   done_ "$MODEL" "$MSHA"
+fi
 fi
 
 echo "== check"
@@ -136,5 +139,5 @@ echo "== check"
 # run the way app/signal_channel.py runs it: the bundled java, not the launcher script
 "${RUN[@]}" "$JAVA/bin/java" --enable-native-access=ALL-UNNAMED -classpath "$SIGNAL/lib/*" org.asamk.signal.Main --version
 "${RUN[@]}" "$GIT/bin/git" --version
-[ -f "$MODEL/model.bin" ] && echo "speech model ok"
+[ -z "${SKIP_SPEECH_MODEL:-}" ] && [ -f "$MODEL/model.bin" ] && echo "speech model ok"
 echo "runtime ready in $ROOT ($ARCH)"

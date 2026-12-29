@@ -130,10 +130,10 @@ def charge(session: str, model: str, usage: Any, call_id: str | None = None) -> 
         if balance is not None:
             _known_balance = float(balance)
     log_event("engine", "model_billing_charged", model=model, cost_usd=cost_usd, amount_pia=amount, balance_pia=balance)
-    try:  # what a standing agent or a reminder spends (app/standing_agents.py's one list)
-        from app import standing_agents
+    try:  # what an agent or a reminder spends (app/activity_spend.py's one list)
+        from app import activity_spend
         from app.session_context import get_tab_id
-        standing_agents.note_charge(get_tab_id(), cost_usd, amount)
+        activity_spend.note_charge(get_tab_id(), cost_usd, amount)
     except Exception as exc:  # noqa: BLE001 -- the charge is done; the ledger line must not undo it
         log_event("engine", "activity_spend_note_failed", error=str(exc)[:200])
 

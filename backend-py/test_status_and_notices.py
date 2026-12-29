@@ -143,6 +143,11 @@ def _stub_the_pipeline(session, monkeypatch):
 
 def test_a_repeated_reply_to_an_internal_message_is_dropped_but_a_real_answer_is_not(session, monkeypatch):
     _stub_the_pipeline(session, monkeypatch)
+
+    async def judge(earlier, new):      # reply.repeat.check confirms what the equal words suggest
+        return True
+
+    monkeypatch.setattr("app.microagents.reply_repeat_check.says_nothing_new", judge)
     dl.append(session.workspace_dir, "2", dl.ASSISTANT, SHOWN, dl.SHOWN)
     session.pending_is_real_user = False
     assert run(session._translate_wire_visible_text(_wire(REPEAT))) is None          # the burst of reports of one finished job
@@ -239,14 +244,21 @@ def test_ready_reaches_the_window_after_the_settle(session):
     assert states(session) == ["working", "ready"]
 
 
-def test_a_reminder_is_never_dropped_as_a_repeat_and_is_marked(session, monkeypatch):
+def test_a_reminder_result_is_never_dropped_as_a_repeat(session, monkeypatch):
     """2026-11-27: a reminder's result and a scheduled mail report were dropped as repeats of an earlier message."""
     _stub_the_pipeline(session, monkeypatch)
     dl.append(session.workspace_dir, "2", dl.ASSISTANT, SHOWN, dl.SHOWN)
     run(session.deliver_relayed_reply(REPEAT, task="mail report", always=True))
-    run(session.deliver_relayed_reply("", task="x", always=True, reminder="Pick up Michelle at 13:00"))
     texts = [e["message"]["message"]["content"][0]["text"] for e in session.sent if e.get("type") == "sdk_message"]
-    assert len(texts) == 2 and texts[1].startswith("⏰") and "Michelle" in texts[1]
+    assert len(texts) == 1
+
+
+def test_her_report_is_not_labelled_as_a_reminder_to_the_owner(session, monkeypatch):
+    """2026-12-27: her own reminder is hers; what her turn says is shown as it is, never as "⏰ Reminder: ..."."""
+    _stub_the_pipeline(session, monkeypatch)
+    run(session.deliver_relayed_reply("The AAB is uploaded.", task="Continue the release", always=True))
+    texts = [e["message"]["message"]["content"][0]["text"] for e in session.sent if e.get("type") == "sdk_message"]
+    assert texts == ["The AAB is uploaded."]
 
 
 def test_with_continuous_dialogue_on_a_report_or_reminder_is_spoken(session, monkeypatch):
@@ -284,3 +296,16 @@ def test_a_background_session_does_not_speak_its_own_turn(tmp_path, monkeypatch)
         s.inject_proactive("[a reminder's own turn]")
     run(tell())
     assert turns == [False]
+
+
+def test_a_usage_limit_is_told_in_plain_words_whose_and_until_when(session):
+    session.engine_kind = "openai"
+    session.conn_state = {"kind": "limited", "reason": "Error running remote compact task: You\u2019ve hit your usage limit. Upgrade to "
+                          "Pro (https://chatgpt.com/explore/pro), visit https://chatgpt.com/settings/usage to purchase more credits "
+                          "or try again at 4:28 PM."}
+    state, reason = session._compute_public_status()
+    assert state == "recovering"
+    assert reason.startswith("OpenAI (ChatGPT) subscription usage limit reached until 4:28 PM")
+    session.engine_kind = "claude"
+    session.conn_state = {"kind": "limited", "reason": "You've hit your session limit \u00b7 resets 4pm (Europe/Prague)"}
+    assert session._compute_public_status()[1].startswith("Claude subscription usage limit reached until 4pm (Europe/Prague)")

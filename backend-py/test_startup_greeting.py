@@ -43,3 +43,9 @@ def test_greets_when_the_check_fails(monkeypatch):
     stub(monkeypatch)
     monkeypatch.setattr(dialogue_log, "read_entries", lambda ws, tab: 1 / 0)
     assert main._startup_greeting_wanted("1")
+
+
+def test_silent_when_the_window_is_only_reopened(monkeypatch):
+    stub(monkeypatch, entries=[entry(7200)])
+    monkeypatch.setattr(main, "_PROCESS_STARTED", time.monotonic() - main.GREETING_AFTER_START_S - 1)
+    assert not main._startup_greeting_wanted("1")

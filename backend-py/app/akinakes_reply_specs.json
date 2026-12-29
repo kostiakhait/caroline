@@ -65,7 +65,7 @@
     "description": "Return a project's state: objectives, decisions, assignments.",
     "fields": {"project_id": "the project (its room id)"},
     "replies": [
-      {"payload_type": "result.secretary_ok", "required": ["project_id", "doc_id", "state"]}
+      {"payload_type": "result.secretary_ok", "required": ["project_id", "doc_id", "state"], "when": "you have read the state with your tool project_state_get (call it directly by its name; fields: project_id)"}
     ],
     "blocked": {"payload_type": "result.secretary_error", "reason_field": "reason"}
   },
@@ -73,7 +73,7 @@
     "description": "List the decisions recorded for a bureau.",
     "fields": {"bureau_id": "the bureau (its room id)"},
     "replies": [
-      {"payload_type": "result.secretary_ok", "required": ["bureau_id", "doc_id", "decisions"]}
+      {"payload_type": "result.secretary_ok", "required": ["bureau_id", "doc_id", "decisions"], "when": "you have read the decisions with your tool bureau_list_decisions (call it directly by its name; field: bureau_id); an empty list is a proper answer when none are recorded"}
     ],
     "blocked": {"payload_type": "result.secretary_error", "reason_field": "reason"}
   },
@@ -88,9 +88,9 @@
   },
   "task.create_document": {
     "description": "Create a new document (docx, xlsx, pdf, markdown, html, json or text) with the given sections.",
-    "fields": {"title": "document title", "format": "docx, xlsx, pdf, md, html, json or txt", "sections": "list of section names", "project_id": "the project (its room id), if any", "room_id": "the room to announce it in"},
+    "fields": {"title": "document title", "format": "docx, xlsx, pdf, md, html, json or txt", "sections": "list of sections, each with its title and what its text should say", "project_id": "the room (project, bureau or team id) the document belongs to; the room of the request when left out", "room_id": "the room to announce it in"},
     "replies": [
-      {"payload_type": "result.document_created", "required": ["doc_id", "title"], "when": "the document exists in Document Service (type document, with the sections asked for; for docx, xlsx and pdf its file is rendered and stored too)", "schema": {"type": "object", "properties": {"doc_id": {"type": "string", "minLength": 1}, "title": {"type": "string", "minLength": 1}}, "required": ["doc_id", "title"]}}
+      {"payload_type": "result.document_created", "required": ["doc_id", "title"], "when": "the document exists in Document Service (type document, created in the room given by project_id, with the sections asked for, each with its text written and not only a title; for docx, xlsx and pdf its file is rendered and stored too)", "schema": {"type": "object", "properties": {"doc_id": {"type": "string", "minLength": 1}, "title": {"type": "string", "minLength": 1}}, "required": ["doc_id", "title"]}}
     ],
     "blocked": {"payload_type": "result.document_error", "reason_field": "reason"},
     "echo": ["room_id"]
@@ -158,5 +158,10 @@
       }
     ],
     "echo": ["request_uid"]
-  }
+  },
+  "task.start_experiment_run": {"description": "Start a run of an experiment plan.", "fields": {"plan_doc_id": "the plan document", "parameters": "the run's parameters", "project_id": "the project"}, "replies": [{"payload_type": "result.experiment_run_started", "required": ["run_doc_id", "plan_doc_id"], "when": "the run document was created"}], "blocked": {"payload_type": "result.experiment_error", "reason_field": "reason"}},
+  "task.record_experiment_result": {"description": "Record the result of an experiment run.", "fields": {"run_doc_id": "the run document", "result": "the result text", "success": "true unless the run failed"}, "replies": [{"payload_type": "result.experiment_result_recorded", "required": ["run_doc_id", "success"], "when": "the result is recorded and the run marked done or failed"}], "blocked": {"payload_type": "result.experiment_error", "reason_field": "reason"}},
+  "task.get_experiment_status": {"description": "The status of an experiment run.", "fields": {"run_doc_id": "the run document"}, "replies": [{"payload_type": "result.experiment_status", "required": ["run_doc_id", "status"], "when": "the status is read"}], "blocked": {"payload_type": "result.experiment_error", "reason_field": "reason"}},
+  "query.audit_trail": {"description": "Where the recorded events of a chain are.", "fields": {"chain_id": "the chain"}, "replies": [{"payload_type": "result.audit_trail", "required": ["queried_chain_id", "doc_id"], "when": "the lookup is done; doc_id is empty when nothing was recorded"}]},
+  "task.train": {"description": "Your trainer teaches you something that is yours to keep. kind instruction: a standing rule or a description of your role and how you work -- store it with instruction_add (priority as given, default 3). kind knowledge: a fact or document you should know -- store it with save_info. Store exactly what the content says, nothing else, then say what you stored.", "fields": {"kind": "instruction or knowledge", "content": "what to keep, in the trainer's words", "priority": "1-5, for an instruction"}, "replies": [{"payload_type": "result.trained", "required": ["kind", "stored"], "when": "the lesson is stored with the tool of its kind; stored says what was kept"}], "blocked": {"payload_type": "result.train_refused", "reason_field": "reason"}}
 }

@@ -82,7 +82,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Awaitable, Callable
 
-from app import model_billing, product_role, rung_advice, session_context, skills, sw_tier_stats, tool_groups
+from app import model_billing, product_role, rung_advice, session_context, skills, sw_tier_stats, tab_profile, tool_groups
 from app.durability import load_tab_continuity_archive
 from app.logging_setup import log_event
 from app.model_key_provisioning import get_model_provider_key
@@ -94,7 +94,7 @@ from app.instruction_memory import instruction_memory_system_prompt_clause
 from app.working_memory import load_working_memory, working_memory_system_prompt_clause
 from app.memory_topics import memory_topics_system_prompt_clause
 from app.untrusted_text import web_pages_text
-from app.plugins.loader import PluginTool, discover_plugins, missing_required, to_openai_tool_def
+from app.plugins.loader import PluginTool, discover_plugins, explain_missing_parameter, to_openai_tool_def
 from app.plugins.sw_api import CAROLINE_SW_KEY, _post_json, clear_funds_exhausted, mark_funds_exhausted
 from app import policies
 from app.policies import (
@@ -190,6 +190,8 @@ def _resolve_camerlengo_dir() -> Path | None:
         return _DEV_TREE_CAMERLENGO_DIR
     return None
 
+
+from app import aux_models as _aux_models
 
 camerlengo_ai: Any = None
 _camerlengo_dir = _resolve_camerlengo_dir()
@@ -614,7 +616,7 @@ async def _resolve_agentic_with_watchdog(
             if stalled_for > STALL_TIMEOUT_S:
                 attempt_cancel.set()
                 raise _TurnStalled(stalled_for, "stall")
-            if now - started > ABSOLUTE_TURN_TIMEOUT_S and product_role.turn_ceiling_applies():
+            if now - started > ABSOLUTE_TURN_TIMEOUT_S and product_role.turn_ceiling_applies(session_context.get_tab_id()):
                 tracker.cancelled.set()
                 attempt_cancel.set()
                 raise _TurnStalled(now - started, "absolute")
@@ -645,9 +647,11 @@ def _persona_system_message(persona: Persona) -> str:
     else:
         agreement = "Use grammatical forms matching your stated gender when replying in a language that grammatically marks gender."
     bio_line = persona.biography or persona.bio
-    role = product_role.role_text()  # opt-in (app/product_role.py): a host of one product gives her role there instead of "personal assistant"
+    role = product_role.role_text(session_context.get_tab_id())  # opt-in (app/product_role.py): a host of one product gives her role there instead of "personal assistant"
     if role:
         return f"You are {persona.name}, {persona.age}, {persona.gender}.\n{agreement}\n{role}"
+    if not product_role.secretary_duties_apply(session_context.get_tab_id()):
+        return f"You are {persona.name}, {persona.age}, {persona.gender}, the programmer of the user's Ferret games.\n{agreement}"
     return (
         f"You are {persona.name}, {persona.age}, {persona.gender}. {persona.bio}\n"
         f"{bio_line}\n"
@@ -1007,6 +1011,10 @@ def _check_soft_repeat_loop(tool_name: str, history: list[str], ai: Any, cfg: An
 # sources (url, title, excerpt) and a reply without a single source is then known not to
 # be grounded; the sources themselves go to the main model, not only another model's
 # retelling of them; and a failure is reported as a failure.
+#
+# How many pages, how much of each and how long to wait is decided for every search by the microagent search.plan, by the
+# importance of the task and the time there is (owner's order 2026-12-29: "5 results does not do"). The figures below are
+# only what a search runs with when that microagent could not be had.
 WEB_SEARCH_ENGINE = "exa"
 WEB_SEARCH_MAX_RESULTS = 5
 WEB_SEARCH_TIMEOUT_S = 40.0
@@ -1181,24 +1189,25 @@ async def prewarm_model_access() -> None:
         await get_model_provider_key()
 
 
-def _web_search_once(question: str, ai: Any, cfg: Any) -> tuple[str, list[dict[str, Any]]]:
+def _web_search_once(question: str, ai: Any, cfg: Any, results: int = WEB_SEARCH_MAX_RESULTS,
+                     timeout_s: float = WEB_SEARCH_TIMEOUT_S) -> tuple[str, list[dict[str, Any]]]:
     """(the search model's answer, the pages it was given). Raises on any API failure."""
     search_messages = [
         {"role": "system", "content": _WEB_SEARCH_SYSTEM.format(today=time.strftime("%A, %Y-%m-%d"))},
         {"role": "user", "content": question},
     ]
-    search_plugins = [{"id": "web", "engine": WEB_SEARCH_ENGINE, "max_results": WEB_SEARCH_MAX_RESULTS}]
+    search_plugins = [{"id": "web", "engine": WEB_SEARCH_ENGINE, "max_results": results}]
     if isinstance(ai.adapter, _SquirrelWisdomStepAdapter):
         via_server = ai.adapter._resolve(
             model=cfg.AI_MODEL_SMALL, messages=search_messages, max_tokens=1200, reasoning=WEB_SEARCH_REASONING,
-            plugins=search_plugins, timeout=WEB_SEARCH_TIMEOUT_S,
+            plugins=search_plugins, timeout=timeout_s,
         ).choices[0].message
         found = [a.get("url_citation") or {} for a in (via_server.annotations or []) if isinstance(a, dict) and a.get("type") == "url_citation"]
         return str(via_server.content or "").strip(), [s for s in found if s.get("url")]
     charging = isinstance(ai.adapter, model_billing.ChargingAdapter)
     if charging:
         model_billing.ensure_funds(ai.adapter.session)
-    response = ai.adapter.client.with_options(timeout=WEB_SEARCH_TIMEOUT_S, max_retries=0).chat.completions.create(
+    response = ai.adapter.client.with_options(timeout=timeout_s, max_retries=0).chat.completions.create(
         model=cfg.AI_MODEL_SMALL,
         messages=[
             {"role": "system", "content": _WEB_SEARCH_SYSTEM.format(today=time.strftime("%A, %Y-%m-%d"))},
@@ -1206,7 +1215,7 @@ def _web_search_once(question: str, ai: Any, cfg: Any) -> tuple[str, list[dict[s
         ],
         max_tokens=1200,
         extra_body={
-            "plugins": [{"id": "web", "engine": WEB_SEARCH_ENGINE, "max_results": WEB_SEARCH_MAX_RESULTS}],
+            "plugins": search_plugins,
             "reasoning": WEB_SEARCH_REASONING,
             "usage": {"include": True},
         },
@@ -1218,17 +1227,46 @@ def _web_search_once(question: str, ai: Any, cfg: Any) -> tuple[str, list[dict[s
     return str(message.get("content") or "").strip(), [s for s in sources if s.get("url")]
 
 
-def _run_web_search_tool(name: str, args: dict[str, Any], ai: Any, cfg: Any) -> str:
+def _search_plan(question: str, tracker: "_TurnTracker | None", main_loop: asyncio.AbstractEventLoop | None) -> tuple[int, int, float]:
+    """(pages, characters of each, seconds) for this search, as search.plan decided by the task's importance and time; the
+    fallback figures when it could not be had."""
+    fallback = (WEB_SEARCH_MAX_RESULTS, WEB_SEARCH_EXCERPT_CHARS, WEB_SEARCH_TIMEOUT_S)
+    if main_loop is None:
+        return fallback
+    from app.microagents.search_plan import SEARCH_PLAN
+    from app.plugins.voice_api import _run_local_microagent
+
+    started = time.monotonic()
+    try:
+        result = asyncio.run_coroutine_threadsafe(_run_local_microagent(SEARCH_PLAN, "app.microagents.search_plan", {
+            "question": question, "task": (tracker.task_text if tracker is not None else "") or "",
+            "voice": bool(tracker is not None and tracker.is_voice)}), main_loop).result()
+    except Exception as exc:  # noqa: BLE001 -- the search itself goes on with the fallback figures
+        log_event("engine", "search_plan_failed", error=f"{type(exc).__name__}: {exc}"[:300])
+        return fallback
+    output = (result or {}).get("output") if (result or {}).get("status") == "ok" else None
+    if not isinstance(output, dict):
+        log_event("engine", "search_plan_failed", error=str((result or {}).get("error") or "no result")[:300])
+        return fallback
+    plan = (int(output["results"]), int(output["excerpt_chars"]), float(output["timeout_s"]))
+    log_event("engine", "search_plan", results=plan[0], excerpt_chars=plan[1], timeout_s=plan[2], why=str(output.get("why") or "")[:300],
+              ms=int((time.monotonic() - started) * 1000))
+    return plan
+
+
+def _run_web_search_tool(name: str, args: dict[str, Any], ai: Any, cfg: Any, tracker: "_TurnTracker | None" = None,
+                         main_loop: asyncio.AbstractEventLoop | None = None) -> str:
     question = str(args.get("question") or "").strip()
     if not question:
         return "ERROR: 'question' is required."
+    results, excerpt_chars, timeout_s = _search_plan(question, tracker, main_loop)
     # One retry, as before (2026-10-03: the first online call sometimes comes back empty
     # while an identical immediate retry succeeds).
     reason = "no result"
     for attempt in (1, 2):
         started = time.monotonic()
         try:
-            answer, sources = _web_search_once(question, ai, cfg)
+            answer, sources = _web_search_once(question, ai, cfg, results, timeout_s)
         except Exception as exc:  # noqa: BLE001 -- a failed search is a tool result, not a turn-ending error
             reason = f"{type(exc).__name__}: {exc}"[:300]
             log_event("engine", "small_model_web_search_failed", attempt=attempt, error=reason,
@@ -1241,7 +1279,7 @@ def _run_web_search_tool(name: str, args: dict[str, Any], ai: Any, cfg: Any) -> 
             continue
         lines = []
         for index, source in enumerate(sources, 1):
-            excerpt = " ".join(str(source.get("content") or "").split())[:WEB_SEARCH_EXCERPT_CHARS]
+            excerpt = " ".join(str(source.get("content") or "").split())[:excerpt_chars]
             lines.append(f"{index}. {source.get('title') or '(untitled)'} -- {source['url']}" + (f"\n   {excerpt}" if excerpt else ""))
         if answer:
             lines.append("Summary by the search model (it read the same pages; where it differs from them, trust the pages):\n" + answer)
@@ -1313,6 +1351,8 @@ class _TurnTracker:
     # The task as the changing-action check reads it (the formalized request, else the
     # user's words) and the latest calls of the turn, for the same check.
     task_text: str = ""
+    # A spoken turn: the owner waits for the answer in a conversation (search.plan weighs the time by it).
+    is_voice: bool = False
     recent_calls: list[str] = field(default_factory=list)
     # Every call of the turn with its whole result, for sw.result.facts (2026-10-31): recent_calls cuts each
     # result to 200 chars, and a document_get showed the id and title but not the text the facts came from.
@@ -1447,7 +1487,7 @@ async def _run_parallel_stage(
                             f"Branch of step {step_index} (\"{step}\"), attempt {attempt}:\n" + ("\n".join(calls) or "  (no tools were called)")
                         )
                         return True, text.strip()
-                    last_error = "empty reply"
+                    last_error = f"unusable reply ({_unusable_reason(text)}): {text[:1000]!r}"
                 except _FundsExhaustedGivingUp:
                     raise
                 except Exception as exc:  # noqa: BLE001 -- a failed branch is a result, not a turn-ending error
@@ -1537,8 +1577,8 @@ def _with_groups(executor_fn: Callable[[str, dict[str, Any]], str], registry: "T
         if name == tool_groups.DESCRIBE_TOOL:
             return tool_groups.describe_tool_text(registry.plugins, str(args.get("name") or ""))
         if name == tool_groups.CALL_TOOL:
-            real, inner = tool_groups.unwrap_call(name, args)
-            refusal = tool_groups.refusal_for_call(registry.plugins, real, args.get("args") if args.get("args") is not None else {})
+            real, inner = tool_groups.call_parts(args)
+            refusal = tool_groups.refusal_for_call(registry.plugins, real, inner)
             if refusal:
                 return f"ERROR: {refusal}"
             return executor_fn(real, inner)
@@ -1547,7 +1587,7 @@ def _with_groups(executor_fn: Callable[[str, dict[str, Any]], str], registry: "T
     return run
 
 
-def build_tool_registry() -> ToolRegistry:
+def build_tool_registry(tab_id: str | None = None) -> ToolRegistry:
     """Every tool every plugin exposes, in OpenAI/Camerlengo format -- per
     explicit instruction, tools are fully shared between this path and the
     SDK path, not a curated subset; see to_openai_tool_def()'s own doc
@@ -1561,13 +1601,13 @@ def build_tool_registry() -> ToolRegistry:
     Confirmed live as the actual cause of a placeholder note being left
     behind while the model told the user it was "preparing" the real one."""
     # Opt-in (the Ferret editor host sets CAROLINE_NO_NATIVE_TOOLS=1; nothing sets it elsewhere): no web search of its own -- only the tools the loaded plugins hand it.
-    _web_search_defs = [] if os.environ.get("CAROLINE_NO_NATIVE_TOOLS") == "1" else list(_WEB_SEARCH_TOOL_DEFS)
+    _web_search_defs = [] if tab_profile.no_native_tools(tab_id) else list(_WEB_SEARCH_TOOL_DEFS)
     tool_defs: list[dict[str, Any]] = list(_OPERATIONS_TOOL_DEFS) + list(_PLAN_TOOL_DEFS) + list(_STAGE_TOOL_DEFS) + _web_search_defs
     lookup: dict[str, tuple[str, PluginTool]] = {}
     tool_instructions: dict[str, str] = {}
     own_plugins: list[dict[str, Any]] = []
     plugins_left: list[Any] = []
-    for plugin in discover_plugins():
+    for plugin in discover_plugins(tab_id):
         plugin_tools_for_summary = []
         allowed = [t for t in plugin.tools if t.name not in _DISALLOWED_TOOL_NAMES]
         plugins_left.append(dataclasses.replace(plugin, tools=allowed))
@@ -1702,8 +1742,8 @@ def _make_executor_fn(
         if on_tool_start is not None:
             try:
                 on_tool_start(name, args)
-            except Exception:  # noqa: BLE001
-                pass
+            except Exception as exc:  # noqa: BLE001
+                log_event("engine", "small_model_on_tool_start_failed", tab_id=tab_id, tool=name, error=str(exc)[:300], error_type=type(exc).__name__)
         if count > REPEATED_CALL_LIMIT:
             log_event("engine", "small_model_repeated_call_detected", tab_id=tab_id, tool=name, args=args, count=count)
             raise NeedsEscalation(f"tool '{name}' called with identical arguments {count} times in a row -- likely a stuck loop")
@@ -1725,7 +1765,7 @@ def _make_executor_fn(
             # executor_fn off the main loop) -- a plain blocking call here is correct,
             # same as _run_plan_tool, no main-loop hop needed (unlike dispatch()'d
             # plugin tools below, which need the main loop for session_context/Operation).
-            return _run_web_search_tool(name, args, ai, cfg)
+            return _run_web_search_tool(name, args, ai, cfg, parent_tracker or tracker, main_loop)
 
         if name in _OPERATIONS_TOOL_NAMES:
             return asyncio.run_coroutine_threadsafe(
@@ -1776,18 +1816,9 @@ def _make_executor_fn(
             # Waits for the real outcome (see dispatch()'s wait_to_end): this
             # thread blocks on the result anyway, and a "running" answer only
             # handed the model an internal operation to narrate to the user.
-            return await dispatch(plugin_name, plugin_tool.name, plugin_tool.handler, args, wait_to_end=True)
+            return await dispatch(plugin_name, plugin_tool.name, plugin_tool.handler, args, wait_to_end=True, plugin_tool=plugin_tool)
 
-        # A required argument the model left out (2026-10-29): the handler used to fail on it with a
-        # bare KeyError -- the model was told only "'text'" (app_browser_find) or "'label'"
-        # (open_app_browser), four and two times today, and could not tell what was wrong.
-        missing = missing_required(plugin_tool, args)
-        if missing:
-            log_event("engine", "small_model_tool_missing_args", tab_id=tab_id, tool=name, missing=missing)
-            envelope = {"operation_id": "", "status": "error",
-                        "error": f"{name} was called without its required argument(s) {', '.join(missing)}; call it again with them."}
-        else:
-            envelope = asyncio.run_coroutine_threadsafe(_run(), main_loop).result()
+        envelope = explain_missing_parameter(asyncio.run_coroutine_threadsafe(_run(), main_loop).result(), plugin_tool, args)
         log_event("engine", "small_model_tool_result", tab_id=tab_id, tool=name, status=envelope.get("status"))
         note = f"\n{envelope['memory_note']}" if envelope.get("memory_note") else ""
         if envelope.get("status") == "error":
@@ -1878,14 +1909,26 @@ _CLAUDE_ATTEMPT_QUESTION_RULE = (
     "something over is finished once answered, saved or discussed in words: a reply that does no further work "
     "is OK, and a reply that does MORE than was asked (sends or drafts a message nobody asked for, takes up other "
     "tasks) is not. A task that is blocked outside the assistant's reach (a service down, a usage cap) and says so "
-    "plainly is OK as it stands too. A reply that says something could not be found, opened or reached is NOT "
+    "plainly is OK as it stands too, when the facts above show the block. A reply that says something could not be found, opened or reached is NOT "
     "finished when the facts above show only a fetch or search that was refused or failed (an HTTP error, a robot "
     "check, an empty page, a timeout) and no attempt to look in the user's browser (open_app_browser, "
     "app_browser_navigate): a refused automated request does not show the thing is absent. Escalate it. "
     "Likewise a reply that says something cannot be done because the assistant's own tools have no function for it "
     "(\"my tools for X have no way to ...\") is NOT finished when the facts above show no attempt to do it through the "
     "service itself -- its web interface in the user's browser (open_app_browser, app_browser_navigate), its help or "
-    "API, other tools: a missing tool does not show the service cannot do it. Escalate it."
+    "API, other tools: a missing tool does not show the service cannot do it. Escalate it. "
+    "AN EXCUSE INSTEAD OF THE ACTION IS FORBIDDEN: a reply that explains why the work was not done -- that the assistant "
+    "cannot confirm or verify something, has no fresh information, does not know, could not, \"there was nothing to "
+    "go on\" -- is NOT finished when the facts above do not show the attempt itself. The task is the work, not a "
+    "statement that its result is unknown or a reason for not doing it. Only a failure the facts above show (the tool "
+    "that does the work was called and returned an error, a service down, a usage cap) makes such a reply finished; "
+    "an excuse the facts do not back is never OK. Escalate it. "
+    # Owner's rule 2026-12-28 (PLAN-AKINAKES-AGENTS 1g): any task not blocked by an unsolvable problem is carried to its end.
+    "THE OWNER'S RULE: a task is blocked ONLY by (1) a decision or a secret only the user can give, (2) a usage cap or a "
+    "service that is down, (3) an action with legal or money consequences that was not permitted. Anything else goes on. "
+    "So a reply that reports a finished step and lists the steps still to do, or asks which of them to do first, or asks "
+    "what the request, the plan or the user's earlier words already settle, is NOT finished even when tool calls were "
+    "made: escalate it and name the next step."
 )
 
 
@@ -2292,6 +2335,20 @@ def _usable(text: str) -> bool:
             and not looks_like_formalizer_output(text))
 
 
+def _unusable_reason(text: str) -> str:
+    """Why _usable(text) is False, for the log -- the same checks in the same order."""
+    from app.sw_request_spec import looks_like_formalizer_output
+
+    infra = _is_silent_infra_failure(text)
+    if infra:
+        return infra
+    if ESCALATION_SENTINEL in text:
+        return "contains the escalation sentinel"
+    if looks_like_formalizer_output(text):
+        return "looks like the request formalizer's output, not an answer"
+    return "usable"
+
+
 VERIFIER_OK = "OK"
 VERIFIER_FINAL_TAG = "final"
 # A cheaper model asked first, with the same prompt (None: off, as shipped). It can only
@@ -2363,6 +2420,7 @@ CLAUDE_ATTEMPT_VERDICT_TIMEOUT_S = 60.0
 
 async def verify_claude_attempt(
     user_text: str, candidate_text: str, trace: list[str], can_escalate: bool, tab_id: str, recent_dialogue: str = "",
+    model: str | None = None, can_retry: bool = False,
 ) -> tuple[str, str]:
     """The same verifier a cascade tier's answer goes through (run_verifier/verify_candidate in
     run_small_model_turn), asked about one attempt of a Claude tab's model ladder
@@ -2372,10 +2430,22 @@ async def verify_claude_attempt(
     no answer, an error or a timeout all mean "done", exactly as the cascade's own verifier
     falls back to its candidate. The reply is never rewritten here; a correction found by the
     verifier is a reason to escalate, not text to send."""
+    action, note, _certain = await verify_claude_attempt_certain(
+        user_text, candidate_text, trace, can_escalate, tab_id, recent_dialogue, model, can_retry)
+    return action, note
+
+
+async def verify_claude_attempt_certain(
+    user_text: str, candidate_text: str, trace: list[str], can_escalate: bool, tab_id: str, recent_dialogue: str = "",
+    model: str | None = None, can_retry: bool = False,
+) -> tuple[str, str, bool]:
+    """verify_claude_attempt, and whether the verifier itself said the work is finished (True only for its explicit OK:
+    no key, no answer, an error, a timeout or an unreadable reply are "done" too, but nobody judged the work done). What
+    ends the task's own things (her working tabs, 2026-12-25) waits for the certain "done"."""
     try:
         ai = await _model_ai()
         if ai is None:
-            return "done", ""
+            return "done", "", False
         cfg = camerlengo_ai.Config
         tracker = _TurnTracker()
         messages: list[dict[str, Any]] = [
@@ -2383,7 +2453,7 @@ async def verify_claude_attempt(
             {"role": "user", "content": user_text or "(no text)"},
             {"role": "assistant", "content": candidate_text or "(no answer was produced)"},
             {"role": "user", "content": _build_verification_prompt(
-                tracker, candidate_text, can_escalate, trace, False, False, "", claude_attempt=True,
+                tracker, candidate_text, can_escalate, trace, False, can_retry, "", claude_attempt=True,
                 recent_dialogue=recent_dialogue,
             )},
         ]
@@ -2396,9 +2466,10 @@ async def verify_claude_attempt(
 
         reply = await asyncio.wait_for(_call_with_funds_wait(
             lambda: _hedged_verifier_call(lambda: _resolve_agentic_with_watchdog(
-                ai, tracker, messages=messages, tool_defs=None, executor_fn=executor_fn, model=cfg.AI_MODEL_MINI,
+                ai, tracker, messages=messages, tool_defs=None, executor_fn=executor_fn, model=model or cfg.AI_MODEL_MINI,
                 max_iterations=MAX_ITERATIONS, on_progress=lambda _evt: None, get_new_messages=lambda: None,
-                transforms=DISABLE_MIDDLE_OUT, reasoning=VERIFIER_REASONING_EFFORT, on_usage=on_usage, app="caroline",
+                # a model of its own (SW on Codex) runs with the provider's reasoning default, as it was tested
+                transforms=DISABLE_MIDDLE_OUT, reasoning=None if model else VERIFIER_REASONING_EFFORT, on_usage=on_usage, app="caroline",
                 usage_extra={"purpose": "claude_ladder_verifier"},
             ), tab_id),
             tab_id, lambda _line: None,
@@ -2407,16 +2478,19 @@ async def verify_claude_attempt(
         raise
     except Exception as exc:  # noqa: BLE001 -- the verdict is advice; the reply must still go out
         log_event("engine", "claude_ladder_verifier_failed", tab_id=tab_id, error=str(exc)[:200], error_type=type(exc).__name__)
-        return "done", ""
-    return read_claude_attempt_verdict(reply, can_escalate)
+        return "done", "", False
+    action, note = read_claude_attempt_verdict(reply, can_escalate, can_retry)
+    return action, note, action == "done" and bool(_VERIFIER_OK.match((reply or "").strip()))
 
 
-def read_claude_attempt_verdict(reply: str, can_escalate: bool) -> tuple[str, str]:
+def read_claude_attempt_verdict(reply: str, can_escalate: bool, can_retry: bool = False) -> tuple[str, str]:
     """(action, note) for the verifier's reply -- see verify_claude_attempt. An unreadable or
     empty reply is "done"."""
     stripped = (reply or "").strip()
     if not stripped or _VERIFIER_OK.match(stripped):
         return "done", ""
+    if can_retry and RETRY_SENTINEL in stripped:     # the same model, told what is missing, is likely to finish it: cheaper than a rung up
+        return "retry", stripped.replace(RETRY_SENTINEL, "").strip()[:300]
     if can_escalate and ESCALATION_SENTINEL in stripped:
         return "up", stripped.replace(ESCALATION_SENTINEL, "").strip()[:300]
     if can_escalate and _VERIFIER_FINAL.search(stripped):
@@ -2480,9 +2554,12 @@ async def verify_delivery(user_text: str, trace: list[str], delivered: str, tab_
 
         reply = await asyncio.wait_for(_call_with_funds_wait(
             lambda: _hedged_verifier_call(lambda: _resolve_agentic_with_watchdog(
-                ai, tracker, messages=messages, tool_defs=None, executor_fn=executor_fn, model=cfg.AI_MODEL_MINI,
+                ai, tracker, messages=messages, tool_defs=None, executor_fn=executor_fn,
+                model=_aux_models.verifier() or cfg.AI_MODEL_MINI,
                 max_iterations=MAX_ITERATIONS, on_progress=lambda _evt: None, get_new_messages=lambda: None,
-                transforms=DISABLE_MIDDLE_OUT, reasoning=VERIFIER_REASONING_EFFORT, on_usage=on_usage, app="caroline",
+                # the auxiliary model runs with the provider's reasoning default, as it was tested (app/aux_models.py)
+                transforms=DISABLE_MIDDLE_OUT, reasoning=None if _aux_models.verifier() else VERIFIER_REASONING_EFFORT,
+                on_usage=on_usage, app="caroline",
                 usage_extra={"purpose": "delivery_report_verifier"},
             ), tab_id),
             tab_id, lambda _line: None,
@@ -2579,18 +2656,25 @@ TRACE_OLD_LINE_CHARS = 650
 
 
 def _trace_line(name: Any, args_json: str, result: Any) -> str:
-    return f"- {name}({args_json}) -> {str(result)[:TRACE_RESULT_CHARS]}"
+    # A web_search result is kept whole: search.plan may take many pages, and the verifier shown a stub of them escalated a
+    # correct answer (2026-10-11, above).
+    text = str(result) if name in _WEB_SEARCH_TOOL_NAMES else str(result)[:TRACE_RESULT_CHARS]
+    return f"- {name}({args_json}) -> {text}"
 
 
 def _trace_text(lines: list[str], limit: int) -> str:
     """The last `limit` trace lines: the newest whole, older ones cut once the budget is spent."""
     kept: list[str] = []
     spent = 0
+    # Never dropped silently (2026-12-14): whoever reads this is told the earlier calls exist.
+    omitted = len(lines) - limit
     for line in reversed(lines[-limit:]):
         if spent + len(line) > TRACE_BUDGET_CHARS and len(line) > TRACE_OLD_LINE_CHARS:
             line = line[:TRACE_OLD_LINE_CHARS] + " ..."
         spent += len(line)
         kept.append(line)
+    if omitted > 0:
+        kept.append(f"- ({omitted} earlier tool calls of this request were made before these; not shown here)")
     return "\n".join(reversed(kept))
 
 
@@ -3331,6 +3415,7 @@ def answer_is_in_language(text: str, language: str) -> bool:
 
 async def try_fast_answer(
     workspace_dir: str, persona: Persona, user_text: str, recent_dialogue_lines: list[str], language: str, is_voice: bool,
+    tab_id: str | None = None,
 ) -> tuple[str | None, int | None, str | None]:
     """(answer, None, None) when the fast lane answered; (None, start tier, first
     remark) when it declined -- the tier is 1 for a COMPLEX request, else 0, for
@@ -3344,7 +3429,7 @@ async def try_fast_answer(
     a separate complexity estimator before that; the gate's weak model sent clearly
     multi-step tasks (find an email, summarize it, reply) to the weakest tier, which
     failed them. The fast model was benchmarked best at exactly this decision."""
-    if not FAST_LANE_ENABLED or not product_role.fast_lane_applies() or camerlengo_ai is None:
+    if not FAST_LANE_ENABLED or not product_role.fast_lane_applies(tab_id) or camerlengo_ai is None:
         return None, None, None
     started = time.monotonic()
     try:
@@ -3409,9 +3494,9 @@ async def resolve_narration_prompt(prompt: str, model: str | None = None, reason
 
 async def draft_narration_remark(
     task: str, facts: str, already_said: list[str], language: str, gender: str | None = None, addressee_gender: str | None = None,
-    repeat_window: int | None = None,
+    repeat_window: int | None = None, model: str | None = None,
 ) -> str | None:
-    """One narration remark by NARRATOR_MODEL. Same contract as
+    """One narration remark by NARRATOR_MODEL (or `model`: SW on Codex has a narrator of its own, app/sw_codex.py). Same contract as
     generate_progress_comment_direct: the remark, "" for nothing new, None on failure.
 
     There used to be a cheaper first-draft model (gemini-2.5-flash-lite) tried before
@@ -3421,11 +3506,14 @@ async def draft_narration_remark(
     gpt-5-nano announced the work finished and slipped into Ukrainian)."""
     from app.plugins.voice_api import generate_progress_comment_direct
 
+    import functools
+
+    resolve = functools.partial(resolve_narration_prompt, model=model) if model else resolve_narration_prompt
     remark = await generate_progress_comment_direct(
-        task, facts, already_said, language, resolve_narration_prompt, gender=gender, addressee_gender=addressee_gender,
+        task, facts, already_said, language, resolve, gender=gender, addressee_gender=addressee_gender,
         repeat_window=repeat_window, max_chars=NARRATOR_MAX_CHARS,
     )
-    log_event("engine", "narration_drafted", model=NARRATOR_MODEL, said=bool(remark))
+    log_event("engine", "narration_drafted", model=model or NARRATOR_MODEL, said=bool(remark))
     return remark
 
 
@@ -3514,6 +3602,7 @@ async def run_small_model_turn(
     if given, is polled once per resolve_agentic() iteration so a long turn stays
     responsive to what the user says while it runs.
     """
+    session_context.set_tab_id(tab_id)      # this turn's task: the tab's profile (app/tab_profile.py) applies to everything it does
     log_event("engine", "small_model_turn_started", tab_id=tab_id, text_len=len(user_text))
     if camerlengo_ai is None:
         log_event("engine", "small_model_engine_unavailable", tab_id=tab_id)
@@ -3574,13 +3663,13 @@ async def run_small_model_turn(
     # small_model_resolved and small_model_complexity over 569 own calls, Oct-Nov) -- now alongside it.
     start_tier_task = asyncio.ensure_future(_start_tier_index(ai, cfg, request)) if start_tier is None else None
 
-    registry = build_tool_registry()
+    registry = build_tool_registry(tab_id)
     system = "\n\n".join([
         _persona_system_message(persona),
         owner_profile_system_prompt_clause(get_owner_profile(workspace_dir)),
         instruction_memory_system_prompt_clause(workspace_dir),
-        working_memory_system_prompt_clause(load_working_memory(workspace_dir)),
-        memory_topics_system_prompt_clause(workspace_dir, tab_id),
+        working_memory_system_prompt_clause(load_working_memory(tab_profile.state_dir(workspace_dir, tab_id)), tab_profile.state_dir(workspace_dir, tab_id)),
+        memory_topics_system_prompt_clause(tab_profile.state_dir(workspace_dir, tab_id), tab_id),
         _engine_instructions(language),
         _ACT_DO_NOT_ASK_INSTRUCTION,
         _shared_policy_text(workspace_dir, tab_id),
@@ -3615,6 +3704,7 @@ async def run_small_model_turn(
     tracker = _TurnTracker()
     # A real user's task -- what the changing-action check compares calls against.
     tracker.task_text = (request_spec or request) if formalize_request else ""
+    tracker.is_voice = is_voice
     current_model = {"name": cfg.AI_MODEL_SMALL, "reasoning": TIER_REASONING_EFFORT[0]}
 
     async def run_stage(stage_index: int) -> str:
@@ -3632,14 +3722,19 @@ async def run_small_model_turn(
     # tier on escalation so it continues instead of redoing them. Cleared after each
     # handoff so no tier ever receives the same calls twice.
     tier_trace: list[str] = []
+    # Every real tool call of the whole turn, across all tiers, never cleared (2026-12-14).
+    # tier_trace is emptied at each handoff, so the last verification pass -- run when no
+    # tier produced a usable answer -- saw an empty trace and told the user "no tool calls
+    # were made" after 47 real ones (p-new-kingdom-tournament, 01:17). That pass gets this.
+    turn_trace: list[str] = []
 
     def emit(line: str) -> None:
         # Real facts for the narrator (see ChatSession.on_activity). Never lets a failure reach the turn.
         if on_activity:
             try:
                 on_activity(line)
-            except Exception:  # noqa: BLE001
-                pass
+            except Exception as exc:  # noqa: BLE001
+                log_event("engine", "small_model_on_activity_failed", tab_id=tab_id, error=str(exc)[:300], error_type=type(exc).__name__)
 
     # Ported from a teammate's branch (afb8e0f): a fact when a tool call
     # STARTS, not only once it returns -- live, the model's own thinking
@@ -3676,6 +3771,7 @@ async def run_small_model_turn(
             args = json.dumps(evt.get("args") or {}, ensure_ascii=False, default=str)[:300]
             emit(f"Tool call {evt.get('name')} (arguments: {args[:120]}); result: {str(evt.get('result', ''))[:160]}")
             tier_trace.append(_trace_line(evt.get("name"), args, evt.get("result", "")))
+            turn_trace.append(tier_trace[-1])
             tracker.recent_calls.append(_trace_line(evt.get("name"), args, str(evt.get("result", ""))[:200]))
             del tracker.recent_calls[:-20]
             # Readable, not the raw JSON text: what sw.result.facts quotes from (see its own docstring).
@@ -3905,6 +4001,7 @@ async def run_small_model_turn(
         current_model["name"] = model
         current_model["reasoning"] = TIER_REASONING_EFFORT[min(index, len(TIER_REASONING_EFFORT) - 1)]
         candidate = ""
+        tier_failure: str | None = None  # set when the attempt raised: the log names that, not "empty reply"
         try:
             candidate = await _call_with_funds_wait(
                 lambda: _resolve_agentic_with_watchdog(
@@ -3939,8 +4036,10 @@ async def run_small_model_turn(
             return _answer(_funds_exhausted_final_answer(exc.reason))
         except NeedsEscalation as exc:
             log_event("engine", "small_model_tier_escalation_mechanical", tab_id=tab_id, tier=index, model=model, reason=exc.reason)
+            tier_failure = f"mechanical escalation: {exc.reason}"
         except Exception as exc:  # noqa: BLE001 -- the cascade must never raise into chat
             log_event("engine", "small_model_tier_failed", tab_id=tab_id, tier=index, model=model, error=str(exc), error_type=type(exc).__name__)
+            tier_failure = f"{type(exc).__name__}: {str(exc)[:300]}"
 
         if _usable(candidate):
             log_event("engine", "small_model_tier_answered", tab_id=tab_id, tier=index, model=model, text_len=len(candidate), text=candidate)
@@ -3950,8 +4049,8 @@ async def run_small_model_turn(
             if on_candidate is not None:
                 try:
                     on_candidate(candidate)
-                except Exception:  # noqa: BLE001 -- a head start must never cost the turn
-                    pass
+                except Exception as exc:  # noqa: BLE001 -- a head start must never cost the turn
+                    log_event("engine", "small_model_on_candidate_failed", tab_id=tab_id, error=str(exc)[:300], error_type=type(exc).__name__)
             can_escalate = index < len(tiers) - 1
             can_deescalate = index > 0 and deescalations_used < MAX_DEESCALATIONS
             try:
@@ -4034,6 +4133,11 @@ async def run_small_model_turn(
             continue
 
         emit(f"Tier {index + 1} ({model}) did not manage; moving on to the next tier.")
+        # What the tier returned and why it was thrown away -- until 2026-12-14 this was
+        # dropped without a trace, so a model call that failed or answered unusably left
+        # nothing in the log to diagnose.
+        log_event("engine", "small_model_tier_candidate_unusable", tab_id=tab_id, tier=index, model=model,
+                  reason=tier_failure or _unusable_reason(candidate), text_len=len(candidate), text=candidate[:1000])
         log_event("engine", "small_model_tier_escalating", tab_id=tab_id, tier=index, model=model, trace_calls=len(tier_trace))
         if tier_trace:
             messages.append({"role": "user", "content": _continuation_note(tier_trace)})
@@ -4053,10 +4157,13 @@ async def run_small_model_turn(
         # mechanically) -- one last, non-escalating, non-de-escalating verification
         # pass so the user still gets a real, honest answer instead of silence.
         try:
-            verified_text, _ = await verify_candidate(final_text, can_escalate=False, can_deescalate=False, trace=tier_trace)
+            verified_text, _ = await verify_candidate(final_text, can_escalate=False, can_deescalate=False, trace=turn_trace)
         except _FundsExhaustedGivingUp as exc:
             log_event("engine", "small_model_funds_exhausted_giving_up", tab_id=tab_id, tier=None, model=None, reason=exc.reason)
             return _answer(_funds_exhausted_final_answer(exc.reason))
+        if not _usable(verified_text):
+            log_event("engine", "small_model_final_pass_unusable", tab_id=tab_id, text_len=len(verified_text),
+                      reason=_unusable_reason(verified_text), text=verified_text[:1000])
         final_text = verified_text if _usable(verified_text) else _UNAVAILABLE_ANSWER
 
     log_event("engine", "small_model_turn_answered", tab_id=tab_id, text_len=len(final_text))

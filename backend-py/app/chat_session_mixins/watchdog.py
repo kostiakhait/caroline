@@ -1,7 +1,9 @@
 from __future__ import annotations
 
 from app.chat_session_shared import *  # noqa: F401,F403 -- see that module's own header
+from app import aux_models, sw_codex
 from app.product_role import turn_ceiling_applies
+from claude_agent_sdk import TaskProgressMessage
 
 
 class WatchdogMixin:
@@ -32,12 +34,15 @@ class WatchdogMixin:
                     await self._check_hang()
                     self._check_user_wait_nudge()
                     await self._check_progress_narration()
+                    await self._check_executor_narration()   # her turn is over, her executors still work
                     self._check_forced_compaction()
                     self._check_compaction_stuck()
                     # edition:cut claude-openai engine switch
                     self._check_deferred_engine_switch()
                     # edition:end
                     self._check_funds_exhaustion_status()
+                    if self._login_blocked():              # signed in again: the held turns go on by themselves
+                        asyncio.create_task(self._check_login_restored())   # its own task: `claude auth status` may take seconds
                     self._publish_status_if_changed()      # a status that changed by itself (an in-flight message went stale)
                 except asyncio.CancelledError:
                     raise
@@ -131,6 +136,17 @@ class WatchdogMixin:
                     sessions_getter = get_sessions_getter()
                     from app.background_context import context_block
 
+                    # 2026-12-28, per explicit instruction («Да и срочно»): a background command's or sub-agent's result
+                    # goes back into the tab's own main session, never into a new session of its own. Live, tab 5: eleven
+                    # sessions answered in one chat, each without the owner's messages; one kept pushing after his
+                    # «Стоять!», another told him no push had gone through, a third searched for the first one's commit in
+                    # the wrong checkout. A standing agent's own session keeps its own route: its work is not the tab's.
+                    home = self._background_result_home(real_tab_id, sessions_getter)
+                    if home is not None:
+                        log_event("engine", "background_report_to_main_session", tab_id=home.tab_id, from_tab=self.tab_id,
+                                  task_id=message.task_id, status=message.status)
+                        home.inject_proactive(notification_text, suppress_narration=True)
+                        return
                     # The pseudo-session this goes to has none of the user's conversation: hand it over (2026-10-26).
                     known = context_block(self.workspace_dir, real_tab_id, sessions_getter)
                     if known:
@@ -148,8 +164,25 @@ class WatchdogMixin:
                         self.inject_proactive(notification_text, suppress_narration=True)
             elif isinstance(message, TaskUpdatedMessage) and (message.status or (message.patch or {}).get("status")) in TERMINAL_TASK_STATUSES:
                 agent_registry.finish(self.workspace_dir, self.tab_id, message.task_id, message.status or (message.patch or {}).get("status"))
+            elif isinstance(message, TaskProgressMessage):
+                agent_registry.progress(self.workspace_dir, self.tab_id, message.task_id, message.description, message.last_tool_name)
+            if isinstance(message, (TaskStartedMessage, TaskNotificationMessage, TaskUpdatedMessage)):
+                self._publish_status_if_changed()   # an executor came or went: the lamp says so at once, not at the next tick
         except Exception as exc:
             log_event("engine", "track_background_tasks_failed", tab_id=self.tab_id, error=str(exc))
+    def _background_result_home(self, real_tab_id: str, sessions_getter: Any) -> Any:
+        """The tab's own main session a background result goes back to (2026-12-28), or None for the old route: the
+        launcher itself when it is the tab's main session; the tab's main session when the launcher was a background
+        session of that tab (a reminder's, an older report's); None for an agent's own session (its work is not
+        the tab's) and when the tab has no live session (it was closed)."""
+        if not pseudo_tab.is_pseudo_tab_id(self.tab_id):
+            return None if self.ended else self
+        from app import akinakes_agents  # local: akinakes_agents imports pseudo_tab, as the other mixins do
+
+        if akinakes_agents.is_agent_activity(pseudo_tab.activity_id_from_pseudo(self.tab_id)) or sessions_getter is None:
+            return None
+        home = sessions_getter(real_tab_id)
+        return home if home is not None and not getattr(home, "ended", False) else None
     def _tell_model_agents_were_lost(self, lost: list[dict[str, Any]]) -> None:
         listing = "; ".join(f"agentId {e['task_id']}: {e.get('description') or '?'}" for e in lost)
         log_event("engine", "agents_lost_note_injected", tab_id=self.tab_id, count=len(lost))
@@ -314,31 +347,78 @@ class WatchdogMixin:
             # A shown draft or question waits for the owner: nothing is unfinished, and asking showed it a second time.
             log_event("engine", "post_turn_completion_check_skipped_awaits_user", tab_id=self.tab_id)
             return
+        shown = self._turn_last_visible_text or ""
+        if shown and self._recent_repeat_of(shown):
+            # A reply that only says again what the owner was shown a moment ago (the check's own continuation restating an
+            # answer already given) has nothing new to be checked: the checker took its empty trace for "claimed without
+            # doing" and asked again, up to five rounds of the same sentence (2026-12-18, live: "the form opened" four
+            # times in three minutes).
+            log_event("engine", "post_turn_completion_check_skipped_repeat", tab_id=self.tab_id)
+            return
+        self._post_turn_verdict_pending = True
         asyncio.ensure_future(self._post_turn_microagent_verdict(
-            nudge, (self.last_real_user_question or "").strip(), self._turn_last_visible_text or "", trace,
+            nudge, self._post_turn_task(), shown, trace,
         ))
-    async def _post_turn_microagent_verdict(self, nudge: str, task: str, reply: str, trace: list[str]) -> None:
-        try:
-            from app.small_model_engine import verify_claude_attempt
 
-            action, note = await verify_claude_attempt(task, reply, trace, True, self.tab_id, self._ladder_recent_dialogue())
+    def _post_turn_task(self) -> str:
+        """What the check judges the work against: the owner's request, or, in a reminder's own session, which has no owner
+        message of its own, the reminder's note (her promise to come back and do something)."""
+        return (self.last_real_user_question or getattr(self, "post_turn_reminder_task", "") or "").strip()
+    async def _close_task_tabs(self) -> None:
+        try:
+            from app.plugins._chromium_app_browser import close_task_tabs
+
+            await close_task_tabs(self.tab_id)
+        except Exception as exc:  # noqa: BLE001 -- a tab left open is no reason to disturb anything
+            log_event("engine", "task_tabs_close_failed", tab_id=self.tab_id, error=str(exc)[:200])
+
+    async def _post_turn_microagent_verdict(self, nudge: str, task: str, reply: str, trace: list[str]) -> None:
+        pushed = False
+        try:
+            pushed = await self._post_turn_microagent_verdict_inner(nudge, task, reply, trace)
+        finally:
+            self._post_turn_verdict_pending = False
+            if not pushed:
+                self._post_turn_settled()
+
+    def _post_turn_settled(self) -> None:
+        """The check pushed no further turn: whoever waits for the work's end (a reminder's own session) is told."""
+        hook, self.on_post_turn_settled = getattr(self, "on_post_turn_settled", None), None
+        if hook is not None:
+            try:
+                hook()
+            except Exception as exc:  # noqa: BLE001 -- the session itself is not hurt by a broken waiter
+                log_event("engine", "post_turn_settled_hook_failed", tab_id=self.tab_id, error=str(exc)[:200])
+
+    async def _post_turn_microagent_verdict_inner(self, nudge: str, task: str, reply: str, trace: list[str]) -> bool:
+        """True when a further turn was pushed."""
+        try:
+            from app.small_model_engine import verify_claude_attempt_certain
+
+            action, note, certain = await verify_claude_attempt_certain(task, reply, trace, True, self.tab_id, self._ladder_recent_dialogue(),
+                **({"model": aux_models.verifier()} if aux_models.verifier() else {}))
         except Exception as exc:  # noqa: BLE001 -- no verdict is "finished": nothing is sent to the model
             log_event("engine", "post_turn_microagent_check_failed", tab_id=self.tab_id, error=str(exc)[:200])
-            return
+            return False
         if self.ended or self._post_turn_checks_halted:
-            return
-        if self._held_user_messages or (self.last_real_user_question or "").strip() != task:
+            return False
+        if self._held_user_messages or self._post_turn_task() != task:
             # The user has written since: what was judged is no longer their latest request.
             log_event("engine", "post_turn_microagent_verdict_overtaken", tab_id=self.tab_id)
-            return
-        log_event("engine", "post_turn_microagent_verdict", tab_id=self.tab_id, action=action, note=note[:200])
+            return False
+        log_event("engine", "post_turn_microagent_verdict", tab_id=self.tab_id, action=action, note=note[:200], certain=certain)
         if action != "up":
-            return
+            if certain:
+                # The task is done: the tabs she worked in go (owner, 2026-12-25: «в конце задачи закрывать»). Only on the
+                # checker's own "finished": a failed or silent check says nothing about the work.
+                asyncio.ensure_future(self._close_task_tabs())
+            return False
         self._awaiting_post_turn_check_reply = True
-        self.inject_proactive(f"{nudge}\n\nAn independent check found: {note or 'the work is not finished'}.")
+        self._owe_content()
+        return bool(self.inject_proactive(f"{nudge}\n\nAn independent check found: {note or 'the work is not finished'}."))
     # edition:end
     async def _check_hang(self) -> None:
-        if load_chat_mode(self.workspace_dir, self.tab_id) == "sw":
+        if sw_codex.small_model(load_chat_mode(self.workspace_dir, self.tab_id)):
             # sw mode (2026-10-03 bug fix, confirmed live): this whole check is built
             # around the real SDK/CLI process (self.client, self._process_activity_
             # monitor, self.last_activity -- all only ever populated by _run_loop's
@@ -425,7 +505,7 @@ class WatchdogMixin:
             and not self.turn_tool_outcomes and self.turn_pending_since is not None
             and not self.turn_joined_running
         )
-        turn_too_long = turn_ceiling_applies() and turn_elapsed_s >= HANG_ABSOLUTE_CEILING_MS / 1000
+        turn_too_long = turn_ceiling_applies(self.tab_id) and turn_elapsed_s >= HANG_ABSOLUTE_CEILING_MS / 1000
         past_absolute_ceiling = (
             turn_too_long
             or connecting_elapsed_s >= HANG_ABSOLUTE_CEILING_MS / 1000
@@ -655,7 +735,7 @@ class WatchdogMixin:
         # self.client-identity check would catch this anyway, but clearing
         # here avoids leaking timers.
         self._clear_mcp_reconnect_timers()
-        if load_chat_mode(self.workspace_dir, self.tab_id) == "sw":
+        if sw_codex.small_model(load_chat_mode(self.workspace_dir, self.tab_id)):
             # A Claude stream ending in a tab that answers via SW now (switched
             # to sw, or the CLI from before the switch died on its own) is not a
             # failure of the conversation: nothing is resumed and nothing is

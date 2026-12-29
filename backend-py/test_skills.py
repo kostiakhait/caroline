@@ -106,3 +106,14 @@ def test_plugin_is_discovered_and_always_loaded():
     plugin = next(p for p in discover_plugins() if p.name == "skills")
     assert plugin.always_loaded
     assert {t.name for t in plugin.tools} == {"list_skills", "use_skill", "read_skill_file", "import_skill"}
+
+
+def test_akinakes_role_gets_no_default_skills(tmp_path, monkeypatch):
+    from app import skills_seed
+
+    monkeypatch.setenv("AKINAKES_ROLE_SKILLS_ONLY", "1")
+    skills_seed.seed_skills(str(tmp_path))
+    assert not (tmp_path / "Skills").exists()
+    monkeypatch.delenv("AKINAKES_ROLE_SKILLS_ONLY")
+    skills_seed.seed_skills(str(tmp_path))
+    assert (tmp_path / "Skills" / "python-environment" / "SKILL.md").is_file()

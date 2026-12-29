@@ -30,6 +30,12 @@ async def without_repeated_reminders(workspace_dir: str, tab_id: str, text: str,
     paragraphs = [p for p in re.split(r"\n[ \t]*\n", text.strip()) if p.strip()]
     if not paragraphs or (asked and len(paragraphs) == 1):
         return text
+    # A message that shows a draft not shown before asks about it for the first time: nothing in it is a reminder
+    # (2026-12-10: "Send it in your name?" under a new letter was cut out as a reminder, judged apart from the draft).
+    from app.own_identity_gate import shows_new_draft
+
+    if shows_new_draft(text, dialogue_log.shown_texts(workspace_dir, tab_id, 24 * 3600)):
+        return text
     entries = dialogue_log.read_entries(workspace_dir, tab_id)
     now = time.time()
     from app import owner_settings

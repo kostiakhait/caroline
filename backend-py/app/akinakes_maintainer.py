@@ -25,6 +25,8 @@ from app.logging_setup import log_event
 
 TIMEOUT_S = 20
 MAX_CONTENT_CHARS = 3000  # as the old agent: the model reads this much of a section
+# Turns at once: each runs its own engine process, and a burst of documents must not start one for each of them.
+PARALLEL = 2
 
 # doc_id -> time of its last event; the documents waiting for a quiet period; the documents with a turn running (-> chain)
 _last: dict[str, float] = {}
@@ -111,6 +113,10 @@ def analyse(doc: dict[str, Any], sections: list[dict[str, Any]], touched: set[st
     }
 
 
+# Documents that are a machine's record, not something people read: no synopses.
+NO_SYNOPSIS_TYPES = ("audit-trail",)
+
+
 def has_work(report: dict[str, Any]) -> bool:
     return bool(report["leaves_to_write"] or report["parents_to_roll_up"] or report["document_synopsis_needed"])
 
@@ -119,6 +125,8 @@ async def report_for(doc_id: str) -> dict[str, Any]:
     async with httpx.AsyncClient(timeout=TIMEOUT_S) as client:
         doc = await _get(client, f"/documents/{doc_id}")
         sections = await _get(client, f"/documents/{doc_id}/sections")
+    if doc.get("type") in NO_SYNOPSIS_TYPES:
+        sections = []
     return analyse(doc, sections, _touched.get(doc_id))
 
 
@@ -183,6 +191,8 @@ async def _after_quiet(doc_id: str) -> None:
             return
         if _starter is None:
             return
+        while len(_running) >= PARALLEL:
+            await asyncio.sleep(1)
         report = await report_for(doc_id)
         if not has_work(report):
             log_event("plugin:akinakes-maintainer", "nothing_to_do", doc_id=doc_id)

@@ -1,0 +1,81 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Akinakes Agents</title>
+  <link rel="stylesheet" href="agents.css">
+</head>
+<body>
+  <header class="top">
+    <h1 data-t="title">Akinakes Agents</h1>
+    <div class="top-actions">
+      <span id="stoppedNote" class="stopped-note" data-t="stoppedNote" hidden>Everything is stopped</span>
+      <button id="createBtn" data-t="create">Create agent</button>
+      <button id="stopAllBtn" class="danger" data-t="stopAll">Stop everything</button>
+      <button id="resumeAllBtn" class="secondary" data-t="resumeAll" hidden>Let everything go on</button>
+    </div>
+  </header>
+
+  <main>
+    <div id="error" class="error" hidden></div>
+    <div id="empty" class="empty" data-t="empty" hidden>No agents yet. Caroline creates them when you ask her, or create one here.</div>
+    <div id="cards" class="cards"></div>
+  </main>
+
+  <!-- one card opened: the name and the menu in the head, then two text fields only: the description and the journal -->
+  <div id="overlay" class="overlay" hidden>
+    <section class="panel" id="panel">
+      <header class="panel-head">
+        <span class="lamp" id="pLamp"></span>
+        <h2 id="pTitle"></h2>
+        <span id="pMeta" class="panel-meta"></span>
+        <button class="icon menu-btn" id="pMenuBtn" title="Menu">☰</button>
+        <button class="icon" id="closeBtn" title="Close">✕</button>
+      </header>
+      <label class="field">
+        <span data-t="description">Description</span>
+        <textarea id="desc" rows="7"></textarea>
+      </label>
+      <div class="form-actions">
+        <button type="button" id="saveBtn" data-t="save" hidden>Save</button>
+        <span id="formNote" class="form-note"></span>
+      </div>
+      <h3 data-t="journal">Journal</h3>
+      <div id="journal" class="dialog"></div>
+    </section>
+  </div>
+
+  <div id="createOverlay" class="overlay" hidden>
+    <section class="panel small">
+      <h2 data-t="newAgent">New agent</h2>
+      <form id="createForm" class="form" autocomplete="off">
+        <label><span data-t="name">Name</span><input name="name" required maxlength="80"></label>
+        <label><span data-t="mode">Model</span>
+          <select name="mode"><option value="claude">Claude</option><option value="sw">SW</option><option value="openai">OpenAI</option></select>
+        </label>
+        <label><span data-t="description">Description</span><textarea name="description" rows="7" required></textarea></label>
+        <div class="form-actions">
+          <button type="submit" data-t="create">Create</button>
+          <button type="button" id="createCancel" class="secondary" data-t="cancel">Cancel</button>
+        </div>
+      </form>
+    </section>
+  </div>
+
+  <div id="menu" class="menu" hidden></div>
+
+  <div id="confirm" class="overlay" hidden>
+    <section class="panel small">
+      <p id="confirmText"></p>
+      <input id="confirmInput" hidden maxlength="80">
+      <div class="form-actions">
+        <button id="confirmYes"></button>
+        <button id="confirmNo" class="secondary" data-t="cancel">Cancel</button>
+      </div>
+    </section>
+  </div>
+
+  <script src="agents.js"></script>
+</body>
+</html>

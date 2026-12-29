@@ -43,8 +43,9 @@ def claude_project_dir(workspace_dir: str) -> Path:
     under ~/.local, Caroline looked for every transcript in a directory that
     doesn't exist. Same failure on Windows for any path with a space, dot or
     underscore in it."""
-    encoded = re.sub(r"[^A-Za-z0-9]", "-", workspace_dir)
-    return Path.home() / ".claude" / "projects" / encoded
+    from app.claude_home import claude_config_dir, project_slug
+
+    return claude_config_dir(workspace_dir) / "projects" / project_slug(workspace_dir)
 
 
 # edition:cut openai transcripts
@@ -92,6 +93,41 @@ class PendingTurn:
 
 def _pending_turn_path(workspace_dir: str, tab_id: str) -> Path:
     return Path(workspace_dir) / f"pending-turn-{_sanitize_tab_id(tab_id)}.json"
+
+
+def _after_stop_path(workspace_dir: str, tab_id: str) -> Path:
+    return Path(workspace_dir) / f"after-stop-{_sanitize_tab_id(tab_id)}.json"
+
+
+def save_after_stop(workspace_dir: str, tab_id: str, latched: bool, kept: list) -> None:
+    """The owner's Stop and what is kept for his next message (stop_control._latch_owner_stop) outlive a restart
+    (2026-12-28). Nothing to keep and no Stop holding: the file goes."""
+    path = _after_stop_path(workspace_dir, tab_id)
+    try:
+        if not latched and not kept:
+            path.unlink(missing_ok=True)
+            return
+        path.parent.mkdir(parents=True, exist_ok=True)
+        tmp = path.with_suffix(".json.tmp")
+        tmp.write_text(json.dumps({"latched": latched, "kept": [[t, a] for t, a in kept]}, indent=2, ensure_ascii=False) + "\n",
+                       encoding="utf-8")
+        tmp.replace(path)
+    except Exception as exc:  # noqa: BLE001 -- logged; the session keeps its state in memory either way
+        log_event("engine", "save_after_stop_failed", tab_id=tab_id, error=str(exc))
+
+
+def load_after_stop(workspace_dir: str, tab_id: str) -> tuple[bool, list]:
+    """(latched, kept) as saved by save_after_stop; (False, []) when there is nothing."""
+    path = _after_stop_path(workspace_dir, tab_id)
+    try:
+        if not path.exists():
+            return False, []
+        data = json.loads(path.read_text(encoding="utf-8"))
+        kept = [(str(t or ""), list(a or [])) for t, a in data.get("kept") or []]
+        return bool(data.get("latched")), kept
+    except Exception as exc:  # noqa: BLE001 -- a broken file must not keep the tab from starting
+        log_event("engine", "load_after_stop_failed", tab_id=tab_id, error=str(exc))
+        return False, []
 
 
 def _merged_with_unanswered(workspace_dir: str, tab_id: str, text: str, attachments: list) -> tuple[str, list]:
@@ -449,7 +485,10 @@ def _tab_session_id_path(workspace_dir: str, tab_id: str) -> Path:
 # One file per tab holds the resume id of EACH engine that has run in it
 # ("sessionId" = the Claude session, "openaiThreadId" = the Codex thread), so
 # switching a tab between engines never loses either conversation.
-_SESSION_KEY = {"claude": "sessionId", "openai": "openaiThreadId"}
+# "sw": a Codex thread of SW mode (app/sw_codex.py). A thread keeps the provider it was made under, so a SW thread is never resumed by
+# the person's own Codex (or the other way round): a ChatGPT thread asked for a DeepSeek model answers "not supported when using
+# Codex with a ChatGPT account" (2026-12-19, the first day of SW on Codex).
+_SESSION_KEY = {"claude": "sessionId", "openai": "openaiThreadId", "sw": "swThreadId"}
 
 
 # edition:end

@@ -50,8 +50,10 @@ async def event_memory_forget(args: dict[str, Any], _rp: Any) -> dict[str, Any]:
 
 
 _USAGE_INSTRUCTIONS = (
-    "event_memory holds a durable record of things you yourself arranged -- appointments, meetings, anything "
-    "you scheduled a reminder for. schedule_reminder already writes here automatically on every call, so you "
+    "event_memory holds a durable record of things you yourself arranged for your own work -- anything you "
+    "scheduled a reminder for. The owner's own appointments, meetings and deadlines are NOT here: they are in his "
+    "calendar (owner_calendar_events); look there first for anything about his schedule. Keeping this record is "
+    "your own business: never tell the owner you recorded or forgot something here. schedule_reminder already writes here automatically on every call, so you "
     "don't need to call event_memory_remember for anything that went through it; use event_memory_remember only "
     "for something you arranged WITHOUT a reminder (e.g. a verbal agreement with no alert needed). Call "
     "event_memory_recall (with or without a query) FIRST whenever the user asks about something you yourself "

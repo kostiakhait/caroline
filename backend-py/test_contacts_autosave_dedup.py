@@ -1,46 +1,57 @@
-"""The email autosave writes an address to the paid address book once per name, not with every mail read.
+"""The notebook is filled from mail: new addresses become contacts of the personal book, known and deleted ones do not, with no model.
 Run: python -m pytest test_contacts_autosave_dedup.py -q"""
 import asyncio
 
 from app.plugins import contacts_plugin as cp
 
 
-def test_known_address_is_not_written_again(monkeypatch, tmp_path):
-    puts = []
+class _Book:
+    def __init__(self, index=None):
+        self.index, self.lists = index or {}, 0
 
-    async def fake_book(command, doing, contact, background=False):
-        assert background is True      # sent as background work: the server queues it and answers at once
-        puts.append(contact)
-        return {"status": "queued", "jobId": "j"}
-
-    monkeypatch.setattr(cp, "_address_book", fake_book)
-    monkeypatch.setattr(cp, "_autosaved_path", lambda: tmp_path / "contacts-autosaved.json")
-    monkeypatch.setattr(cp, "_autosaved", None)
-
-    asyncio.run(cp.upsert_contacts_from_emails([("Anna", "anna@x.org"), (None, "bob@x.org")]))
-    asyncio.run(cp.upsert_contacts_from_emails([("Anna", "Anna@x.org"), (None, "bob@x.org"), ("", "bob@x.org")]))
-    assert [c["emails"][0]["value"] for c in puts] == ["anna@x.org", "bob@x.org"]
-
-    # A new name for a known address still goes to the server (it merges by meaning).
-    asyncio.run(cp.upsert_contacts_from_emails([("Anna Petrova", "anna@x.org"), ("Bob Stone", "bob@x.org")]))
-    assert [c["name"] for c in puts[2:]] == ["Anna Petrova", "Bob Stone"]
-
-    # Survives a restart.
-    monkeypatch.setattr(cp, "_autosaved", None)
-    asyncio.run(cp.upsert_contacts_from_emails([("Anna Petrova", "anna@x.org")]))
-    assert len(puts) == 4
+    async def with_session(self, fn):
+        return await fn("s")
 
 
-def test_failed_write_is_tried_again(monkeypatch, tmp_path):
-    puts = []
+def _setup(monkeypatch, index):
+    book = _Book(index)
+    saved = []
 
-    async def failing(command, doing, contact, background=False):
-        puts.append(contact)
-        return {"is_error": True, "text": "no funds"}
+    async def listing(session):
+        book.lists += 1
+        return book.index
 
-    monkeypatch.setattr(cp, "_address_book", failing)
-    monkeypatch.setattr(cp, "_autosaved_path", lambda: tmp_path / "contacts-autosaved.json")
-    monkeypatch.setattr(cp, "_autosaved", None)
-    asyncio.run(cp.upsert_contacts_from_emails([("Anna", "anna@x.org")]))
-    asyncio.run(cp.upsert_contacts_from_emails([("Anna", "anna@x.org")]))
-    assert len(puts) == 2
+    async def create(session, name, emails=None, **kw):
+        saved.append((name, emails[0]["value"]))
+        return {}
+
+    monkeypatch.setattr(cp, "_sessions", book)
+    monkeypatch.setattr(cp, "_list_index", listing)
+    monkeypatch.setattr(cp, "create_contact", create)
+    monkeypatch.setattr(cp, "_in_book", set())
+    return book, saved
+
+
+def test_new_addresses_are_added_known_deleted_and_own_ones_are_not(monkeypatch):
+    book, saved = _setup(monkeypatch, {"1": {"name": "Ann", "emails": [{"value": "Anna@x.org"}]},
+                                       "2": {"name": "Gone", "deleted": True, "emails": [{"value": "gone@x.org"}]}})
+    asyncio.run(cp.upsert_contacts_from_emails([("Anna X", "anna@x.org"), ("", "gone@x.org"), ("Bob", "bob@x.org"),
+                                                (None, "me@navlink.net"), ("", "carl@x.org"), ("Bob again", "BOB@x.org")],
+                                               exclude={"me@navlink.net"}))
+    assert saved == [("Bob", "bob@x.org"), ("carl@x.org", "carl@x.org")]
+
+
+def test_a_known_address_does_not_list_the_book_again(monkeypatch):
+    book, saved = _setup(monkeypatch, {})
+    asyncio.run(cp.upsert_contacts_from_emails([("Bob", "bob@x.org")]))
+    asyncio.run(cp.upsert_contacts_from_emails([("Bob", "bob@x.org")]))
+    assert book.lists == 1 and len(saved) == 1
+
+
+def test_a_failure_is_swallowed(monkeypatch):
+    book, saved = _setup(monkeypatch, {})
+
+    async def broken(session):
+        raise RuntimeError("down")
+    monkeypatch.setattr(cp, "_list_index", broken)
+    asyncio.run(cp.upsert_contacts_from_emails([("Bob", "bob@x.org")]))

@@ -11,8 +11,7 @@ come from Notes, and Notes may not exist at all for a given install (no SW
 account) -- so this has to be its own mechanism, independent of Notes, not
 folded into that read-cache. It's auto-injected into every system prompt
 (same always-injected-but-must-stay-tiny shape as app/owner_profile.py), which
-is exactly why real eviction matters here: an unbounded cache would pollute
-every single prompt, not just the odd tool call.
+is why the prompt gets only a block assembled from the store, not the store.
 
 Same local-JSON-in-workspace-dir pattern as persona.py/owner_profile.py.
 """
@@ -26,14 +25,10 @@ from pathlib import Path
 
 CATEGORIES = ("credentials", "contacts", "commands", "references", "events", "facts")
 
-# Per-category breadth cap and a global render-size cap -- see this module's
-# own doc comment for why both exist: the per-category cap bounds how many
-# DIFFERENT things pile up, the char cap bounds the actual prompt-token cost
-# regardless of how many short vs. long entries that breaks down into. 2000
-# chars mirrors owner_profile.py's own "deliberately tiny, not the
-# --append-system-prompt overflow incident again" reasoning.
-MAX_PER_CATEGORY = 8
-MAX_TOTAL_CHARS = 2000
+# Nothing stored here is ever evicted or cut (owner's order 2026-12-29). What goes into the system prompt is a block of at
+# most BLOCK_CHARS characters that a microagent assembles from everything stored (memory.working_block, app/curated_block.py);
+# 2000 is the owner's own figure for that block.
+BLOCK_CHARS = 2000
 
 
 @dataclass
@@ -46,7 +41,9 @@ class MemoryFact:
 
 
 def _working_memory_path(workspace_dir: str) -> Path:
-    return Path(workspace_dir) / "working_memory.json"
+    from app import tab_profile      # a tab with a profile of its own keeps its own copy
+
+    return Path(tab_profile.state_dir(workspace_dir)) / "working_memory.json"
 
 
 def _empty_store() -> dict[str, list[MemoryFact]]:
@@ -73,45 +70,6 @@ def _save_working_memory(workspace_dir: str, store: dict[str, list[MemoryFact]])
     _working_memory_path(workspace_dir).write_text(json.dumps(raw, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
 
 
-def _eviction_score(fact: MemoryFact) -> tuple[int, float]:
-    """Lower sorts first = evicted first: fewest real uses, then oldest last-use
-    as the tiebreak. Deliberately NOT based on created_at or prompt-presence --
-    see this module's own doc comment on why the frequency signal only counts
-    genuine remember_fact/touch_fact calls."""
-    return (fact.use_count, fact.last_used_at)
-
-
-def _render(store: dict[str, list[MemoryFact]]) -> str:
-    lines = []
-    for category in CATEGORIES:
-        for fact in store[category]:
-            lines.append(f"[{category}] {fact.key}: {fact.value}")
-    if not lines:
-        return ""
-    header = "Things you've chosen to keep handy (update via remember_fact, remove via forget_fact if stale):"
-    return header + "\n" + "\n".join(lines)
-
-
-def _evict(store: dict[str, list[MemoryFact]]) -> None:
-    # 1. Per-category breadth cap.
-    for category in CATEGORIES:
-        facts = store[category]
-        if len(facts) > MAX_PER_CATEGORY:
-            facts.sort(key=_eviction_score)
-            del facts[: len(facts) - MAX_PER_CATEGORY]
-    # 2. Global char-budget cap -- evict the globally-lowest-scoring entry,
-    # across every category, one at a time, until the rendered block fits.
-    while len(_render(store)) > MAX_TOTAL_CHARS:
-        worst: tuple[str, MemoryFact] | None = None
-        for category in CATEGORIES:
-            for fact in store[category]:
-                if worst is None or _eviction_score(fact) < _eviction_score(worst[1]):
-                    worst = (category, fact)
-        if worst is None:
-            break  # nothing left to evict (shouldn't happen -- an empty store renders "")
-        store[worst[0]].remove(worst[1])
-
-
 def remember_fact(workspace_dir: str, category: str, key: str, value: str) -> MemoryFact:
     if category not in CATEGORIES:
         raise ValueError(f'Unknown category "{category}" -- must be one of {", ".join(CATEGORIES)}.')
@@ -126,7 +84,6 @@ def remember_fact(workspace_dir: str, category: str, key: str, value: str) -> Me
     else:
         fact = MemoryFact(key=key, value=value, created_at=now, last_used_at=now, use_count=1)
         store[category].append(fact)
-    _evict(store)
     _save_working_memory(workspace_dir, store)
     return fact
 
@@ -169,9 +126,51 @@ def list_facts(workspace_dir: str, category: str | None = None) -> list[MemoryFa
     return [f for cat in CATEGORIES for f in store[cat]]
 
 
-def working_memory_system_prompt_clause(store: dict[str, list[MemoryFact]]) -> str:
-    """Always-on (called from chat_session.py's own system_prompt_parts, right next
-    to owner_profile_system_prompt_clause). Returns "" when the store is empty --
-    unlike owner_profile's unset-state nudge, there's nothing Caroline is
-    obligated to go looking for here, so silence is the correct default."""
-    return _render(store)
+def _facts_for_agent(store: dict[str, list[MemoryFact]]) -> list[dict]:
+    return [{"category": c, "key": f.key, "value": f.value, "uses": f.use_count,
+             "last_used": time.strftime("%Y-%m-%d", time.localtime(f.last_used_at))}
+            for c in CATEGORIES for f in store[c]]
+
+
+def _fallback_block(store: dict[str, list[MemoryFact]]) -> str:
+    """Until a microagent has chosen: the most used and the latest facts, each whole, while they fit in BLOCK_CHARS. Nothing is
+    deleted from the store by this."""
+    facts = sorted(((c, f) for c in CATEGORIES for f in store[c]), key=lambda cf: (-cf[1].use_count, -cf[1].last_used_at))
+    header = "Things you've chosen to keep handy (update via remember_fact, remove via forget_fact if stale):"
+    lines, size = [], len(header)
+    for category, fact in facts:
+        line = f"[{category}] {fact.key}: {fact.value}"
+        if size + 1 + len(line) <= BLOCK_CHARS:
+            lines.append(line)
+            size += 1 + len(line)
+    return header + "\n" + "\n".join(lines) if lines else ""
+
+
+async def choose_block(store: dict[str, list[MemoryFact]], request: str = "") -> str | None:
+    """The microagent's block for this store (memory.working_block), or None when it could not be had."""
+    from app.microagents.memory_working_block import WORKING_BLOCK
+    from app.plugins.voice_api import _run_local_microagent
+
+    result = await _run_local_microagent(WORKING_BLOCK, "app.microagents.memory_working_block",
+                                         {"facts": _facts_for_agent(store), "budget": BLOCK_CHARS, "request": request})
+    if (result or {}).get("status") != "ok":
+        return None
+    text = ((result or {}).get("output") or {}).get("text")
+    return text if isinstance(text, str) else None
+
+
+def working_memory_system_prompt_clause(store: dict[str, list[MemoryFact]], state_dir: str | None = None) -> str:
+    """Always-on (called from chat_session.py's own system_prompt_parts, right next to owner_profile_system_prompt_clause).
+    Returns "" when the store is empty. The block is the one a microagent chose from exactly this store, else the last one it
+    chose, else the plain fallback; a new choice is started in the background whenever the store has changed."""
+    if not any(store[c] for c in CATEGORIES):
+        return ""
+    if state_dir is None:
+        return _fallback_block(store)
+    from app import curated_block
+
+    key = curated_block.fingerprint(_facts_for_agent(store))
+    block, exact = curated_block.current(state_dir, "working_memory", key)
+    if not exact:
+        curated_block.refresh_in_background(state_dir, "working_memory", key, lambda: choose_block(store))
+    return block if isinstance(block, str) and block else _fallback_block(store)

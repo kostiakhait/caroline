@@ -106,7 +106,7 @@ def is_pseudo_tab_id(tab_id: str) -> bool:
 
 
 # The one gate every background activity passes (2026-11-29, the reliable stop of PLAN-CAROLINE-QA part C): a function
-# standing_agents installs, True for an activity that must not run (a deleted or stopped agent, a cancelled reminder,
+# akinakes_agents installs, True for an activity that must not run (a deleted or stopped agent, a cancelled reminder,
 # everything while "stop everything" holds). Checked before a session is kept, and on every event of a running one,
 # so nothing started a moment before the stop goes on spending.
 _activity_blocked: Callable[[str], bool] | None = None
@@ -115,6 +115,37 @@ _activity_blocked: Callable[[str], bool] | None = None
 def set_activity_blocked(fn: Callable[[str], bool] | None) -> None:
     global _activity_blocked
     _activity_blocked = fn
+
+
+# Hooks app/akinakes_agents installs (PLAN-AKINAKES-AGENTS section 3): an agent runs on its own engine, not its tab's; what
+# it says and which tools it calls go into its journal (its monologue, shown on its card); its final reply is not relayed
+# into the owner's dialogue (an agent talks over the bus, never with the owner); the end of a round settles its record.
+_activity_engine: Callable[[str], str | None] | None = None
+_activity_observer: Callable[[str, str, str], None] | None = None
+_activity_silent: Callable[[str], bool] | None = None
+_round_result_hook: Callable[[str, dict[str, Any]], None] | None = None
+
+
+def set_agent_hooks(*, engine: Callable[[str], str | None] | None = None, observer: Callable[[str, str, str], None] | None = None,
+                    silent: Callable[[str], bool] | None = None, round_result: Callable[[str, dict[str, Any]], None] | None = None) -> None:
+    global _activity_engine, _activity_observer, _activity_silent, _round_result_hook
+    _activity_engine, _activity_observer, _activity_silent, _round_result_hook = engine, observer, silent, round_result
+
+
+def _observe(activity_id: str, kind: str, text: str) -> None:
+    if _activity_observer is None:
+        return
+    try:
+        _activity_observer(activity_id, kind, text)
+    except Exception as exc:  # noqa: BLE001 -- the journal must not take the round down
+        log_event("engine", "activity_observer_failed", activity_id=activity_id, error=str(exc)[:200])
+
+
+def _is_silent(activity_id: str) -> bool:
+    try:
+        return bool(_activity_silent and _activity_silent(activity_id))
+    except Exception:  # noqa: BLE001
+        return False
 
 
 def _blocked(activity_id: str) -> bool:
@@ -167,7 +198,13 @@ def sync_pseudo_tab_engine(workspace_dir: str, real_tab_id: str, pseudo_id: str)
     anything runs on it. load_chat_mode is read fresh every turn (not cached
     on ChatSession), so a freshly-created per-activity session always picks
     up whatever the real tab is on at the moment it's created."""
-    save_chat_mode(workspace_dir, pseudo_id, load_chat_mode(workspace_dir, real_tab_id))
+    own = None
+    if _activity_engine is not None:
+        try:
+            own = _activity_engine(activity_id_from_pseudo(pseudo_id))
+        except Exception as exc:  # noqa: BLE001
+            log_event("engine", "activity_engine_hook_failed", pseudo_id=pseudo_id, error=str(exc)[:200])
+    save_chat_mode(workspace_dir, pseudo_id, own or load_chat_mode(workspace_dir, real_tab_id))
 
 
 # Per pseudo tab_id (one per activity INSTANCE, never shared) -- the task/
@@ -201,8 +238,8 @@ def set_pseudo_turn_always_relay(pseudo_id: str) -> None:
     _pseudo_turn_always_relay.add(pseudo_id)
 
 
-# The note of the one-off reminder a pseudo turn runs (2026-11-27): its result reaches the owner marked as a reminder,
-# and the note itself does when the turn says nothing.
+# The note of her own one-off reminder a pseudo turn runs: its session waits for the check of its work, and its result
+# reaches the first tab when its own is closed. The note itself is never shown to the owner (2026-12-27).
 _pseudo_turn_reminder: dict[str, str] = {}
 
 
@@ -244,14 +281,13 @@ def _make_pseudo_session_send(real_tab_id: str, pseudo_id: str, get_target_sessi
             return
         await _send_event(event)
         message = event.get("message") or {}
-        if (_activity_blocked is not None and event.get("type") == "sdk_message" and message.get("type") == "result"
+        if (_round_result_hook is not None and event.get("type") == "sdk_message" and message.get("type") == "result"
                 and pseudo_id not in _pseudo_sessions):
-            # The round is over (the session was disposed, not kept for a retry): standing_agents settles its record.
+            # The round is over (the session was disposed, not kept for a retry): akinakes_agents settles its record.
             try:
-                from app import standing_agents  # local: standing_agents imports this module
-                standing_agents.on_round_result(activity_id, message)
+                _round_result_hook(activity_id, message)
             except Exception as exc:  # noqa: BLE001 -- bookkeeping must not lose the chore's reply
-                log_event("engine", "standing_agent_round_result_failed", pseudo_id=pseudo_id, error=str(exc)[:200])
+                log_event("engine", "agent_round_result_failed", pseudo_id=pseudo_id, error=str(exc)[:200])
 
     async def _send_event(event: dict[str, Any]) -> None:
         if event.get("type") != "sdk_message":
@@ -265,6 +301,10 @@ def _make_pseudo_session_send(real_tab_id: str, pseudo_id: str, get_target_sessi
             ).strip()
             if text:
                 _pseudo_turn_last_visible_text[pseudo_id] = text
+                _observe(activity_id_from_pseudo(pseudo_id), "text", text)
+            for b in blocks:
+                if isinstance(b, dict) and b.get("type") == "tool_use":
+                    _observe(activity_id_from_pseudo(pseudo_id), "tool", str(b.get("name") or ""))
         elif message.get("type") == "result":
             # A turn that ended on the usage cap (or another failure the
             # session retries on its own) is not the chore's end: the session
@@ -285,26 +325,39 @@ def _make_pseudo_session_send(real_tab_id: str, pseudo_id: str, get_target_sessi
                 _mark_awaiting_retry(pseudo_id, True)
                 return
             _mark_awaiting_retry(pseudo_id, False)
-            text = _pseudo_turn_last_visible_text.pop(pseudo_id, None)
-            task = pop_pseudo_turn_task(pseudo_id)
-            always_relay = pseudo_id in _pseudo_turn_always_relay
-            _pseudo_turn_always_relay.discard(pseudo_id)
-            reminder = _pseudo_turn_reminder.pop(pseudo_id, None)
-            _dispose_pseudo_session(pseudo_id)
-            if not text and not reminder:
+            if session is not None and getattr(session, "_post_turn_verdict_pending", False) and pseudo_id in _pseudo_turn_reminder:
+                # Her own one-off reminder: the work is checked after its result, and an unfinished one is pushed on in this
+                # same session (2026-12-27, live: the session ended with its result, the check that was to push her on died
+                # with it, and the turn's "reminder" to the owner was all that came). It ends when the check pushes no more.
+                log_event("engine", "pseudo_session_kept_for_check", pseudo_id=pseudo_id)
+                session.on_post_turn_settled = lambda: asyncio.ensure_future(_finish(bool(event.get("isVoice"))))
                 return
-            if text:
-                _remember_last_report(pseudo_id, text)
-            target = get_target_session(real_tab_id)
-            if target is None and reminder:
-                target = get_target_session("1")  # its tab is closed: the first one still tells him
-            if target is None:
-                log_event("engine", "pseudo_reply_dropped_no_real_tab", real_tab_id=real_tab_id, pseudo_id=pseudo_id, text_len=len(text or ""))
-                return
-            extra: dict[str, Any] = {"always": True} if always_relay else {}
-            if reminder:
-                extra["reminder"] = reminder
-            asyncio.create_task(target.deliver_relayed_reply(text or "", task=task, is_voice=bool(event.get("isVoice")), **extra))
+            await _finish(bool(event.get("isVoice")))
+
+    async def _finish(is_voice: bool) -> None:
+        if _blocked(activity_id_from_pseudo(pseudo_id)):
+            return
+        text = _pseudo_turn_last_visible_text.pop(pseudo_id, None)
+        task = pop_pseudo_turn_task(pseudo_id)
+        always_relay = pseudo_id in _pseudo_turn_always_relay
+        _pseudo_turn_always_relay.discard(pseudo_id)
+        own_reminder = _pseudo_turn_reminder.pop(pseudo_id, None) is not None
+        _dispose_pseudo_session(pseudo_id)
+        if _is_silent(activity_id_from_pseudo(pseudo_id)):
+            return  # an agent's reply stays in its journal (the observer has it); it talks over the bus only
+        if not text:
+            # Her reminder is hers (2026-12-09): its note is never shown to the owner in her place (2026-12-27, live: «Кэролайн
+            # вместо того, чтобы напомнить СЕБЕ и продолжить, зачем-то напоминает мне»). What he is to be told, she tells him.
+            return
+        _remember_last_report(pseudo_id, text)
+        target = get_target_session(real_tab_id)
+        if target is None and own_reminder:
+            target = get_target_session("1")  # its tab is closed: the first one still tells him
+        if target is None:
+            log_event("engine", "pseudo_reply_dropped_no_real_tab", real_tab_id=real_tab_id, pseudo_id=pseudo_id, text_len=len(text))
+            return
+        extra: dict[str, Any] = {"always": True} if always_relay else {}
+        asyncio.create_task(target.deliver_relayed_reply(text, task=task, is_voice=is_voice, **extra))
 
     return _send
 

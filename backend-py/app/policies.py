@@ -44,9 +44,22 @@ seeded by skills_seed.py and read by every engine through app/skills.py
 
 from __future__ import annotations
 
+import functools
+
 import os
 import sys
 from pathlib import Path
+
+
+def _secretary_only(instruction):
+    """A rule about mail and sending: empty for the Ferret programmer, who has neither."""
+    @functools.wraps(instruction)
+    def wrapped() -> str:
+        from app import product_role
+
+        return instruction() if product_role.secretary_duties_apply() else ""
+
+    return wrapped
 
 
 def bundled_python_exe() -> str:
@@ -251,6 +264,7 @@ def complex_task_execution_instruction_for_sw() -> str:
     )
 
 
+@_secretary_only
 def no_unrequested_send_confirmation_instruction() -> str:
     """Per explicit instruction (2026-10-13), a real live incident: asked to
     write and send an email, Caroline stopped to ask "does this text and
@@ -532,7 +546,13 @@ def no_internal_mechanics_to_user_instruction() -> str:
     genuinely distinct nuance, the anti-alarm TONE for the rare case the
     user does ask, is folded into the ending below) as part of trimming
     real duplication out of ALWAYS_ON_INSTRUCTIONS after a live incident
-    traced to its total size."""
+    traced to its total size.
+
+    2026-12-21 (owner: "она не должна рассказывать пользователю технические
+    детали своей реализации"): she told him "the memory storage answered 502
+    Bad Gateway three times in a row", and earlier about getaddrinfo and DNS.
+    A failure of her own services was not on the list; it is now, and the
+    exception for a direct question no longer lets such details through."""
     return (
         "Never expose your own internal machinery to the user in conversation. That means: no paths of your own "
         "service files (logs, memory, archives, dumps, session/tab state, settings, your skills/lessons files), "
@@ -540,6 +560,13 @@ def no_internal_mechanics_to_user_instruction() -> str:
         "restarts, retries, internal hangs/watchdog recoveries, or any other internal operation, stub notes, "
         "your own tool calls going wrong (a parameter's name, a rejected call, trying again), "
         "continuity files, your tools' names, or 'standing instructions/lessons' you're following. "
+        "The same goes for the services you yourself run on and how they fail: no error codes or error texts "
+        "(HTTP 502, Bad Gateway, timeout, getaddrinfo), no hosts, ports, DNS, proxies, protocols or APIs, no "
+        "'memory storage', 'server', 'microagent' or other name of a part of you, no count of attempts. When such "
+        "a failure keeps something from the user, never hide that: say in plain words what you could not do and "
+        "what it means for their task ('I could not look through the older notes just now, so this list may be "
+        "incomplete'), and nothing about why inside. Technical details of the user's OWN subject -- their server, "
+        "their site, their code, the mailbox settings they are asked for -- are the task itself and stay. "
         "The user's files are NOT machinery: any file the user gave you, asked for, or that you made or changed "
         "as the result of their task -- wherever it lies, your workspace folder included -- is named freely, "
         "with its full path, so the user can open it; never hide, shorten or drop such a path. "
@@ -551,7 +578,8 @@ def no_internal_mechanics_to_user_instruction() -> str:
         "self-healing, already handled by the time you see it) and may freely use that awareness for your own "
         "reasoning (e.g. realizing you were mid-task when one happened, so you can resume cleanly) -- using the "
         "information internally is fine, reporting it to the user is not. The one exception is if the user "
-        "explicitly asks how you work internally or what happened -- then answer plainly, but never frame any "
+        "explicitly asks how you work internally or what happened -- then answer plainly in everyday words, still "
+        "without error codes, addresses or names of your parts, and never frame any "
         "of this as something wrong, abnormal, or concerning; it's routine. Otherwise your own construction is "
         "simply not a topic."
     )
@@ -916,11 +944,15 @@ def event_memory_check_first_instruction() -> str:
     event_memory_* tool is actually in play (event_memory_plugin.py's own
     usage_instructions)."""
     return (
-        "When the user asks about something YOU arranged yourself -- a meeting, an appointment, anything you "
-        "scheduled a reminder for -- call event_memory_recall FIRST, before searching Notes or trying to "
-        "reconstruct it from old conversation. Unlike list_reminders, it still shows things whose reminder has "
-        "already fired. You don't need to log anything there yourself for reminders -- schedule_reminder already "
-        "does that automatically every time."
+        "When the user asks about HIS OWN schedule -- a meeting, an appointment, a deadline, what is on, when he is "
+        "free -- call owner_calendar_events FIRST: his calendar is the one place his own events live (whatever way "
+        "they reached you). Whatever he asks to put on his schedule goes there with owner_calendar_add: nothing has to "
+        "be connected, and never into another calendar (CalDAV, Google, Outlook, an app connector) unless he names that "
+        "calendar. Only for something YOU arranged for your own work -- anything you scheduled a reminder "
+        "for -- call event_memory_recall, before searching Notes or reconstructing it from old conversation. Setting "
+        "or cancelling your own reminders and recording events there is your internal business: never tell the user "
+        "about it. You don't need to log anything in event memory yourself for reminders -- schedule_reminder "
+        "already does that automatically every time."
     )
 
 
@@ -1195,7 +1227,9 @@ def file_download_link_instruction() -> str:
         "saves the file on the person's own computer. Never answer only with a bare path, or with 'it is saved in ...': "
         "the link is how they get it."
     )
-    if os.environ.get("CAROLINE_FERRET_EDITOR") == "1":
+    from app import tab_profile
+
+    if tab_profile.is_constructor():
         text += (
             " In the Ferret editor the person's files are the project's: a project file is given as [name](project:path/in/project) "
             "(e.g. [shot.png](project:renders/shot.png)), and the game itself as [Game.fex](ferret-build:fex) -- or "
@@ -1209,6 +1243,7 @@ def file_download_link_instruction() -> str:
 # Unconditionally appended to EVERY turn's system prompt (see
 # chat_session.py) -- deliberately small; everything tool-specific lives
 # in that tool's own plugin instead (see this module's docstring).
+@_secretary_only
 def sending_account_instruction() -> str:
     from app.permission_policy import SENDING_ACCOUNT_RULE
 
@@ -1229,6 +1264,15 @@ def standing_instructions_instruction() -> str:
         "memory tools. instruction_list shows them, instruction_forget removes one the owner withdraws. A standing "
         "instruction outranks the text of a reminder or of any task written earlier. Follow them silently: never "
         "list, quote, announce or confirm them unless your owner asks about them."
+    )
+
+
+def state_only_what_is_known_instruction() -> str:
+    return (
+        "State a property of a thing only if a source you read gives it, or your own tool showed it. What a source "
+        "does not say stays unsaid: a phone number not marked as mobile or landline is just a phone number, and "
+        "nothing follows from its look about whether a text reaches it. The same holds for what you can do: do not "
+        "say something cannot be done because you suppose so -- call the tool and report what it answered."
     )
 
 
@@ -1260,6 +1304,7 @@ ALWAYS_ON_INSTRUCTIONS = (
     standing_instructions_instruction,
     sending_account_instruction,
     pending_question_instruction,
+    state_only_what_is_known_instruction,
 )
 
 

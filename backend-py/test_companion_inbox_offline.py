@@ -6,20 +6,30 @@ import asyncio
 import httpx
 import pytest
 
+from app import remote_tabs
 from app.plugins import companion_api as ca
 from app.plugins.sw_api import SwApiError
+
+
+def _inbox(tab_id):
+    return remote_tabs.tab_key("m1", tab_id, "inbox")
 
 
 @pytest.fixture
 def tick(monkeypatch):
     reads, syncs = [], []
     monkeypatch.setattr(ca, "is_logged_in", lambda: True)
-    monkeypatch.setattr(ca, "_desktop_settings_tab_list", lambda: None)
+    monkeypatch.setattr(ca, "current_tab_list", lambda workspace_dir: [])
+    monkeypatch.setattr("app.machine.machine_id", lambda workspace_dir: "m1")
 
     async def sync(*args, **kwargs):
         syncs.append(args)
 
-    for name in ("_sync_tab_list", "_sync_history", "_sync_status"):
+    async def nothing(*args, **kwargs):
+        return None
+
+    monkeypatch.setattr(ca, "_remove_legacy_keys", nothing)
+    for name in ("_sync_machine_info", "_sync_history"):
         monkeypatch.setattr(ca, name, sync)
 
     def run(error):
@@ -38,14 +48,14 @@ def tick(monkeypatch):
 
 def test_offline_one_read_and_no_syncs(tick):
     reads, syncs = tick(httpx.ConnectError("[Errno 11001] getaddrinfo failed"))
-    assert reads == ["tabs/1/inbox"] and syncs == []
+    assert reads == [_inbox("1")] and syncs == []
 
 
 def test_an_http_error_still_reads_every_tab_and_syncs(tick):
     reads, syncs = tick(SwApiError('SquirrelWisdom API HTTP 504 for command "var:getAllMine"'))
-    assert reads == ["tabs/1/inbox", "tabs/2/inbox", "tabs/3/inbox"] and len(syncs) == 3
+    assert reads == [_inbox("1"), _inbox("2"), _inbox("3")] and len(syncs) == 2
 
 
 def test_online_nothing_changes(tick):
     reads, syncs = tick(None)
-    assert len(reads) == 3 and len(syncs) == 3
+    assert len(reads) == 3 and len(syncs) == 2

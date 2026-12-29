@@ -31,18 +31,20 @@ META_TOOL_NAMES = (LIST_GROUPS, LIST_TOOLS, DESCRIBE_TOOL, CALL_TOOL)
 MAX_NAMES_IN_GROUP_LINE = 8
 MAX_TOOL_LINE_CHARS = 200
 
-_server_of: dict[str, str] = {}      # tool name -> "caroline-<plugin>", filled by remember_catalog()
+_server_of_by_kind: dict[str, dict[str, str]] = {}      # tab kind (app/tab_profile.kind_key) -> tool name -> "caroline-<plugin>", filled by remember_catalog()
 
 
 def enabled() -> bool:
     return os.environ.get("CAROLINE_FLAT_TOOLS") != "1"
 
 
-def remember_catalog(plugins: list[Any]) -> None:
-    _server_of.clear()
+def remember_catalog(plugins: list[Any], kind: str = "") -> None:
+    """A tab with a profile of its own has other plugins than the rest, so each kind of tab keeps its own catalog."""
+    catalog = _server_of_by_kind.setdefault(kind, {})
+    catalog.clear()
     for plugin in plugins:
         for tool in plugin.tools:
-            _server_of[tool.name] = f"caroline-{plugin.name}"
+            catalog[tool.name] = f"caroline-{plugin.name}"
 
 
 def is_grouped(plugin: Any) -> bool:
@@ -148,6 +150,8 @@ def describe_tool_text(plugins: list[Any], name: str) -> str:
 
 def refusal_for_call(plugins: list[Any], name: str, args: Any) -> str | None:
     """A reason the call cannot be made (unknown tool, args not an object), written so the model can fix its next call; else None."""
+    if not (name or "").strip():
+        return 'call_tool needs "name": the tool\'s name, next to "args" and not inside it: {"name": "...", "args": {...}}.'
     if not isinstance(args, dict):
         return 'call_tool needs "args": an object with the tool\'s parameters (use {} for a tool without parameters).'
     if find_callable_tool(plugins, name) is None:
@@ -160,11 +164,24 @@ def refusal_for_call(plugins: list[Any], name: str, args: Any) -> str | None:
 
 # --- the meta calls as seen by code that reads tool calls --------------------------
 
+def call_parts(args: dict[str, Any]) -> tuple[str, Any]:
+    """(tool name, its args) of a call_tool call. A name put inside "args" instead of next to it is taken from there
+    (2026-12-19, DeepSeek in SW: {"args": {"path": ..., "name": "read_file"}} was refused four times in a row, and the turn went
+    to the dearest model). Only when there is no name of its own, so a tool's own "name" parameter is never touched."""
+    name, inner = args.get("name"), args.get("args")
+    if not name and isinstance(inner, dict) and isinstance(inner.get("name"), str):
+        name, inner = inner["name"], {k: v for k, v in inner.items() if k != "name"}
+        if set(inner) == {"args"} and isinstance(inner["args"], dict):      # the whole call was put inside "args"
+            inner = inner["args"]
+    return str(name or ""), {} if inner is None else inner
+
+
 def unwrap_call(name: str, args: Any) -> tuple[str, dict[str, Any]]:
     """call_tool(name, args) -> the real (name, args); anything else unchanged."""
-    if name.rsplit("__", 1)[-1] == CALL_TOOL and isinstance(args, dict) and isinstance(args.get("name"), str):
-        inner = args.get("args")
-        return args["name"], inner if isinstance(inner, dict) else {}
+    if name.rsplit("__", 1)[-1] == CALL_TOOL and isinstance(args, dict):
+        real, inner = call_parts(args)
+        if real:
+            return real, inner if isinstance(inner, dict) else {}
     return name, args if isinstance(args, dict) else {}
 
 
@@ -174,7 +191,9 @@ def effective_tool_name(name: str, args: Any) -> str:
     real, _ = unwrap_call(name, args)
     if real == name:
         return name
-    server = _server_of.get(real)
+    from app import tab_profile
+
+    server = _server_of_by_kind.get(tab_profile.kind_key(), {}).get(real)
     return f"mcp__{server}__{real}" if server else real
 
 

@@ -5,7 +5,7 @@ Caroline, as the tools prompt her").
 For a real user message, the sw.library.need microagent lists the things the work will be made of (what the message names
 first, then what such a scene has around it) as English queries; the CODE runs them against the library's ranked search and
 glues a block of cards (id@version, type, what it is) to the message, so every engine sees what the library already holds.
-A hint, not a restriction: she reads the cards and picks. Only in the constructor deployment (CAROLINE_FERRET_EDITOR=1).
+A hint, not a restriction: she reads the cards and picks. Only for the constructor: the deployment with CAROLINE_FERRET_EDITOR=1, or a tab whose profile is the constructor (app/tab_profile.py).
 
 No limits of its own (2026-11-26, the owner: no quantitative limits in the advisor or any tool): every thing the microagent
 names is searched, cards are shown whole, and when a search matches more than the library's first page the block says how
@@ -22,8 +22,10 @@ from app.logging_setup import log_event
 BLOCK_HEADER = "[Library look-up done for this message"
 
 
-def enabled() -> bool:
-    return os.environ.get("CAROLINE_FERRET_EDITOR") == "1"
+def enabled(tab_id: str | None = None) -> bool:
+    from app import tab_profile
+
+    return tab_profile.is_constructor(tab_id)
 
 
 def library_url() -> str:

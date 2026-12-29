@@ -1,5 +1,6 @@
 """instruction_memory -- the tool surface over app/instruction_memory.py: the owner's standing
-instructions, always in the system prompt, with priority + LFU eviction (see that module)."""
+instructions, high-priority ones always in the system prompt in full, the rest looked up by topic (see that module).
+Nothing is ever pushed out."""
 
 from __future__ import annotations
 
@@ -7,7 +8,8 @@ import json
 from typing import Any
 
 from app.instruction_memory import (
-    DEFAULT_PRIORITY, MAX_PRIORITY, add_instruction, forget_instruction, load_instructions, mark_applied,
+    ALWAYS_PRIORITY, DEFAULT_PRIORITY, MAX_PRIORITY, add_instruction, find, forget_instruction, load_instructions,
+    mark_applied,
 )
 from app.plugins.loader import Plugin, PluginTool
 from app.workspace_dir import WORKSPACE_DIR
@@ -18,29 +20,28 @@ def _dict(item: Any) -> dict[str, Any]:
 
 
 async def instruction_add(args: dict[str, Any], _rp: Any) -> dict[str, Any]:
+    from app import instruction_capture
+
+    # Kept as a clear, general instruction, merged with the one that already says it (owner's order 2026-12-27).
+    stored = [{"id": i.id, "text": i.text} for i in load_instructions(WORKSPACE_DIR)]
+    got = await instruction_capture.formulate(str(args.get("text") or ""), "", stored) if (args.get("text") or "").strip() else {"text": ""}
+    if "unclear" in got:
+        return {"text": f"Not kept: the rule cannot be understood on its own ({got['unclear']}). Ask the owner what it is about, "
+                        "or write it so that it can.", "is_error": True}
     try:
-        item, evicted, repeated = add_instruction(WORKSPACE_DIR, args.get("text") or "", args.get("priority"))
+        item, _evicted, repeated = add_instruction(WORKSPACE_DIR, got["text"], args.get("priority"),
+                                                  same_as=got.get("same_as"), merged=bool(got.get("merged")))
     except ValueError as exc:
         return {"text": str(exc)}
     result: dict[str, Any] = {"stored": _dict(item), "alreadyKnown": repeated}
-    dropped_self = any(e.id == item.id for e in evicted)
-    others = [e for e in evicted if e.id != item.id]
-    if dropped_self:
-        result["warning"] = (
-            "The list is full of higher-priority instructions and this one ranked lowest, so it was NOT kept. "
-            "Tell the owner, or raise its priority if it really outranks the others."
-        )
-    if others:
-        result["pushedOut"] = [_dict(e) for e in others]
-        result["note"] = "These lower-ranked instructions were pushed out to make room; tell the owner if one of them mattered."
     return {"text": json.dumps(result, ensure_ascii=False)}
 
 
-async def instruction_list(_args: dict[str, Any], _rp: Any) -> dict[str, Any]:
-    items = load_instructions(WORKSPACE_DIR)
+async def instruction_list(args: dict[str, Any], _rp: Any) -> dict[str, Any]:
+    items = find(load_instructions(WORKSPACE_DIR), str(args.get("query") or ""))
     if not items:
-        return {"text": "No standing instructions stored."}
-    return {"text": json.dumps([_dict(i) for i in sorted(items, key=lambda i: -i.priority)], ensure_ascii=False)}
+        return {"text": "No standing instructions stored." if not args.get("query") else "No standing instruction mentions that."}
+    return {"text": json.dumps([_dict(i) for i in items], ensure_ascii=False)}
 
 
 async def instruction_forget(args: dict[str, Any], _rp: Any) -> dict[str, Any]:
@@ -56,11 +57,15 @@ async def instruction_applied(args: dict[str, Any], _rp: Any) -> dict[str, Any]:
 _USAGE_INSTRUCTIONS = (
     "Your owner's standing instructions are shown to you in every system prompt. Rules your owner states in chat "
     "are stored by the application itself; use instruction_add only for a rule that reached you another way and is "
-    f"not in the list yet. Priority: {MAX_PRIORITY} = a hard rule the owner stressed or repeated, 4 = important, "
-    f"{DEFAULT_PRIORITY} = a normal rule (default), 2-1 = a mild preference. The list is small on purpose: when it is "
-    "full the lowest-priority, least-used entries are dropped. Never tell the owner what is in the list or what "
-    "changed in it unless they ask. Call instruction_applied(id) when an instruction actually changed what you "
-    "did in a turn (it counts toward keeping that instruction). instruction_forget(id) removes one the "
+    "not in the list yet -- above all a standing rule of the owner that you find in memory, or are about to tell "
+    "the owner you have, but that is missing from the list: the mail judge and the reports obey only this list, so "
+    "add it before you answer. "
+    f" Priority: {MAX_PRIORITY} = a hard rule the owner stressed or repeated, 4 = important, "
+    f"{DEFAULT_PRIORITY} = a normal rule (default), 2-1 = a mild preference. Rules of priority {ALWAYS_PRIORITY} and "
+    "above are in the prompt in full; the others are kept in full too, and the prompt lists only their topics: when a "
+    "topic comes up, call instruction_list(query) and follow what it returns. Nothing is ever dropped from the list. "
+    "Never tell the owner what is in the list or what changed in it unless they ask. Call instruction_applied(id) when "
+    "an instruction actually changed what you did in a turn (it ranks the rule higher). instruction_forget(id) removes one the "
     "owner withdraws."
 )
 
@@ -74,11 +79,15 @@ PLUGIN = Plugin(
             "instruction_add",
             "Keeps a standing instruction from your owner (a rule that applies to every future turn). "
             "\"text\" is the rule; \"priority\" 1-5 (5 = hard rule, default 3). Stating the same text again "
-            "raises its use count and priority instead of duplicating it. May push out the lowest-ranked "
-            "instruction when the list is full.",
+            "raises its use count and priority instead of duplicating it. Nothing is ever pushed out.",
             {"text": str, "priority": int | None}, instruction_add,
         ),
-        PluginTool("instruction_list", "Lists the stored standing instructions with ids, priorities and use counts.", {}, instruction_list),
+        PluginTool(
+            "instruction_list",
+            "Lists the stored standing instructions in full, with ids, priorities and use counts; \"query\" (words of a "
+            "topic) keeps only the ones that mention all of them, empty = all.",
+            {"query": str | None}, instruction_list,
+        ),
         PluginTool("instruction_forget", "Removes a standing instruction by id (the owner withdrew it).", {"id": str}, instruction_forget),
         PluginTool(
             "instruction_applied",

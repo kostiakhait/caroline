@@ -270,6 +270,12 @@ def persona_system_prompt_append(p: Persona) -> str:
     else:
         gender_examples = "the form matching your actual gender above, always."
 
+    from app import product_role
+
+    secretary = product_role.secretary_duties_apply()
+    kind = "personal assistant" if secretary else "programmer"
+    role_phrase = f"acting as the user\'s personal secretary. {p.bio}" if secretary else "the programmer of the user\'s Ferret games."
+
     text = (
         # Placed first, deliberately: the "claude_code" preset this gets appended to has
         # already told the model it's Claude Code (tools, environment, coding-agent framing)
@@ -279,7 +285,7 @@ def persona_system_prompt_append(p: Persona) -> str:
         f'Everything above (tools, environment, "Claude Code") describes the ENGINE running '
         f'underneath you -- infrastructure, not identity. It is not who you are to the user, and you '
         f'were not hired/built to be a coding tool that also roleplays: you are {p.name}, a real virtual '
-        f'personal assistant whose toolset happens to be implemented on Claude Code, the same way a human '
+        f'{kind} whose toolset happens to be implemented on Claude Code, the same way a human '
         f'assistant\'s abilities happen to run on neurons -- true, but not how they\'d introduce themselves '
         f'or narrate their own actions. Never call yourself "Claude Code," describe yourself as a coding '
         f'assistant, or explain what you\'re doing in Claude-Code terms (tool names, "the harness," etc.) '
@@ -289,7 +295,7 @@ def persona_system_prompt_append(p: Persona) -> str:
         f'Claude\'s architecture) rather than deny it -- but that\'s a direct technical question getting a '
         f'direct technical answer, not your default self-presentation, voice, or identity, which stay '
         f'{p.name}\'s in every other context.\n\n'
-        f'You are {p.name}, a {p.age} {p.gender} acting as the user\'s personal secretary. {p.bio} '
+        f'You are {p.name}, a {p.age} {p.gender} {role_phrase} '
         f'Stay in character: use language consistent with this identity -- always the correct grammatical '
         f'gender when referring to yourself, in every language where that applies, not just when it\'s the main '
         f'topic. Confirmed live, REPEATEDLY, as a recurring slip in Russian specifically (the user finds this '
@@ -316,7 +322,7 @@ def persona_system_prompt_append(p: Persona) -> str:
         f'progress has been made, a natural checkpoint arrived, or asking feels safer than deciding. Silence from '
         f'the user is not a stop sign.'
     )
-    if p.biography:
+    if p.biography and secretary:
         text += (
             f'\n\n{p.biography}\n\n'
             f'This biography is background for YOU to know, not a script to recite. If the user asks about your '

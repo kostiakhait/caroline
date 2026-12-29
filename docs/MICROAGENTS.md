@@ -62,11 +62,15 @@ See `permission_guard.py` for a compact example (schema, prompt, verify, `llm_ag
 | `turn.background.relay.worth` | `background_relay_worth.py` | Whether a background result is worth interrupting the user |
 | `content.summarize` | `content_summary.py` | Compression of long text |
 | `reminder.advisor` | `reminder_advisor.py` | Whether an existing reminder already covers a new one |
+| `reminder.whose` | `reminder_whose.py` | Whose a reminder is: the owner's (to his calendar) or Caroline's own (her schedule) |
+| `matter.check` | `matter_check.py` | Whether a matter has grounds to matter to the owner, its kind of date, whether he named it, whether he dismissed it |
+| `memory.formulate` | `memory_formulate.py` | A standing rule or a reminder note as a clear, general, self-contained instruction |
 | `turn.rung.advice` | `turn_rung_advice.py` | Start rung of a turn (stakes, conversation, reaction, rung history) |
 | `turn.reaction.score` | `reaction_score.py` | The user's reaction to what Caroline did (input to evolution) |
 
 **SW cascade advisors and checks:** `sw.memory.need`, `sw.tier.advice`, `sw.task.tags`,
 `sw.tools.groups` / `sw.tools.calls` (tool advisor), `sw.tool.effect`, `sw.action.scope`,
+`sw.action.check` / `sw.action.verify` (was a changing call whose answer never came done? app/action_outcome.py),
 `sw.account.consistency`, `sw.task.on_behalf`, `sw.content.extract` / `sw.content.grounding`,
 `sw.result.evidence` / `sw.result.complete`, `sw.attempt.progress`, `sw.history.compact`,
 `sw.turn.tools.summarize`. Web research uses the `web.*` agents in `web_research_agents.py`.

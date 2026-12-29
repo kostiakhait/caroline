@@ -7,7 +7,11 @@ import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import com.partnerssolutions.caroline.companion.data.model.Attachment
 import com.partnerssolutions.caroline.companion.data.model.ChatMessage
+import com.partnerssolutions.caroline.companion.data.model.MachineInfo
 import com.partnerssolutions.caroline.companion.data.model.TabStatus
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
 import com.partnerssolutions.caroline.companion.data.remote.CamerlengoRepository
 import com.partnerssolutions.caroline.companion.util.Logger
 import com.partnerssolutions.caroline.companion.util.TextFiltering
@@ -47,9 +51,13 @@ data class PendingAttachment(
  * show up without the user having to leave and re-open the tab.
  */
 class ChatViewModel(
+    private val machine: String,
     private val tabId: String,
     private val repository: CamerlengoRepository = CamerlengoRepository(),
 ) : ViewModel() {
+    // the tab's own keys on the server: machines/<machine>/tabs/<tab>/ (history_v2, att/<attId>, inbox/<msgId>)
+    private val base = "machines/$machine/tabs/$tabId"
+
     var messages by mutableStateOf<List<ChatMessage>>(emptyList())
         private set
     var isLoading by mutableStateOf(true)
@@ -98,7 +106,7 @@ class ChatViewModel(
         viewModelScope.launch {
             try {
                 val id = UUID.randomUUID().toString().replace("-", "")
-                repository.setMine("tabs/$tabId/inbox/$id", mapOf("stop" to true, "ts" to System.currentTimeMillis()))
+                repository.setMine("$base/inbox/$id", mapOf("stop" to true, "ts" to System.currentTimeMillis()))
                 Logger.i("sent stop into tab $tabId inbox ($id)")
             } catch (exc: Exception) {
                 Logger.e("stop failed for tab $tabId", exc)
@@ -210,7 +218,7 @@ class ChatViewModel(
                 when {
                     attId == null -> Attachment(name = name, mimeType = mimeType, tooLarge = tooLarge)
                     else -> attachmentCache[attId] ?: run {
-                        val data = repository.getMine("tabs/$tabId/att/$attId") as? Map<*, *>
+                        val data = repository.getMine("$base/att/$attId") as? Map<*, *>
                         val base64 = data?.get("dataBase64") as? String
                         val att = Attachment(name = name, mimeType = mimeType, dataBase64 = base64)
                         // Only cache a real hit -- a miss (not uploaded yet) must be retried next refresh.
@@ -232,7 +240,7 @@ class ChatViewModel(
     /** Old per-key format (tabs/<tabId>/history/<index>) -- only used when a
      * desktop that predates history_v2 is on the other end. */
     private suspend fun loadLegacy(): List<ChatMessage> {
-        val raw = repository.getAllMine("tabs/$tabId/history")
+        val raw = repository.getAllMine("$base/history")
         return raw.entries
             .mapNotNull { (key, value) ->
                 val index = (key as? String)?.toIntOrNull() ?: return@mapNotNull null
@@ -263,7 +271,7 @@ class ChatViewModel(
 
     private suspend fun refreshOnce() {
         try {
-            val v2 = repository.getMine("tabs/$tabId/history_v2") as? Map<*, *>
+            val v2 = repository.getMine("$base/history_v2") as? Map<*, *>
             val synced = (v2?.let { loadV2(it) }) ?: loadLegacy()
             // Drop any optimistic echo whose text now has a real synced
             // counterpart -- the backend round-trip caught up.
@@ -301,11 +309,16 @@ class ChatViewModel(
      */
     private suspend fun refreshStatus() {
         try {
-            (repository.getMine("tabs/$tabId/status") as? Map<*, *>)?.let { raw ->
-                tabStatus = TabStatus(
-                    state = raw["state"] as? String ?: "ready",
-                    reason = raw["reason"] as? String ?: "",
-                )
+            // the lamp of every tab of the machine is in machines/<machine>/info (backend _sync_machine_info)
+            (repository.getMine("machines/$machine/info") as? Map<*, *>)?.let { raw ->
+                val info = MachineInfo.parse(machine, raw)
+                val tab = info.tabs.firstOrNull { it.id == tabId }
+                tabStatus = when {
+                    tab == null -> TabStatus("error", "This tab is not on ${info.host} any more.")
+                    !info.online -> TabStatus("recovering", "${info.host} is not online (last seen ${
+                        SimpleDateFormat("HH:mm", Locale.getDefault()).format(Date(info.seen))}).")
+                    else -> TabStatus(tab.state, tab.reason)
+                }
                 if (!isBusy) isStopping = false
             }
         } catch (exc: Exception) {
@@ -341,7 +354,7 @@ class ChatViewModel(
                         )
                     }
                 }
-                repository.setMine("tabs/$tabId/inbox/$id", payload)
+                repository.setMine("$base/inbox/$id", payload)
                 Logger.i("sent message into tab $tabId inbox ($id), attachment=${attachment != null}")
                 optimisticMessages = optimisticMessages + ChatMessage(
                     index = Int.MAX_VALUE - optimisticMessages.size,

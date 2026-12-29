@@ -13,7 +13,8 @@ from app.microagents import mail_importance as mi
 def _judge(monkeypatch, important_subjects=()):
     seen = {}
 
-    async def judged(rules, messages):
+    async def judged(rules, messages, recent=None):
+        seen["recent"] = recent
         seen["rules"] = rules
         return {n for n, m in enumerate(messages, 1) if m["subject"] in important_subjects}
 
@@ -114,7 +115,7 @@ def test_the_owners_own_rules_reach_the_judge_and_a_failed_judge_protects_the_le
     assert seen["rules"] == ["Letters from my accountant are always important"]
     assert "visa centres" in mi.prompt_importance({"rules": [], "messages": []}, None)   # institutions count too
 
-    async def cannot(rules, messages):
+    async def cannot(rules, messages, recent=None):
         return None
 
     monkeypatch.setattr(mi, "important_numbers", cannot)
@@ -134,7 +135,8 @@ def test_messenger_notes_can_be_judged_by_the_owners_rules(tmp_path, monkeypatch
     delivered = []
     verdicts = [{1}, set()]
 
-    async def judged(rules, messages):
+    async def judged(rules, messages, recent=None):
+        seen["recent"] = recent
         return verdicts.pop(0)
 
     monkeypatch.setattr(mi, "important_numbers", judged)
@@ -178,3 +180,44 @@ def test_a_listing_carries_the_waiting_letters_of_its_folder(tmp_path, monkeypat
     assert [(m["uid"], m.get("awaitingReaction", False)) for m in listed] == [(7, False), (1, True)]
     searched = _json.loads(asyncio.run(ep.email_list_messages({"address": "me@z", "query": "x"}, None))["text"])
     assert [m["uid"] for m in searched] == [7]
+
+
+def test_a_new_rule_silences_an_important_letter_that_is_already_waiting(tmp_path, monkeypatch):
+    """2026-12-18: rules lost in an import were given again, and the letters judged before them stayed important."""
+    from app import instruction_memory as im
+
+    ws = str(tmp_path)
+    _judge(monkeypatch, {"contract"})
+    assert _annotate(ws)[1]["reportCode"] == "new"
+    im.add_instruction(ws, "Do not report mail from a@x")
+    _judge(monkeypatch, set())                                   # the judge now follows the new rule
+    by = _annotate(ws)
+    assert not by[1]["important"] and by[1]["reportCode"] != "new"
+
+
+def test_letters_are_not_judged_again_while_the_rules_stay_the_same(tmp_path, monkeypatch):
+    ws = str(tmp_path)
+    seen = _judge(monkeypatch, {"contract"})
+    _annotate(ws)
+    seen.clear()
+    _annotate(ws)
+    assert "rules" not in seen                                   # nothing was sent to the judge
+
+
+def test_the_judge_sees_what_the_owner_just_did(tmp_path, monkeypatch):
+    """2026-12-18: a "payment credited" letter came right after the owner's own payment and was reported as news."""
+    from app import dialogue_log as dl
+
+    ws = str(tmp_path)
+    dl.append(ws, "1", dl.USER, "I paid the hosting just now")
+    seen = _judge(monkeypatch, {"contract"})
+    _annotate(ws)
+    assert any("I paid the hosting just now" in line for line in seen["recent"])
+
+
+def test_the_recent_exchange_leaves_out_what_is_older_than_the_window(tmp_path):
+    from app import dialogue_log as dl
+
+    ws = str(tmp_path)
+    dl.append(ws, "1", dl.USER, "now")
+    assert dl.recent_exchange(ws, within_s=60) and dl.recent_exchange(ws, within_s=-1) == []

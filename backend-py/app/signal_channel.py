@@ -78,7 +78,7 @@ _ACCOUNT_LABEL = {"self": "your own", "owner": "the owner's"}
 
 JAVA_HOME = os.environ.get("CAROLINE_JAVA_HOME", "")
 SIGNAL_CLI_BAT = os.environ.get("CAROLINE_SIGNAL_CLI_BAT", "")
-DAEMON_PORT_BY_ACCOUNT = {"self": 7592, "owner": 7593}
+DAEMON_PORT_BY_ACCOUNT = {"self": int(os.environ.get("CAROLINE_SIGNAL_PORT_SELF") or 7592), "owner": int(os.environ.get("CAROLINE_SIGNAL_PORT_OWNER") or 7593)}
 DAEMON_READY_TIMEOUT_S = 20.0
 RPC_TIMEOUT_S = 30.0
 _NO_WINDOW = getattr(subprocess, "CREATE_NO_WINDOW", 0)

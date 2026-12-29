@@ -1,6 +1,9 @@
 from __future__ import annotations
 
 from app.chat_session_shared import *  # noqa: F401,F403 -- see that module's own header
+import re
+
+from app import tab_profile
 
 DELIVERY_CORRECTION_COOLDOWN_S = 300.0
 # What is left of a message after its repeated question is cut is shown only when it says something on its own.
@@ -135,7 +138,7 @@ class DialogueTranscriptMixin:
             lines.append(f"User: {question}")
 
         return "\n".join(lines[-limit:])
-    async def _translate_wire_visible_text(self, wire: dict[str, Any]) -> dict[str, Any] | None:
+    async def _translate_wire_visible_text(self, wire: dict[str, Any], must_show: bool = False) -> dict[str, Any] | None:
         """Per explicit instruction (2026-09-15): forced translation used
         to be narration-only (generate_progress_comment) -- confirmed live
         this left a real gap: the real Claude model itself dropped a terse
@@ -178,7 +181,12 @@ class DialogueTranscriptMixin:
         already does for the model's OWN [[NO_UPDATE]] replies; if that
         empties the message of everything worth showing, returns None --
         callers must check for that the same way they already do for
-        _strip_no_update_from_wire's own result."""
+        _strip_no_update_from_wire's own result.
+
+        must_show (2026-12-23, the owner's order): a message Caroline's own code says the user must read -- the report of why
+        a task stopped -- is translated and put in the persona's gender like any other, but no check withholds or rewrites it
+        (review, repeat, already-answered, reminders). Live: the review turned the stop report into [[NO_UPDATE]], and the
+        owner never learned his task had been dropped."""
         if wire.get("type") != "assistant":
             return wire
         content_blocks = wire.get("message", {}).get("content") or []
@@ -219,7 +227,7 @@ class DialogueTranscriptMixin:
                 continue
             original_text = text
             try:
-                reviewed = await review_reply(text, task=task)
+                reviewed = None if must_show else await review_reply(text, task=task)
             except Exception as exc:
                 log_event("engine", "review_reply_failed", tab_id=self.tab_id, error=str(exc))
                 reviewed = None
@@ -243,10 +251,10 @@ class DialogueTranscriptMixin:
                 )
                 text = reviewed
                 block["text"] = text
-            is_silent = _NO_UPDATE_SENTINEL in text or _is_silent_reply_paraphrase(text)
+            is_silent = not must_show and (_NO_UPDATE_SENTINEL in text or _is_silent_reply_paraphrase(text))
             # A reply to an internal message (a finished background task, a check) that only repeats what the user was told
             # a moment ago is not shown (2026-10-26: one finished job was reported three times in 40 seconds).
-            if not is_silent and not self.pending_is_real_user and (self._recent_repeat_of(text) or await self._says_nothing_new(text)):
+            if not is_silent and not must_show and await self._only_repeats(text, self.pending_is_real_user):
                 log_event("engine", "repeat_reply_suppressed", tab_id=self.tab_id, text=text[:300])
                 is_silent = True
             # Per explicit instruction (2026-10-13): current_language_name(tab_id)
@@ -315,14 +323,14 @@ class DialogueTranscriptMixin:
             # BEFORE delivery-completeness (and suppresses it if it fires):
             # a message about to be hidden from the user has nothing worth
             # checking for completeness.
-            if not is_silent:
+            if not is_silent and not must_show:
                 remainder = await self._check_question_already_answered(text)
                 if remainder == "":
                     is_silent = True
                 elif remainder:
                     text = remainder
                     block["text"] = text
-            if not is_silent:
+            if not is_silent and not must_show:
                 left = await self._without_repeated_reminders(block["text"], self.pending_is_real_user)
                 if not left:
                     is_silent = True
@@ -336,6 +344,9 @@ class DialogueTranscriptMixin:
             if not is_silent:
                 # It never blocks the send (it only corrects afterwards), so the message does not wait for it.
                 self._run_beside(self._check_delivery_completeness(text))
+                # What the turn showed, read for a promise to come back once the turn ends (_keep_promised_return).
+                if not self.headless:
+                    self.__dict__.setdefault("_turn_shown_texts", []).append(text)
             if is_silent:
                 log_event("engine", "review_reply_produced_no_update", tab_id=self.tab_id, text=text)
                 if not self.headless:
@@ -437,6 +448,55 @@ class DialogueTranscriptMixin:
                 f"that answer now; do not ask it again.]"
             )
         return remainder
+    def _fire_promised_return_check(self) -> None:
+        """At the end of a turn: what it showed is read for a promise to come back (owner's order 2026-12-25, see
+        _keep_promised_return). Read at the END, so a reminder she schedules herself after her text is seen."""
+        shown = self.__dict__.pop("_turn_shown_texts", None)
+        if shown and not self.headless:
+            self._run_beside(self._keep_promised_return("\n\n".join(shown)))
+
+    async def _keep_promised_return(self, shown: str) -> None:
+        """Owner's order 2026-12-25: when she says she will come back to the work by herself ("I'll try again in a few
+        minutes", "around 02:00"), the return is certain. Writing schedule_reminder was hers alone, and the words and the
+        schedule parted (live: "in a couple of minutes" with the only reminder thirteen minutes later; the owner asked
+        before it fired). turn.promise.return reads the words; scheduler_plugin.keep_promise schedules the return at the
+        time the words named, or brings her own reminder about the same work forward to it. Nothing is told to the
+        owner: the return itself is what he sees. A failed reading is logged; it never stops the turn."""
+        from app import akinakes_agents, pseudo_tab
+        from app.plugins import scheduler_plugin
+        from app.plugins.voice_api import _run_local_microagent
+        from app.microagents.promised_return import PROMISED_RETURN
+
+        if pseudo_tab.is_pseudo_tab_id(self.tab_id) and akinakes_agents.is_agent_activity(pseudo_tab.activity_id_from_pseudo(self.tab_id)):
+            return   # an Akinakes agent is woken by its own calendar and the bus, never by a reminder
+        tab = pseudo_tab.real_tab_id_from_pseudo(self.tab_id)
+        pending = scheduler_plugin.pending_of_tab(tab)
+        reminders = [{"id": r["id"], "note": r.get("note") or "", "schedule": scheduler_plugin._schedule_text(r.get("cron"), r.get("dueAtIso"))}
+                     for r in pending]
+        try:
+            result = await _run_local_microagent(PROMISED_RETURN, "app.microagents.promised_return", {
+                "now_iso": datetime.now().astimezone().isoformat(timespec="seconds"), "reminders": reminders,
+                "recent_dialogue": self._gather_recent_dialogue_for_permission_guard(), "final_text": shown})
+        except Exception as exc:  # noqa: BLE001
+            log_event("engine", "promised_return_check_failed", tab_id=self.tab_id, error=str(exc)[:200])
+            return
+        if not result or result.get("status") != "ok":
+            log_event("engine", "promised_return_check_failed", tab_id=self.tab_id, error=(result or {}).get("error"))
+            return
+        out = result.get("output") or {}
+        if not out.get("promises"):
+            return
+        if getattr(self, "_post_turn_checks_halted", False):
+            log_event("engine", "promised_return_not_kept_after_stop", tab_id=self.tab_id)
+            return   # the owner's Stop came while the words were read: the stopped work has no way back
+        try:
+            kept = scheduler_plugin.keep_promise(tab, str(out["note"]), str(out["due_at_iso"]), str(out.get("covered_by") or ""))
+        except Exception as exc:  # noqa: BLE001
+            log_event("engine", "promised_return_keep_failed", tab_id=self.tab_id, error=str(exc)[:200])
+            return
+        log_event("engine", "promised_return", tab_id=self.tab_id, outcome=kept, pointer=str(out.get("pointer"))[:200],
+                  due_at=out.get("due_at_iso"), covered_by=out.get("covered_by"))
+
     async def _check_delivery_completeness(self, final_text: str) -> None:
         """Per explicit instruction (2026-10-18), after a real incident:
         Caroline narrated having shown the user a Chinese email draft for
@@ -463,7 +523,7 @@ class DialogueTranscriptMixin:
         dialogue = self._gather_recent_dialogue_for_permission_guard()
         from app import action_ledger
 
-        done = action_ledger.checker_note(self.workspace_dir)
+        done = action_ledger.checker_note(tab_profile.state_dir(self.workspace_dir, self.tab_id))
         if done:
             dialogue = dialogue + chr(10) * 2 + done
         try:
@@ -483,6 +543,7 @@ class DialogueTranscriptMixin:
             return
         self._last_delivery_correction_at = now
         log_event("engine", "delivery_incomplete", tab_id=self.tab_id, missing=missing)
+        self._owe_content()
         pointer = result.get("pointer") or ""
         # Rewritten 2026-11-17 (explicit instruction): the note never orders new content. It only repairs a promise the
         # message itself made, and only when the user asked for that content; it never asks for a new draft or task.
@@ -566,8 +627,7 @@ class DialogueTranscriptMixin:
             return
         log_event("engine", "transcript_patch_empty_file", tab_id=self.tab_id)
     # edition:end
-    async def deliver_relayed_reply(self, text: str, task: str | None = None, is_voice: bool = False, always: bool = False,
-                                    reminder: str | None = None) -> None:
+    async def deliver_relayed_reply(self, text: str, task: str | None = None, is_voice: bool = False, always: bool = False) -> None:
         """Per explicit instruction (2026-10-13), "Фоновые задачи... должны
         мержиться только на уровне вывода пользователю": delivers a reply that
         was generated and already reviewed inside a DIFFERENT (headless)
@@ -597,12 +657,10 @@ class DialogueTranscriptMixin:
         separate, dedicated check for that; runs before translation so a
         suppressed message costs nothing further.
 
-        `reminder` (2026-11-27): the note of a one-off reminder that came due. The message is marked as a reminder by code,
-        and when its turn produced no text the note itself is shown: a reminder that fires is always seen."""
+        Her own reminder's note is never shown in place of what her turn said, nor is her report marked as a reminder
+        to the owner (2026-12-27): her reminders are hers (2026-12-09); whatever the owner is to be told, she tells him."""
         from app.plugins.voice_api import check_background_relay_worth, translate_text
 
-        if reminder:
-            text = f"⏰ Reminder: {text}" if text else f"⏰ Reminder: {reminder}"
         # `always` goes past BOTH filters (2026-11-27, live: a reminder's result and a scheduled mail report with a new
         # letter in it were dropped here as "repeats", and the owner never saw either).
         if not always and self._recent_repeat_of(text):

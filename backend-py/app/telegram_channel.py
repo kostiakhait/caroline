@@ -46,6 +46,7 @@ from typing import Any, Awaitable, Callable
 
 from telethon import TelegramClient, events, utils
 from telethon.errors import SessionPasswordNeededError
+from telethon.network.connection import ConnectionTcpFull
 from telethon.sessions import StringSession
 from telethon.tl.functions.channels import CreateChannelRequest, DeleteChannelRequest
 from telethon.tl.functions.contacts import BlockRequest, DeleteContactsRequest, ImportContactsRequest, UnblockRequest
@@ -53,6 +54,7 @@ from telethon.tl.functions.messages import CreateChatRequest, DeleteChatRequest
 from telethon.tl.types import Channel, Chat, InputPhoneContact
 
 from app.logging_setup import log_event
+from app.rocat_proxy import open_tunnel, proxy_url
 from app.untrusted_text import third_party_label, third_party_text
 from app.secret_store import decrypt_text_from_file, encrypt_text_to_file, messenger_secrets_dir
 from app.task_supervisor import supervise
@@ -103,7 +105,21 @@ def _require_app_credentials() -> None:
         )
 
 
+class _ThroughRoCat(ConnectionTcpFull):
+    """Telethon's own TCP connection, opened through RoCat's proxy (app/rocat_proxy.py) instead of straight out."""
+
+    async def _connect(self, timeout=None, ssl=None):  # noqa: ANN001, ANN202 -- Telethon's signature
+        if ssl:
+            raise ConnectionError("a TLS connection to Telegram is not opened through RoCat")
+        self._reader, self._writer = await open_tunnel(self._ip, self._port, timeout)
+        self._codec = self.packet_codec(self)
+        self._init_conn()
+        await self._writer.drain()
+
+
 def _new_client(session: str = "") -> TelegramClient:
+    if proxy_url():
+        return TelegramClient(StringSession(session), TELEGRAM_API_ID, TELEGRAM_API_HASH, connection=_ThroughRoCat)
     return TelegramClient(StringSession(session), TELEGRAM_API_ID, TELEGRAM_API_HASH)
 
 
@@ -380,12 +396,12 @@ class _SeenStore:
         if not force and now - self._saved_at < self.SAVE_EVERY_S:
             return
         self._saved_at = now
+        # Written off the event loop, and not when nothing changed (2026-12-23, app/file_writes.py).
+        from app import file_writes
+
         try:
-            path = self._path()
-            tmp = path.with_suffix(".tmp")
-            tmp.write_text(json.dumps(self._load()), encoding="utf-8")
-            tmp.replace(path)
-        except OSError as exc:
+            file_writes.write_text_soon(self._path(), json.dumps(self._load()))
+        except (OSError, ValueError) as exc:
             log_event("plugin:telegram", "seen_save_failed", error=str(exc)[:200])
 
     def _account(self, account: str) -> dict[str, Any]:

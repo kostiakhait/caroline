@@ -9,7 +9,7 @@ Three steps, in this order:
 
 What the user answers is kept in <workspace>/wizard.json, which the settings mirror (settings_mirror.py)
 writes to Notes -- so a reinstall that logs in gets the answers back and the wizard has nothing left to ask.
-The sign-in tokens of Claude and Codex are NOT kept there (they stay in ~/.claude and ~/.codex).
+The sign-in tokens of Claude and Codex are NOT kept there (they stay in her own Claude home, <workspace>/claude-config, and ~/.codex).
 
 Nothing here logs a password; the secrets go to the same stores the rest of Caroline already uses."""
 
@@ -61,14 +61,17 @@ def _email_ok(address: str) -> bool:
     return bool(re.fullmatch(r"[^@\s]+@[^@\s]+\.[^@\s]+", address or ""))
 
 
-async def _vault_mailboxes() -> list[str]:
-    """Addresses that have a vault:email:<address> note (a mailbox the notes already hold)."""
+async def _vault_mailboxes(strict: bool = False) -> list[str]:
+    """Addresses that have a vault:email:<address> note (a mailbox the notes already hold). strict: the notes not
+    answering is an error, not an empty list (the mail page must not take a notes service that is still starting for "no mailboxes")."""
     try:
         from app.plugins import email_credentials
 
         index = await settings_mirror._index(email_credentials.VAULT_FOLDER)
     except Exception as exc:  # noqa: BLE001 -- the wizard still works from what it has recorded itself
         log_event("engine", "wizard_vault_list_failed", error=str(exc)[:200])
+        if strict:
+            raise
         return []
     out = []
     for title in index:

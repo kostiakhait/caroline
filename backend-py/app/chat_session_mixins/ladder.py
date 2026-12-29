@@ -3,6 +3,7 @@ from __future__ import annotations
 import asyncio
 import os
 
+from app import aux_models, sw_codex
 from app.chat_session_shared import *  # noqa: F401,F403 -- see that module's own header
 from app import claude_ladder, codex_rungs, rung_advice
 
@@ -42,6 +43,8 @@ class LadderMixin:
         from Codex's model list (asked once per session; None: no ladder)."""
         if getattr(self, "engine_kind", "") != "openai":
             return claude_ladder.RUNGS
+        if getattr(self, "engine_sw", False):
+            return sw_codex.RUNGS          # SW on Codex: the owner's fixed ladder, not Codex's own model list
         if self._codex_rungs_task is None:
             self._codex_rungs_task = asyncio.ensure_future(self._codex_rungs_resolve())
         try:
@@ -88,7 +91,10 @@ class LadderMixin:
         if not rungs:
             return None, ""
         engine = "codex" if self._ladder_provider() == "openai" else "claude"
-        ladder = codex_rungs.ladder(rungs) if engine == "codex" else rung_advice.CLAUDE_LADDER
+        if getattr(self, "engine_sw", False):
+            ladder = list(zip(rungs, sw_codex.GOOD_FOR))   # the SW rungs' own roles, cheapest to strongest
+        else:
+            ladder = codex_rungs.ladder(rungs) if engine == "codex" else rung_advice.CLAUDE_LADDER
         return await rung_advice.advise(
             engine, ladder, request, self._ladder_recent_dialogue(), self.workspace_dir, self.tab_id, self._reaction_task,
         )
@@ -169,6 +175,31 @@ class LadderMixin:
         if wire is not None:
             await self.send({"type": "sdk_message", "message": wire, "isVoice": self.turn_is_voice})
 
+    async def _send_gave_up(self, turn: claude_ladder.LadderTurn) -> None:
+        # The stopped task is stopped for good (owner, 2026-12-23: a task goes on openly with the narrator, or stops with a
+        # report -- never on in internal turns). Its operations still running are cancelled like on Stop: their completion
+        # notes used to start turns of their own that took the task up again with no narrator (live: a failed request_info).
+        cancelled = REGISTRY.cancel_for_tab(self.tab_id)
+        if cancelled:
+            log_event("engine", "claude_ladder_gave_up_cancelled_operations", tab_id=self.tab_id, count=cancelled)
+        try:
+            # must_show: the report of why the task stopped is never withheld by the reply checks (live 2026-12-23: the
+            # review turned the old fixed line into [[NO_UPDATE]] and the owner was never told).
+            wire = await self._translate_wire_visible_text({
+                "type": "assistant", "parent_tool_use_id": None,
+                "message": {"role": "assistant", "content": [{"type": "text", "text": claude_ladder.gave_up_text(turn)}]},
+            }, must_show=True)
+            if wire is None:
+                return
+            await self.send({"type": "sdk_message", "message": wire, "isVoice": self.turn_is_voice})
+            self.real_user_turn_answered = True
+            self.last_visible_output_at = time.monotonic()
+            self.turn_saw_any_visible_text = True
+            if self.pending_is_real_user:
+                self._turn_last_visible_text = claude_ladder.visible_text(wire)
+        except Exception as exc:  # noqa: BLE001 -- the turn still ends
+            log_event("engine", "claude_ladder_gave_up_text_failed", tab_id=self.tab_id, error=str(exc)[:200])
+
     async def _ladder_before_yield(self, item: dict[str, Any]) -> None:
         """Called by _input_stream for each queued message just before the SDK gets it."""
         try:
@@ -207,7 +238,8 @@ class LadderMixin:
                     log_event("engine", "claude_ladder_kept_rung", tab_id=self.tab_id, kept=rungs[current],
                               wanted=rungs[rung], real_user=real_user)
                     rung = current
-            turn = claude_ladder.LadderTurn(user_text=text, rung=rung, start_rung=rung, real_user=real_user, rungs=rungs)
+            turn = claude_ladder.LadderTurn(user_text=text, rung=rung, start_rung=rung, real_user=real_user, rungs=rungs,
+                                            stall_step=True)   # one rung at a time in every mode (2026-12-19)
             if await self._ladder_set_turn_model(turn):
                 self._ladder = turn
                 log_event("engine", "claude_ladder_turn_started", tab_id=self.tab_id, model=turn.model,
@@ -230,11 +262,23 @@ class LadderMixin:
         if turn is None or not turn.active:
             return
         try:
+            stuck = turn.stuck_reason()
+            if stuck:
+                # There is no stronger model to hand it to: the turn is interrupted, and its result tells the user
+                # (_ladder_on_result). In every engine, since nothing goes on after it.
+                log_event("engine", "claude_ladder_gave_up", tab_id=self.tab_id, model=turn.model, reason=stuck, calls=turn.calls)
+                turn.gave_up = stuck
+                try:
+                    await self.client.interrupt()
+                except Exception:
+                    turn.gave_up = ""       # not stopped: the next message tries again
+                    raise
+                return
             reason = turn.stall_reason()
             if not reason:
                 return
             was = turn.model
-            turn.raise_to_top(reason)
+            turn.raise_after_stall(reason)
             if await self._ladder_set_turn_model(turn):
                 log_event("engine", "claude_ladder_stall_raised", tab_id=self.tab_id, frm=was, to=turn.model, reason=reason,
                           calls=turn.calls, failures=turn.failures)
@@ -300,6 +344,21 @@ class LadderMixin:
             self._ladder_last_result_at = time.monotonic()
         if turn is None or not turn.active or fake:
             return False
+        if self.user_stop_requested or self._stop_killed_idle_engine:
+            # The result of a turn the owner had just stopped: the engine finished it before the kill reached it. Nothing of
+            # it is shown, judged or continued on a higher rung -- Stop is final (2026-12-18, live: "the stop button does
+            # not take her the first time": the stopped turn's answer still arrived, and a rejected attempt queued the next
+            # rung).
+            turn.active, turn.held = False, []
+            log_event("engine", "claude_ladder_result_dropped_after_stop", tab_id=self.tab_id)
+            return True
+        if turn.gave_up:
+            # The top model was stopped for repeating failed calls (_ladder_stall_check): the user hears that it is not done, and why.
+            # The check after the turn ("did you finish?") would send the same model back into the same loop.
+            turn.active, turn.held = False, []
+            self._post_turn_checks_halted = True
+            await self._send_gave_up(turn)
+            return False
         if turn.restart_note:
             # The stall guard stopped this Codex turn: nothing of it is shown, the top model goes on in the same thread.
             note, turn.restart_note = turn.restart_note, ""
@@ -316,12 +375,21 @@ class LadderMixin:
             action, note = "done", ""
             if not turn.is_top and not is_error and (blanks := claude_ladder.blanks_note(candidate)):
                 action, note = "up", blanks
+            elif not turn.is_top and not is_error and (unused := turn.unused_lookup()):
+                action, note = "up", unused
             elif claude_ladder.needs_verdict(turn, candidate, is_error):
                 from app.small_model_engine import verify_claude_attempt
 
                 action, note = await verify_claude_attempt(
                     turn.user_text, candidate, list(turn.trace), not turn.is_top, self.tab_id, self._ladder_recent_dialogue(),
+                    **({"model": aux_models.verifier()} if aux_models.verifier() else {}),
+                    can_retry=not turn.retried,
                 )
+            if action == "retry":
+                turn.retry_rung(note)
+                log_event("engine", "claude_ladder_retried", tab_id=self.tab_id, model=turn.model, note=note[:200])
+                self._ladder_queue_continuation(turn, note)
+                return True
             if action == "up" and not turn.is_top:
                 turn.next_rung(note)
                 if await self._ladder_set_turn_model(turn):
@@ -337,7 +405,8 @@ class LadderMixin:
         if turn.real_user:
             codex = self._ladder_provider() == "openai"
             rung_advice.record(self.workspace_dir, self.tab_id, "codex" if codex else "claude", turn.user_text,
-                               codex_rungs.ladder(turn.rungs) if codex else rung_advice.CLAUDE_LADDER,
+                               (list(zip(turn.rungs, sw_codex.GOOD_FOR)) if getattr(self, "engine_sw", False)
+                                else codex_rungs.ladder(turn.rungs) if codex else rung_advice.CLAUDE_LADDER),
                                turn.start_rung, turn.rung, turn.escalations)
         await self._ladder_flush(turn)
         return False

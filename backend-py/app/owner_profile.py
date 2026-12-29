@@ -86,6 +86,10 @@ def owner_profile_system_prompt_clause(profile: OwnerProfile) -> str:
     contrasts with persona_system_prompt_append's OWN self-gender-agreement rule, since
     conflating "my gender" with "the person I'm talking to's gender" is exactly the
     observed bug this exists to fix."""
+    from app import product_role
+
+    if not product_role.secretary_duties_apply():
+        return ""
     if profile.is_set:
         facts = ", ".join(p for p in (profile.name, profile.age, profile.gender) if p)
         return (

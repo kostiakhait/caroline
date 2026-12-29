@@ -41,6 +41,10 @@ STALL_REPEATS = 6                  # the same tool called this many times (an at
 STALL_REPEAT_AFTER_S = 240         # ... after at least this long
 STALL_LONG_S = 480                 # a turn this long, with at least STALL_LONG_CALLS calls, and a failure or a loop in it
 STALL_LONG_CALLS = 25
+# The top rung has nobody above it: a turn there is ended when it only repeats calls that have already failed (2026-12-19, SW: the
+# strongest model made the same failing calls 400 times and only a person's stop ended it). Hard work with failures in it goes on:
+# any call that works starts the count again, and a new call is not a repeat.
+STUCK_REPEATS = 8
 # What a tool result that did not work looks like (its first lines only).
 _FAILED_RESULT = re.compile(
     r'"ok"\s*:\s*false|\btimed out\b|\bunknown command\b|\bHTTP [45]\d\d\b|^\s*error\b|\bnot found\b|\bis outside the project\b'
@@ -74,12 +78,28 @@ class LadderTurn:
     escalations: list[str] = field(default_factory=list)
     # Model calls made in this turn (all rungs), for may_descend.
     calls: int = 0
-    # The turn's progress, for stall_reason: when it began, how many tool calls failed, how often each tool was called.
+    # The turn's progress, for stall_reason: when it began, how many tool calls failed, how often each call (a tool with the
+    # same arguments) was made.
     began_at: float = field(default_factory=time.monotonic)
     failures: int = 0
     tool_counts: dict[str, int] = field(default_factory=dict)
+    # For stuck_reason: the calls that failed since one last worked, and how many times one of them was made again and failed.
+    failed_calls: set[str] = field(default_factory=set)
+    failed_repeats: int = 0
+    # The same calls by tool: the tool's name -> what its last failure answered, for the stop report (gave_up_text).
+    failed_errors: dict[str, str] = field(default_factory=dict)
+    # Why the top rung was stopped (stuck_reason); the turn's result then ends it with a report to the user (ladder.py).
+    gave_up: str = ""
+    # Tools this rung looked up (describe_tool) and tools it really called, for unused_lookup.
+    described: set[str] = field(default_factory=set)
+    called: set[str] = field(default_factory=set)
     # Set once the stall guard has raised this turn to the top rung (it is raised only once).
     stalled: bool = False
+    # The stall guard climbs one rung at a time instead of straight to the top (2026-12-18, the owner's order: a looping cheap
+    # model went straight to the most expensive one, 90% of a mail check's cost); every ladder turn of a tab does.
+    stall_step: bool = False
+    # The verifier asked this rung to finish what it left (once per rung, cheaper than a rung up).
+    retried: bool = False
     # The ladder this turn climbs, cheapest first: Claude's family aliases, or the Codex models app/codex_rungs.py chose.
     rungs: tuple[str, ...] = RUNGS
     # Codex only: the stall guard interrupted the turn to go on with the top model; its result starts that (ladder.py).
@@ -105,14 +125,49 @@ class LadderTurn:
                 continue
             if block.get("type") == "tool_use" and wire.get("type") == "assistant":
                 args = json.dumps(block.get("input") or {}, ensure_ascii=False, default=str)
+                short = str(block.get("name")).rsplit("__", 1)[-1]
+                wanted = str((block.get("input") or {}).get("name") or "")
+                if short == "describe_tool" and wanted:
+                    self.described.add(wanted)
+                else:
+                    self.called.add(wanted if short == "call_tool" else short)
                 self.open_calls[str(block.get("id"))] = (str(block.get("name")), args[:600])
-                self.tool_counts[str(block.get("name"))] = self.tool_counts.get(str(block.get("name")), 0) + 1
+                # A repeat is the same tool with the same arguments (2026-12-18: eleven mailboxes listed one by one counted as
+                # a loop, and a working turn was raised to a dearer model).
+                key = f"{block.get('name')} {args[:600]}"
+                self.tool_counts[key] = self.tool_counts.get(key, 0) + 1
             elif block.get("type") == "tool_result" and wire.get("type") == "user":
                 name, args = self.open_calls.pop(str(block.get("tool_use_id")), ("?", "{}"))
                 if result_failed(block):
                     self.failures += 1
+                    if name != "?":
+                        made = f"{name} {args}"
+                        self.failed_repeats += made in self.failed_calls
+                        self.failed_calls.add(made)
+                        self.failed_errors[_tool_label(name, args)] = _first_line(_result_text(block.get("content")))
+                else:
+                    self._worked()
                 self.trace.append(f"- {name}({args}) -> {_result_text(block.get('content'))[:TRACE_RESULT_CHARS]}")
         del self.trace[:-TRACE_LINES_KEPT]
+
+    def _worked(self) -> None:
+        self.failed_calls = set()
+        self.failed_repeats = 0
+        self.failed_errors = {}
+
+    def stuck_reason(self) -> str:
+        """Why the top rung's turn is to be ended ("" when it is not): it only repeats calls that have already failed."""
+        if not self.is_top or not self.active or self.gave_up or self.failed_repeats < STUCK_REPEATS:
+            return ""
+        return f"{self.failed_repeats} repeats of calls that had already failed, none working in between"
+
+    def unused_lookup(self) -> str:
+        """Why an attempt that nobody is waiting on (a reminder, a report) did not do its work: it looked up how to use a tool and
+        used none of those it looked up (2026-12-14: a mail report opened the mail tool, never called it, answered "the mailboxes
+        were not looked at", and the checker let that through). "" otherwise."""
+        if self.real_user or not self.described or self.described & self.called:
+            return ""
+        return f"it looked up {', '.join(sorted(self.described))} and never called it, so the work that needs it was not done"
 
     def should_hold(self, wire: dict[str, Any]) -> bool:
         """What waits for the verdict: the result, and the assistant's own text the attempt may end with. Tool work
@@ -136,8 +191,8 @@ class LadderTurn:
         if self.failures >= STALL_FAILURES:
             return f"{self.failures} tool calls failed in {elapsed / 60:.0f} min"
         if looping and elapsed >= STALL_REPEAT_AFTER_S:
-            tool = max(self.tool_counts, key=lambda k: self.tool_counts[k])
-            return f"{tool} called {repeats} times in {elapsed / 60:.0f} min without the task finishing"
+            tool = max(self.tool_counts, key=lambda k: self.tool_counts[k]).split(" ", 1)[0]
+            return f"{tool} called {repeats} times with the same arguments in {elapsed / 60:.0f} min without the task finishing"
         if elapsed >= STALL_LONG_S and self.calls >= STALL_LONG_CALLS and (self.failures or looping):
             return f"{self.calls} calls in {elapsed / 60:.0f} min with {self.failures} failures"
         return ""
@@ -148,13 +203,39 @@ class LadderTurn:
         self.escalations.append(f"{self.model}: stalled ({reason})")
         self.rung = len(self.rungs) - 1
         self.stalled = True
+        self._worked()      # the new rung's own repeats count from nothing
+
+    def raise_after_stall(self, reason: str) -> None:
+        """The stall guard's step: to the top (raise_to_top), or one rung up when stall_step is set -- then the new rung gets
+        a fresh window (time, failures, repeats) to show it is stuck too before the next step."""
+        if not self.stall_step:
+            self.raise_to_top(reason)
+            return
+        self.escalations.append(f"{self.model}: stalled ({reason})")
+        self.rung = min(self.rung + 1, len(self.rungs) - 1)
+        self.began_at = time.monotonic()
+        self.failures = 0
+        self.tool_counts = {}
+        self._worked()
+        self.stalled = self.is_top
+
+    def retry_rung(self, note: str) -> None:
+        """The same model goes on, told what is missing: the attempt's work stays in the session, its reply is not shown."""
+        self.escalations.append(f"{self.model}: retry, {note}")
+        self.retried = True
+        self.held = []
+        self.open_calls = {}
 
     def next_rung(self, note: str) -> None:
         self.escalations.append(f"{self.model}: {note}")
         self.rung += 1
+        self._worked()
+        self.retried = False
         self.held = []
         self.trace = []
         self.open_calls = {}
+        self.described = set()
+        self.called = set()
 
 
 def calls_a_tool(wire: dict[str, Any] | None) -> bool:
@@ -275,9 +356,45 @@ def ladder_enabled(model_override: str | None, engine_kind: str, setting: Any = 
     return engine_kind in ("claude", "openai") and not model_override and setting is not False
 
 
+# The stop report (gave_up_text): how many tools it names, and how much of each one's error.
+GAVE_UP_TOOLS = 6
+GAVE_UP_ERROR_CHARS = 200
+
+
+def gave_up_text(turn: LadderTurn) -> str:
+    """What the user is told when the top rung was stopped (stuck_reason): that the task is stopped, and why -- the tools that
+    kept failing and what each answered (owner, 2026-12-23: a task either goes on, openly and with the narrator, or stops with a
+    report of why it did not work; live the reason was lost access to the tools: the notes answered 502). Translated on the way
+    out like any other reply, and never withheld (ladder.py)."""
+    items = list(turn.failed_errors.items())[-GAVE_UP_TOOLS:]
+    why = "\n".join(f"- {tool}: {error[:GAVE_UP_ERROR_CHARS] or 'failed'}" for tool, error in items)
+    return (
+        "I stopped this task without finishing it: the tools it needs kept failing, and trying them again did not help.\n"
+        + (f"What failed:\n{why}\n" if why else "")
+        + "Do not count on the task as done. Tell me when to try again."
+    )
+
+
+def _tool_label(name: str, args: str) -> str:
+    """The tool's own name: call_tool's `name` argument, otherwise the name without its mcp__server__ prefix."""
+    short = name.rsplit("__", 1)[-1]
+    if short == "call_tool":
+        try:
+            wanted = (json.loads(args) or {}).get("name")
+        except (ValueError, AttributeError):
+            wanted = None
+        if wanted:
+            return str(wanted)
+    return short
+
+
+def _first_line(text: str) -> str:
+    return next((line.strip() for line in (text or "").splitlines() if line.strip()), "")
+
+
 def restart_note(reason: str) -> str:
     """What the top rung is told when the stall guard stopped a Codex turn half-way (Codex cannot change the model
-    inside a running turn, so the turn is interrupted and goes on with the top model in the same thread)."""
+    inside a running turn, so the turn is interrupted and goes on with a stronger model in the same thread)."""
     return (
         f"[Internal: the previous attempt at the user's request was stopped half-way because it was going round in "
         f"circles: {reason}. The user has NOT seen that attempt's reply. Everything it did and said is above. Do the "

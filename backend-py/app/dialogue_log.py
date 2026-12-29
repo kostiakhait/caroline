@@ -32,6 +32,8 @@ MATTER = "matter"   # a META entry: which matter (track) an earlier user message
 READ_TAIL_BYTES = 3_000_000
 DEFAULT_LIMIT = 30
 MAX_LIMIT = 200
+# The owner's dialogue a background turn is shown: the last day (main.py's reminder firing, app/matters.py).
+OWNER_DIALOGUE_WINDOW_MINUTES = 24 * 60
 MAX_OUTPUT_CHARS = 24_000
 
 
@@ -134,6 +136,13 @@ def read_entries(workspace_dir: str, tab_id: str) -> list[dict[str, Any]]:
     return entries
 
 
+def shown_texts(workspace_dir: str, tab_id: str, within_s: float) -> list[str]:
+    """What the assistant showed the user (answers and reports) in the last `within_s` seconds, oldest first."""
+    cutoff = (time.time() - within_s) * 1000
+    return [e["text"] for e in read_entries(workspace_dir, tab_id)
+            if e.get("role") == ASSISTANT and e.get("kind") in (SHOWN, REPORT) and e.get("ms", 0) >= cutoff]
+
+
 def is_incoming(entry: dict[str, Any]) -> bool:
     return str(entry.get("track") or "").startswith(("incoming:", "internal:"))
 
@@ -211,3 +220,23 @@ def render(entries: list[dict[str, Any]]) -> str:
     out.reverse()
     head = f"(the {skipped} oldest of the selected messages are left out for length; ask with a smaller limit or contains)\n\n" if skipped else ""
     return head + "\n\n".join(out) if out else "(no messages match)"
+
+
+RECENT_WINDOW_S = 30 * 60
+
+
+def recent_exchange(workspace_dir: str, within_s: float = RECENT_WINDOW_S, chars: int = 300, limit: int = 12) -> list[str]:
+    """What the owner wrote and what was shown to him in the last `within_s` seconds, on any tab, oldest first (lines
+    for a model that judges whether a new letter merely confirms what the owner has just done)."""
+    cutoff = (time.time() - within_s) * 1000
+    entries: list[dict[str, Any]] = []
+    try:
+        paths = list(Path(workspace_dir).glob("dialogue-log-*.jsonl"))
+    except OSError:
+        return []
+    for path in paths:
+        tab = path.stem[len("dialogue-log-"):]
+        entries.extend(e for e in read_entries(workspace_dir, tab)
+                       if e.get("ms", 0) >= cutoff and (e.get("role") == USER or e.get("kind") in (SHOWN, REPORT)))
+    entries.sort(key=lambda e: e.get("ms", 0))
+    return [line_of(e, chars) for e in entries[-limit:]]

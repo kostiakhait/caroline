@@ -167,3 +167,31 @@ def test_the_maintenance_task_is_answered_with_the_metadata_event_and_a_failure_
     monkeypatch.setattr(ch, "_answered", set())
     run(ch.publish_result("maintain-d1-x", "event.doc_metadata_updated", {"doc_id": "d1"}))
     assert published[0]["payload"] == {"type": "event.doc_metadata_updated", "doc_id": "d1"}
+
+
+def test_only_so_many_documents_are_worked_on_at_once(monkeypatch):
+    started = []
+
+    async def starter(doc_id):
+        started.append(doc_id)
+        return f"chain-{doc_id}"
+
+    async def report(doc_id):
+        return {"leaves_to_write": [1], "parents_to_roll_up": [], "document_synopsis_needed": False}
+
+    for name, value in (("_last", {}), ("_waiting", {}), ("_running", {}), ("_dirty", set())):
+        monkeypatch.setattr(m, name, value)
+    monkeypatch.setattr(m, "report_for", report)
+    monkeypatch.setattr(m, "quiet_seconds", lambda: 0.05)
+    m.configure(starter)
+
+    async def scenario():
+        for doc in ("d1", "d2", "d3"):
+            m.note_event(doc)
+        await asyncio.sleep(1.3)
+        assert len(started) == m.PARALLEL == 2
+        m.turn_ended(f"chain-{started[0]}")
+        await asyncio.sleep(1.3)
+        assert len(started) == 3
+
+    run(scenario())

@@ -25,6 +25,7 @@ import os
 from pathlib import Path
 from typing import Any
 
+from app import tab_profile
 from app.durability import openai_transcripts_dir
 from app.engines.codex_engine import CodexOptions
 from app.logging_setup import log_event
@@ -76,8 +77,8 @@ _NATIVE_TOOL_OFF = [
 ]
 
 
-def _native_tool_overrides() -> list[str]:
-    return list(_NATIVE_TOOL_OFF) if os.environ.get("CAROLINE_NO_NATIVE_TOOLS") == "1" else []
+def _native_tool_overrides(tab_id: str | None = None) -> list[str]:
+    return list(_NATIVE_TOOL_OFF) if tab_profile.no_native_tools(tab_id) else []
 
 
 def has_chatgpt_or_device_login(workspace_dir: str) -> bool:
@@ -157,17 +158,45 @@ def openai_unavailable_reason(workspace_dir: str) -> str | None:
     return None
 
 
+# Every model call carries the whole conversation: Codex compacts only when the model's window is full, so a tab grew from 30 to
+# 140 thousand tokens and each call paid for all of it (2026-12-18, mail checks). Compacted past this many tokens, in Codex mode
+# and SW alike; the prompt says what must survive (what she knows of the person stays in her memory tools anyway).
+CODEX_COMPACT_TOKENS = 60_000
+CODEX_COMPACT_PROMPT = (
+    "Summarize this conversation so that the work can go on without it. Keep: every request of the user that is not finished, "
+    "their exact wording where it matters; what was done and its results (ids, addresses, paths, figures); what was shown to the "
+    "user and what they answered or approved; promises and reminders made; errors met and how they were solved. Leave out "
+    "raw tool output, whole letters and documents (name them and where they are). Write it compactly."
+)
+
+
+def compaction_overrides() -> list[str]:
+    return [f"model_auto_compact_token_limit={CODEX_COMPACT_TOKENS}", f"compact_prompt={json.dumps(CODEX_COMPACT_PROMPT)}"]
+
+
 def build_codex_options(
-    workspace_dir: str, system_prompt: str | None, mcp_servers: dict[str, Any], resume_thread_id: str | None,
+    workspace_dir: str, system_prompt: str | None, mcp_servers: dict[str, Any], resume_thread_id: str | None, tab_id: str | None = None,
+    sw_key: str | None = None,
 ) -> CodexOptions:
+    """sw_key: the tab is in SW mode on Codex (app/sw_codex.py) -- SquirrelWisdom's provider with this credential, the
+    fixed ladder's cheapest model, and only Caroline's own tools (Codex's built-in shell, browser and patch tools are not
+    taken by every OpenRouter model, and in SW mode nothing runs on the person's machine but what she offers)."""
     exe = codex_exe_path()
     if exe is None:
         raise RuntimeError("Codex is not installed")
     home = codex_home_dir(workspace_dir)
     os.makedirs(home, exist_ok=True)
     extra_env: dict[str, str] = {}
-    config_overrides = [*_config_overrides(), *_native_tool_overrides()]
-    if resolve_openai_source(workspace_dir) == "key":
+    config_overrides = [*_config_overrides(), *_native_tool_overrides(tab_id)]
+    config_overrides = [*config_overrides, *compaction_overrides()]
+    model = get_model_override(workspace_dir, "openai")
+    if sw_key:
+        from app import sw_codex
+        extra_env[sw_codex.KEY_ENV] = sw_key
+        config_overrides = [*_NATIVE_TOOL_OFF, *sw_codex.provider_overrides(), *sw_codex.instructions_overrides(home),
+                            *compaction_overrides()]
+        model = sw_codex.RUNGS[0]
+    elif resolve_openai_source(workspace_dir) == "key":
         key = get_own_openai_api_key(workspace_dir)
         if key:
             extra_env["OPENAI_API_KEY"] = key
@@ -175,7 +204,7 @@ def build_codex_options(
     return CodexOptions(
         codex_exe=exe, codex_home=home, cwd=str(Path(workspace_dir).resolve()),
         base_instructions=system_prompt, mcp_servers=mcp_servers,
-        model=get_model_override(workspace_dir, "openai"),
+        model=model,
         resume_thread_id=resume_thread_id, config_overrides=config_overrides,
         transcript_dir=str(openai_transcripts_dir(workspace_dir)), extra_env=extra_env,
         effort=CODEX_EFFORT,

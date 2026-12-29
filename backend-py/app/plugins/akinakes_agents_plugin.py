@@ -1,0 +1,338 @@
+"""akinakes_agents -- Caroline's Akinakes agents (PLAN-AKINAKES-AGENTS section 4) and the claims on items.
+
+Two kinds of caller. Caroline in her dialogue with the owner creates agents, changes them, suspends, resumes and deletes
+them, sends them messages over the bus and stops everything. An agent, inside its own round, keeps its journal, memory
+and calendar, talks over the bus, asks the owner for a decision, and asks Caroline to create another agent; of the
+owner's controls it has only agent_list. Claims are for both."""
+
+from __future__ import annotations
+
+from typing import Any
+
+from app import agent_bus, agent_claims, akinakes_agents, pseudo_tab
+from app.plugins.loader import Plugin, PluginTool
+from app.session_context import get_tab_id
+
+
+def _caller() -> tuple[str | None, str]:
+    """(the agent whose round this is, or None for Caroline's own dialogue; the owner's real tab)."""
+    tab = get_tab_id() or "1"
+    if pseudo_tab.is_pseudo_tab_id(tab):
+        activity = pseudo_tab.activity_id_from_pseudo(tab)
+        return (activity if akinakes_agents.is_agent_activity(activity) else None), pseudo_tab.real_tab_id_from_pseudo(tab)
+    return None, tab
+
+
+def _err(text: str) -> dict[str, Any]:
+    return {"text": text, "is_error": True}
+
+
+def _only_agent(caller: str | None) -> dict[str, Any] | None:
+    return None if caller else _err("This tool is for an agent inside its own round.")
+
+
+def _only_caroline(caller: str | None) -> dict[str, Any] | None:
+    return _err("Only Caroline does this; an agent asks her with agent_request_agent or agent_send.") if caller else None
+
+
+def _target(args: dict[str, Any]) -> dict[str, Any] | None:
+    return akinakes_agents.find(str(args.get("id") or args.get("agent") or ""))
+
+
+def _describe(rec: dict[str, Any]) -> str:
+    lines = [
+        f"agent {rec['id']} \"{rec['name']}\" ({rec['state']}; created {rec['createdAtIso']}; owner's tab {rec.get('tabId')})",
+        f"purpose: {rec['purpose']}",
+        f"description: {rec.get('description') or '-'}",
+        f"conditions: {rec.get('conditions') or '-'}",
+        f"model {rec['mode']}; idle check every {rec['idleS']} s; fields of work: {', '.join(rec.get('domains') or []) or '-'}",
+        f"round {rec['round']}" + (", in a round now" if rec["progress"].get("inRound") else "")
+        + (f", last step: {rec['progress']['step']}" if rec["progress"].get("step") else ""),
+    ]
+    if rec.get("corrections"):
+        lines.append("corrections: " + " | ".join(f"{c['atIso']}: {c['text']}" for c in rec["corrections"]))
+    if rec.get("calendar"):
+        lines.append("calendar: " + "; ".join(f"{e['id']} {e['atIso']}: {e['text']}" for e in rec["calendar"]))
+    return "\n".join(lines)
+
+
+def _int(value: Any) -> int | None:
+    if value in (None, ""):
+        return None
+    return int(value)
+
+
+# ---------------------------------------------------------------- Caroline's tools
+
+async def agent_create(args: dict[str, Any], _rp: Any) -> dict[str, Any]:
+    caller, tab = _caller()
+    if (e := _only_caroline(caller)):
+        return e
+    try:
+        rec = akinakes_agents.create(
+            args["name"], args["purpose"], description=args.get("description") or "", conditions=args.get("conditions") or "",
+            mode=args.get("mode") or "claude", idle_s=_int(args.get("idle_s")) or akinakes_agents.DEFAULT_IDLE_S,
+            domains=args.get("domains"), tab_id=str(args.get("tab_id") or tab))
+    except (ValueError, TypeError) as exc:
+        return _err(str(exc))
+    return {"text": f"Created agent {rec['id']} \"{rec['name']}\". Its first round starts within {int(akinakes_agents.TICK_S)} s.\n{_describe(rec)}"}
+
+
+async def agent_list(_args: dict[str, Any], _rp: Any) -> dict[str, Any]:
+    return {"text": akinakes_agents.overview()}
+
+
+async def agent_show(args: dict[str, Any], _rp: Any) -> dict[str, Any]:
+    rec = _target(args)
+    if rec is None:
+        return _err(f"No agent {args.get('id')}.")
+    journal = akinakes_agents.journal_text(rec["id"])[-3000:]
+    said = "\n".join(f"{m['at']} [{m['kind']}] {m['text'][:300]}" for m in akinakes_agents.monologue(rec["id"], 20))
+    bus = "\n".join(f"{m['at']} {m['from']} -> {m['to'] or m['domain']}: {m['text'][:300]}" for m in agent_bus.history(akinakes_agents.uid_of(rec["id"]), 15))
+    return {"text": f"{_describe(rec)}\n\nMonologue (latest):\n{said or '-'}\n\nBus:\n{bus or '-'}\n\nJournal (last part):\n{journal}"}
+
+
+async def agent_update(args: dict[str, Any], _rp: Any) -> dict[str, Any]:
+    caller, _tab = _caller()
+    if (e := _only_caroline(caller)):
+        return e
+    rec = _target(args)
+    if rec is None:
+        return _err(f"No agent {args.get('id')}.")
+    try:
+        rec = akinakes_agents.update(rec["id"], name=args.get("name"), purpose=args.get("purpose"), description=args.get("description"),
+                                     conditions=args.get("conditions"), mode=args.get("mode"), idleS=_int(args.get("idle_s")),
+                                     domains=args.get("domains"), tabId=args.get("tab_id"))
+        if args.get("instruction"):
+            akinakes_agents.correct(rec["id"], args["instruction"])
+    except (ValueError, TypeError) as exc:
+        return _err(str(exc))
+    return {"text": "Changed.\n" + _describe(akinakes_agents.load(rec["id"]) or rec)}
+
+
+async def agent_suspend(args: dict[str, Any], _rp: Any) -> dict[str, Any]:
+    caller, _tab = _caller()
+    if (e := _only_caroline(caller)):
+        return e
+    rec = _target(args)
+    if rec is None:
+        return _err(f"No agent {args.get('id')}.")
+    akinakes_agents.suspend(rec["id"])
+    return {"text": f"Agent \"{rec['name']}\" is suspended: its round is cut off, nothing starts it until agent_resume; messages for it wait on the bus."}
+
+
+async def agent_resume(args: dict[str, Any], _rp: Any) -> dict[str, Any]:
+    caller, _tab = _caller()
+    if (e := _only_caroline(caller)):
+        return e
+    rec = _target(args)
+    if rec is None:
+        return _err(f"No agent {args.get('id')}.")
+    akinakes_agents.resume(rec["id"])
+    return {"text": f"Agent \"{rec['name']}\" goes on from where it was."}
+
+
+async def agent_delete(args: dict[str, Any], _rp: Any) -> dict[str, Any]:
+    caller, _tab = _caller()
+    if (e := _only_caroline(caller)):
+        return e
+    rec = _target(args)
+    if rec is None:
+        return _err(f"No agent {args.get('id')}.")
+    akinakes_agents.delete(rec["id"])
+    return {"text": f"Deleted agent \"{rec['name']}\" with its memory, working folder, calendar and journal; its round is cut off and its claims released. What it already did in the world stays."}
+
+
+async def stop_everything(_args: dict[str, Any], _rp: Any) -> dict[str, Any]:
+    caller, _tab = _caller()
+    if (e := _only_caroline(caller)):
+        return e
+    killed = akinakes_agents.stop_everything()
+    return {"text": f"Everything stopped: {killed['agents']} agent rounds and {killed['reminders']} reminder runs were cut off. Nothing starts until resume_everything. Nothing is deleted."}
+
+
+async def resume_everything(_args: dict[str, Any], _rp: Any) -> dict[str, Any]:
+    caller, _tab = _caller()
+    if (e := _only_caroline(caller)):
+        return e
+    akinakes_agents.resume_everything()
+    return {"text": "Everything goes on from the points where it was stopped."}
+
+
+# ---------------------------------------------------------------- the bus, for both
+
+async def agent_send(args: dict[str, Any], _rp: Any) -> dict[str, Any]:
+    caller, tab = _caller()
+    sender = akinakes_agents.uid_of(caller) if caller else agent_bus.tab_uid(tab)
+    if not caller:
+        agent_bus.register(sender)
+    try:
+        sent = akinakes_agents.send(sender, args["text"], to=args.get("to"), domain=args.get("domain"), chain=args.get("chain"))
+    except ValueError as exc:
+        return _err(str(exc))
+    who = sent["recipient"] or f"the first agent that takes the field {args.get('domain')}"
+    return {"text": f"Sent to {who} (message {sent['id']}, chain {sent['chain']})."}
+
+
+# ---------------------------------------------------------------- the agent's own tools
+
+async def agent_note(args: dict[str, Any], _rp: Any) -> dict[str, Any]:
+    caller, _tab = _caller()
+    if (e := _only_agent(caller)):
+        return e
+    akinakes_agents.append_journal(caller, args["text"], args.get("step"))
+    return {"text": "Written to your journal."}
+
+
+async def agent_memory_save(args: dict[str, Any], _rp: Any) -> dict[str, Any]:
+    caller, _tab = _caller()
+    if (e := _only_agent(caller)):
+        return e
+    try:
+        fact = akinakes_agents.memory_save(caller, args["text"])
+    except ValueError as exc:
+        return _err(str(exc))
+    return {"text": f"Remembered ({fact['id']})."}
+
+
+async def agent_memory_recall(args: dict[str, Any], _rp: Any) -> dict[str, Any]:
+    caller, _tab = _caller()
+    if (e := _only_agent(caller)):
+        return e
+    facts = akinakes_agents.memory_recall(caller, args.get("query") or "", int(args.get("limit") or 20))
+    return {"text": "\n".join(f"- ({f['id']}, {f['at']}) {f['text']}" for f in facts) or "Nothing in your memory on that."}
+
+
+async def agent_memory_forget(args: dict[str, Any], _rp: Any) -> dict[str, Any]:
+    caller, _tab = _caller()
+    if (e := _only_agent(caller)):
+        return e
+    return {"text": "Forgotten." if akinakes_agents.memory_forget(caller, args["fact_id"]) else "No such fact."}
+
+
+async def agent_calendar_add(args: dict[str, Any], _rp: Any) -> dict[str, Any]:
+    caller, _tab = _caller()
+    if (e := _only_agent(caller)):
+        return e
+    try:
+        event = akinakes_agents.add_calendar_event(caller, args["text"], args["at_iso"], _int(args.get("every_s")))
+    except (ValueError, TypeError) as exc:
+        return _err(str(exc))
+    return {"text": f"In your calendar ({event['id']}): {event['atIso']}" + (f", every {event['everyS']} s" if event.get("everyS") else "") + ". It wakes you then."}
+
+
+async def agent_calendar_list(_args: dict[str, Any], _rp: Any) -> dict[str, Any]:
+    caller, _tab = _caller()
+    if (e := _only_agent(caller)):
+        return e
+    rec = akinakes_agents.load(caller) or {}
+    events = rec.get("calendar") or []
+    return {"text": "\n".join(f"- {e['id']}: {e['atIso']}" + (f" every {e['everyS']} s" if e.get("everyS") else "") + f": {e['text']}" for e in events) or "Your calendar is empty."}
+
+
+async def agent_calendar_remove(args: dict[str, Any], _rp: Any) -> dict[str, Any]:
+    caller, _tab = _caller()
+    if (e := _only_agent(caller)):
+        return e
+    return {"text": "Removed." if akinakes_agents.remove_calendar_event(caller, args["event_id"]) else "No such event."}
+
+
+async def agent_ask_owner(args: dict[str, Any], _rp: Any) -> dict[str, Any]:
+    caller, _tab = _caller()
+    if (e := _only_agent(caller)):
+        return e
+    return {"text": akinakes_agents.ask_owner(caller, args["question"])}
+
+
+async def agent_request_agent(args: dict[str, Any], _rp: Any) -> dict[str, Any]:
+    caller, _tab = _caller()
+    if (e := _only_agent(caller)):
+        return e
+    return {"text": akinakes_agents.request_agent(caller, args["name"], args["purpose"], args.get("why") or "")}
+
+
+# ---------------------------------------------------------------- claims
+
+async def claim_item(args: dict[str, Any], _rp: Any) -> dict[str, Any]:
+    caller, _tab = _caller()
+    owner = caller or agent_claims.MAIN
+    try:
+        ok, holder = agent_claims.claim(args["key"], owner, args.get("note") or "")
+    except ValueError as exc:
+        return _err(str(exc))
+    if ok:
+        return {"text": f"Yours: {args['key']}. Act on it."}
+    return {"text": f"Not yours: {args['key']} is held by {holder}. Leave it to them."}
+
+
+async def release_item(args: dict[str, Any], _rp: Any) -> dict[str, Any]:
+    caller, _tab = _caller()
+    owner = caller or agent_claims.MAIN
+    return {"text": "Released." if agent_claims.release(args["key"], owner) else "Not held by you."}
+
+
+async def list_claims(_args: dict[str, Any], _rp: Any) -> dict[str, Any]:
+    text = "\n".join(f"- {k}: {v.get('owner')} since {v.get('atIso')}" for k, v in agent_claims.all_claims().items())
+    return {"text": text or "No claims."}
+
+
+_USAGE = "\n\n".join((
+    "An Akinakes agent is a separate worker of Caroline's for a line of work that goes on by itself: a Ferret modeller, a "
+    "Google Play publisher, the keeper of a Facebook channel, a representative in the correspondence with a given person "
+    "or on a given theme, a coordinator of other agents on a theme. It has its own memory, calendar and working folder, "
+    "all of Caroline's tools, and runs on Claude, SW or OpenAI. It has no dialogue with the owner: he sees its work on "
+    "the Akinakes Agents page in Cat Tools. A one-off job is a worker, a single later check is a reminder: no agent for those.",
+    "Only you create agents: when the owner asks, or on your own when a line of work calls for one. An agent asks you over "
+    "the bus when it needs another one.",
+    "The owner's controls: agent_list and agent_show to look; agent_update to change purpose, description, conditions, "
+    "model, interval, fields of work, owner's tab (and instruction= to give the agent an instruction that stands over its "
+    "purpose); agent_suspend / agent_resume; agent_delete (everything of the agent goes: memory, folder, calendar, journal); "
+    "agent_send to write to an agent over the bus; stop_everything (every agent and reminder cut off at once, nothing "
+    "starts until resume_everything). When he says to stop everything, do it at once, without asking.",
+    "Messages from agents reach your dialogue as \"[Agent bus]\" service messages. A confirmation or a decision only the "
+    "owner can settle: put it to him, then send his answer back with agent_send, to the agent, with the same chain.",
+    "Claims: several agents and you yourself may reach the same item (a mail, a chat message, a file, a task). Before you "
+    "act on such an item, take it with claim_item (key like \"mail:<message-id>\"); if another holds it, leave it.",
+    "Agents never send in the owner's name and never take a financial decision: the code stops both.",
+))
+
+PLUGIN = Plugin(
+    name="akinakes_agents",
+    description="Akinakes agents: create, change, suspend, resume, delete, write to them over the bus, stop everything; claims on items",
+    usage_instructions=_USAGE,
+    # Always at hand: "stop everything" must never wait on a search through the tool groups.
+    always_loaded=True,
+    tools=[
+        PluginTool("agent_create",
+                   "Create an Akinakes agent: name, purpose (what it is for), description, conditions of work, mode claude/sw/openai "
+                   "(default claude), idle_s (idle check interval, default 600), domains (its fields of work on the bus, comma-separated).",
+                   {"name": str, "purpose": str, "description": str | None, "conditions": str | None, "mode": str | None,
+                    "idle_s": int | None, "domains": str | None, "tab_id": str | None}, agent_create),
+        PluginTool("agent_list", "Every Akinakes agent and every reminder: state, model, interval, fields, what each has spent.", {}, agent_list),
+        PluginTool("agent_show", "One agent (id or name): settings, latest monologue, bus correspondence, end of its journal.", {"id": str}, agent_show),
+        PluginTool("agent_update", "Change an agent (id or name): name, purpose, description, conditions, mode, idle_s, domains, tab_id; "
+                   "instruction= gives it an instruction that stands over its purpose.",
+                   {"id": str, "name": str | None, "purpose": str | None, "description": str | None, "conditions": str | None,
+                    "mode": str | None, "idle_s": int | None, "domains": str | None, "tab_id": str | None, "instruction": str | None}, agent_update),
+        PluginTool("agent_suspend", "Suspend an agent: its round is cut off and nothing starts it until agent_resume.", {"id": str}, agent_suspend),
+        PluginTool("agent_resume", "Let a suspended agent go on from where it was.", {"id": str}, agent_resume),
+        PluginTool("agent_delete", "Delete an agent and everything of it: memory, working folder, calendar, journal (what it did stays).", {"id": str}, agent_delete),
+        PluginTool("agent_send", "A message over the agent bus: to = an agent's id or name, \"owner\" (an agent writing to its owner's tab) "
+                   "or a bus uid; or domain = a field of work (the agent that takes it gets it). chain = the chain of the message you answer.",
+                   {"text": str, "to": str | None, "domain": str | None, "chain": str | None}, agent_send),
+        PluginTool("stop_everything", "Cut off every agent round and reminder run now; nothing starts until resume_everything. Nothing is deleted.", {}, stop_everything),
+        PluginTool("resume_everything", "Let everything stopped go on from where it was.", {}, resume_everything),
+        PluginTool("agent_note", "(agent) Write to your journal what you saw, did and what is pending; step= says where you are.", {"text": str, "step": str | None}, agent_note),
+        PluginTool("agent_memory_save", "(agent) Remember a fact in your own memory.", {"text": str}, agent_memory_save),
+        PluginTool("agent_memory_recall", "(agent) Look up facts in your own memory (by words of the query; empty query: the latest).", {"query": str | None, "limit": int | None}, agent_memory_recall),
+        PluginTool("agent_memory_forget", "(agent) Forget one fact of your own memory.", {"fact_id": str}, agent_memory_forget),
+        PluginTool("agent_calendar_add", "(agent) An event in your own calendar: it wakes you at at_iso; every_s repeats it.", {"text": str, "at_iso": str, "every_s": int | None}, agent_calendar_add),
+        PluginTool("agent_calendar_list", "(agent) Your calendar.", {}, agent_calendar_list),
+        PluginTool("agent_calendar_remove", "(agent) Remove an event of your calendar.", {"event_id": str}, agent_calendar_remove),
+        PluginTool("agent_ask_owner", "(agent) A confirmation or decision only the owner can settle (any financial one first): over the bus to his tab, once; the answer comes back over the bus.", {"question": str}, agent_ask_owner),
+        PluginTool("agent_request_agent", "(agent) Ask Caroline to create another agent (only she creates agents).", {"name": str, "purpose": str, "why": str | None}, agent_request_agent),
+        PluginTool("claim_item", "Take an item (a mail, a chat message, a file, a task) before acting on it. Says whether it is yours or someone else's.", {"key": str, "note": str | None}, claim_item),
+        PluginTool("release_item", "Give up an item you claimed.", {"key": str}, release_item),
+        PluginTool("list_claims", "Every claim: who holds which item.", {}, list_claims),
+    ],
+)

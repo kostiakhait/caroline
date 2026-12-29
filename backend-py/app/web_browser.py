@@ -37,6 +37,7 @@ from pathlib import Path
 from typing import Any
 
 from app.logging_setup import log_event
+from app.rocat_proxy import playwright_proxy
 from app.workspace_dir import WORKSPACE_DIR
 
 MAX_TABS = 5   # the user's limit (2026-10-23): Chromium tabs open at once, results pages and reading together
@@ -168,6 +169,8 @@ class _Browser:
             }
             if shell is not None:
                 options["executable_path"] = str(shell)
+            if (proxy := playwright_proxy()) is not None:
+                options["proxy"] = proxy   # in RoCat she goes out the browser's way (app/rocat_proxy.py)
             PROFILE_DIR.mkdir(parents=True, exist_ok=True)
             try:
                 self._context = await self._playwright.chromium.launch_persistent_context(str(PROFILE_DIR), **options)

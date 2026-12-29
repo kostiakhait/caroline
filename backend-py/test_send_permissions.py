@@ -73,7 +73,7 @@ def test_the_final_text_gate_lets_a_covered_send_go_but_never_one_with_blanks(tm
 
 
 def test_a_permission_is_the_one_exception_to_a_standing_agents_ban(tmp_path, monkeypatch):
-    from app import pseudo_tab, standing_agents
+    from app import akinakes_agents, pseudo_tab
     from app.action_registry import ActionRegistry
     from app.chat_session_mixins.permission_guard import PermissionGuardMixin
     from app.plugins import voice_api
@@ -107,7 +107,7 @@ def test_a_permission_is_the_one_exception_to_a_standing_agents_ban(tmp_path, mo
     monkeypatch.setattr(voice_api, "_identify_pending_action_locally", identify)
     monkeypatch.setattr(judge, "covering_id", covering_id)
     monkeypatch.setattr(pseudo_tab, "is_pseudo_tab_id", lambda tab: True)
-    monkeypatch.setattr(standing_agents, "is_agent_activity", lambda activity: True)
+    monkeypatch.setattr(akinakes_agents, "is_agent_activity", lambda activity: True)
     args = {"chat": "177", "text": "Ольга, ссылка на созвон", "account": "owner"}
     reason = asyncio.run(Agent()._check_action_before_send("telegram_send_message", args))
     assert reason and "standing agent never sends" in reason                    # no permission: the ban holds

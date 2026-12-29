@@ -60,3 +60,18 @@ def test_a_first_question_and_a_judge_of_bad_numbers(tmp_path, monkeypatch):
     assert check.verify_questions({"paragraphs": ["a"]}, {"reminders": [1]}) is None
     assert check.verify_questions({"paragraphs": ["a"]}, {"reminders": [2]})
     assert "[1] a" in check.prompt_questions({"earlier": "e", "asked": "", "paragraphs": ["a"]}, None)
+
+
+def test_the_question_under_a_new_draft_is_never_cut(tmp_path, monkeypatch):
+    """2026-12-10: "Send it in your name?" under a letter shown for the first time was cut out as a reminder."""
+    ws = str(tmp_path)
+
+    async def everything(earlier, asked, paragraphs):    # a judge that wrongly calls every question a reminder
+        return [n for n, p in enumerate(paragraphs, 1) if p.rstrip().endswith("?")]
+
+    monkeypatch.setattr(open_questions, "reminder_paragraphs", everything)
+    _shown(ws, ASK, hours_ago=1)
+    draft = "The letter:\n\n> Dear Anna,\n> I will bring the kids tomorrow morning.\n\nShall I send it in your name?"
+    assert _run(ws, draft) == draft                      # new draft: the question is asked for the first time
+    _shown(ws, draft)
+    assert _run(ws, draft) != draft                      # the same draft again: judged as before

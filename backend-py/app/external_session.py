@@ -25,7 +25,9 @@ RETRY_AFTER_NETWORK_ERROR_S = 5 * 60
 
 # Where "this process left the mode" is remembered: local to the container, so a backend restarted by the supervisor does not
 # re-enter a mode that was already left (the env still holds the old session), and a new container starts clean.
-_LEFT_MARKER = Path(tempfile.gettempdir()) / "caroline-external-session-left"
+from app.workspace_dir import private_temp_dir
+
+_LEFT_MARKER = Path(private_temp_dir()) / "caroline-external-session-left"
 
 _user: str | None = None
 _session: str | None = None

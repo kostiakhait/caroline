@@ -128,6 +128,7 @@ class ChatSession(
         # Which engine the current/next query() runs on: "openai" only while the
         # tab is switched to OpenAI AND it is actually usable, else "claude".
         self.engine_kind: str = "claude"
+        self.engine_sw: bool = False   # the openai engine runs SW mode through SquirrelWisdom (app/sw_codex.py)
         self.engine_switch_pending = False
         self.ended = False
         self.user_stop_requested = False
@@ -138,15 +139,16 @@ class ChatSession(
         # User messages waiting out USER_MESSAGE_MERGE_WINDOW_S (see submit_or_try_small_model).
         self._held_user_messages: list[tuple[str, list[Any], bool]] = []
         self._held_user_flush: asyncio.TimerHandle | None = None
+        # The owner's Stop and what it keeps for his next message survive a restart (stop_control._latch_owner_stop).
+        self._owner_stop_latched = False
+        self._after_stop_kept: list[tuple[str, list[Any]]] = []
+        self._restore_after_stop()
         # reply.review calls started before their text is known to be final -- see
         # _review_ahead. (text, task) -> the call.
         self._reviews_ahead: dict[tuple[str, str], asyncio.Task[str | None]] = {}
         # The fast lane already running on what is held (see _start_fast_lane_ahead):
         # what it was asked, and the task answering it.
-        self._fast_lane_ahead: tuple[tuple[Any, ...], asyncio.Task[Any], asyncio.Task[str] | None] | None = None
-        # The memory advisor's block already running on what is held (see _start_memory_ahead): (text, dialogue), the call.
-        self._memory_ahead: tuple[tuple[Any, ...], asyncio.Task[str]] | None = None
-        self._memory_ahead_timer: asyncio.TimerHandle | None = None
+        self._fast_lane_ahead: tuple[tuple[Any, ...], asyncio.Task[Any]] | None = None
         self.turn_is_voice = False
         # Backing field for the turn_pending property (defined below,
         # outside __init__) -- set directly here, not via self.turn_pending
@@ -155,6 +157,7 @@ class ChatSession(
         self._turn_pending = False
         self.turn_pending_since: float | None = None
         self._last_known_funds_exhausted_reason: str | None = None
+        self._last_known_unreachable: str | None = None      # app/sw_reach.py, watched with the funds flag above
         self.pending_user_text: str | None = None
         # Progress remarks already shown to the user (see _send_progress_narration),
         # not yet seen by the model -- delivered with the next submitted message.
@@ -206,6 +209,15 @@ class ChatSession(
         # Loop break state for _fire_post_turn_completion_check -- see POST_TURN_CHECK_MAX_ROUNDS.
         self._post_turn_check_rounds: int = 0
         self._post_turn_checks_halted: bool = False
+        # Her own one-off reminder's turn is checked as an owner's request is, whatever it said, even only
+        # [[NO_UPDATE]] (2026-12-27, live, tab 2: her return to the Play Console release wrote "Напоминаю о подготовке..."
+        # with [[NO_UPDATE]] and stopped; nothing checked it). Consumed when the turn's result comes.
+        self._check_turn_as_task: bool = False
+        # A check's verdict is still being made (its microagent runs after the result): a reminder's session waits for it
+        # instead of ending with its result (app/pseudo_tab.py). on_post_turn_settled is called once the check pushes
+        # nothing further.
+        self._post_turn_verdict_pending: bool = False
+        self.on_post_turn_settled: Any = None
 
         # Small-model primary path (2026-09-12, see small_model_engine.py's
         # own module docstring) -- an alternative to the SDK path above for
@@ -241,6 +253,9 @@ class ChatSession(
         # implicit cancellation of the turn in progress.
         self.small_model_pending_comments: list[str] = []
         self._small_model_task: asyncio.Task[None] | None = None
+        # The fast lane in front of the engine (turn_submission.py's _fast_gate_applies): the small-model turn running now only
+        # asks the fast lane; declined, the message goes on to the engine.
+        self._fast_only_turn = False
         # The sw engine's own memory across turns (app/sw_history.py): the
         # current turn's tool-call recorder, and the previous turn's
         # background summary/compaction the next turn waits for.
@@ -332,6 +347,12 @@ class ChatSession(
         # status notices the reason clear (sw_api.py's own probe loop is
         # what makes that happen at all while everything else is paused).
         self.funds_blocked_queued_turns: list[dict[str, Any]] = []
+        # The turn the lost Claude login broke, and every message that came after it (PLAN-AKINAKES-AGENTS section 1a,
+        # owner 2026-12-28): it used to be thrown away, nothing came back after signing in again. Held here and handed
+        # back by _resume_after_login() once the login works again -- the engine is restarted and they go on by themselves.
+        self.login_blocked_queued_turns: list[dict[str, Any]] = []
+        self._login_probe_at = 0.0
+        self._login_probe_running = False
 
         # activity / hang tracking
         self.last_activity = time.monotonic()

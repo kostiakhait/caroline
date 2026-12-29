@@ -17,6 +17,8 @@ def test_paths_from_links(tmp_path):
     assert file_download.resolve_path(str(tmp_path / "missing.bin"), ws) is None
     assert file_download.resolve_path(str(tmp_path), ws) is None                          # a folder is not a file
     assert file_download.resolve_path("", ws) is None
+    if f.drive:                                                                           # /D:/... as models write it
+        assert file_download.resolve_path("/" + f.as_posix(), ws) == f
 
 
 def test_chunks_put_the_file_back_together(tmp_path, monkeypatch):

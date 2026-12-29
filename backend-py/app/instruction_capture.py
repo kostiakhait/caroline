@@ -74,6 +74,65 @@ async def _confirmed(message: str, context: str, rules: list[dict[str, Any]], st
     return out
 
 
+def tool_meanings(text: str) -> dict[str, str]:
+    """Her own function names met in a rule or note, with what each does: memory.formulate says the action instead of
+    the name ("email_feedback" -> mark the letters read and stop their reminders), and never guesses from the name."""
+    import re
+
+    from app.plugins.loader import discover_plugins
+
+    words = set(re.findall(r"[A-Za-z][A-Za-z0-9]*(?:_[A-Za-z0-9]+)+", text or ""))
+    if not words:
+        return {}
+    try:
+        tools = [tool for plugin in discover_plugins() for tool in plugin.tools]
+    except Exception as exc:  # noqa: BLE001 -- without the list the text is formulated as it is
+        log_event("engine", "tool_meanings_failed", error=f"{type(exc).__name__}: {exc}"[:300])
+        return {}
+    return {tool.name: " ".join(str(tool.description).split())[:400] for tool in tools if tool.name in words}
+
+
+async def formulate(text: str, context: str, stored: list[dict[str, str]]) -> dict[str, Any]:
+    """memory.formulate on one rule (owner's order 2026-12-27): {"text", "same_as", "merged"} to keep, or
+    {"unclear": what is missing}. A failed run keeps the rule as it was caught."""
+    from app.microagents.memory_formulate import FORMULATE
+    from app.plugins.voice_api import _run_local_microagent
+
+    agent_input = {"kind": "rule", "text": text, "context": context[-MAX_CONTEXT_CHARS:], "stored": stored,
+                   "tools": tool_meanings(text)}
+    try:
+        result = await _run_local_microagent(FORMULATE, "app.microagents.memory_formulate", agent_input)
+    except Exception as exc:  # noqa: BLE001
+        log_event("engine", "instruction_formulate_failed", error=f"{type(exc).__name__}: {exc}"[:300])
+        return {"text": text}
+    output = (result or {}).get("output") or {}
+    if (result or {}).get("status") != "ok":
+        log_event("engine", "instruction_formulate_failed", error=str((result or {}).get("error"))[:300])
+        return {"text": text}
+    if output.get("status") == "unclear":
+        log_event("engine", "instruction_unclear_not_stored", text=text[:300], missing=str(output.get("missing"))[:300])
+        return {"unclear": str(output.get("missing") or "")}
+    formulated = str(output.get("text") or "").strip() or text
+    log_event("engine", "instruction_formulated", before=text[:300], after=formulated[:300], same_as=output.get("same_as"))
+    if output.get("status") == "same":
+        return {"text": formulated, "same_as": str(output.get("same_as")), "merged": True}
+    return {"text": formulated}
+
+
+async def _formulated(rules: list[dict[str, Any]], context: str, stored: list[dict[str, str]]) -> list[dict[str, Any]]:
+    """The new rules as clear instructions; a withdrawal or a plain repeat passes as it is, an unclear one is not kept."""
+    out = []
+    for rule in rules:
+        if rule.get("applies", "future") != "future":
+            out.append(rule)
+            continue
+        got = await formulate(str(rule["text"]), context, stored)
+        if "unclear" in got:
+            continue
+        out.append({**rule, "text": got["text"], **({"same_as": got["same_as"], "merged": True} if got.get("merged") else {})})
+    return out
+
+
 def store(workspace_dir: str, rules: list[dict[str, Any]]) -> tuple[list[instruction_memory.Instruction], list[instruction_memory.Instruction]]:
     """(rules kept or raised, rules pushed out by them)."""
     kept: dict[str, instruction_memory.Instruction] = {}
@@ -84,6 +143,7 @@ def store(workspace_dir: str, rules: list[dict[str, Any]]) -> tuple[list[instruc
         priority = PRIORITY_OF_STRENGTH.get(str(rule.get("strength")), 3)
         item, evicted, _repeated = instruction_memory.add_instruction(
             workspace_dir, str(rule["text"]), priority, same_as=str(rule.get("same_as") or "") or None,
+            merged=bool(rule.get("merged")),
         )
         kept[item.id] = item
         if "notify" in rule:
@@ -173,6 +233,7 @@ async def capture(workspace_dir: str, tab_id: str, message: str) -> tuple[
             stored = _stored(workspace_dir)
             rules = await _detect(message, context, stored)
             rules = await _confirmed(message, context, rules, stored) if rules else rules
+            rules = await _formulated(rules, f"Owner: {message}\nCaroline before it: {context}", stored) if rules else rules
             if not rules:
                 return [], [], []
             gone = withdraw(workspace_dir, rules)

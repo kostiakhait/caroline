@@ -20,10 +20,14 @@ subject, date}."""
 
 from __future__ import annotations
 
+import hashlib
 import json
 import time
 from pathlib import Path
+
 from typing import Any
+
+from app import file_cache
 
 from app.logging_setup import log_event
 
@@ -35,16 +39,18 @@ IMPORTANT_WORDS = ("in the report, say that you consider this letter important a
                    "owner's reaction to it")
 
 
+def rules_fingerprint(rules: list[str]) -> str:
+    """Which set of the owner's rules a letter was judged by."""
+    return hashlib.sha1("\n".join(sorted(rules)).encode("utf-8")).hexdigest()[:12]
+
+
 def _path(workspace_dir: str) -> Path:
     return Path(workspace_dir) / "mail_reports.json"
 
 
 def load(workspace_dir: str) -> dict[str, Any]:
-    try:
-        data = json.loads(_path(workspace_dir).read_text(encoding="utf-8"))
-        return data if isinstance(data, dict) else {}
-    except (FileNotFoundError, ValueError):
-        return {}
+    data = file_cache.read(_path(workspace_dir), json.loads, dict)
+    return data if isinstance(data, dict) else {}
 
 
 def _save(workspace_dir: str, data: dict[str, Any]) -> None:
@@ -58,6 +64,7 @@ def _save(workspace_dir: str, data: dict[str, Any]) -> None:
     tmp = path.with_suffix(".tmp")
     tmp.write_text(json.dumps(data, ensure_ascii=False) + "\n", encoding="utf-8")
     tmp.replace(path)
+    file_cache.remember(path, json.loads, data)
 
 
 def key_of(address: str, folder: str, message: dict[str, Any]) -> str:
@@ -95,14 +102,27 @@ async def annotate(workspace_dir: str, address: str, folder: str, messages: list
     ledger = load(workspace_dir)
     now = time.time()
     listed = [m for m in messages if isinstance(m, dict)]
-    fresh = [m for m in listed if (ledger.get(key_of(address, folder, m)) or {}).get("judged") != JUDGED
-             and not (ledger.get(key_of(address, folder, m)) or {}).get("feedback")]
+    rules = [i.text for i in instruction_memory.load_instructions(workspace_dir)]
+    rules_key = rules_fingerprint(rules)
+
+    def stale(m: dict[str, Any]) -> bool:
+        entry = ledger.get(key_of(address, folder, m)) or {}
+        if entry.get("feedback"):
+            return False
+        # An important letter still waiting for the owner is judged again when his rules changed since: a new "do not
+        # report X" must also silence the letters of X that are already waiting (2026-12-18: rules lost in an import and
+        # given again did not reach letters judged before).
+        return entry.get("judged") != JUDGED or (bool(entry.get("important")) and entry.get("rules") != rules_key)
+
+    fresh = [m for m in listed if stale(m)]
     judged: set[int] | None = None
     if fresh:
-        rules = [i.text for i in instruction_memory.load_instructions(workspace_dir)]
+        from app import dialogue_log
+
         judged = await important_numbers(rules, [
             {"from": str(m.get("from") or ""), "subject": str(m.get("subject") or ""),
-             "preview": str(m.get("preview") or m.get("snippet") or m.get("text") or "")} for m in fresh])
+             "preview": str(m.get("preview") or m.get("snippet") or m.get("text") or "")} for m in fresh],
+            recent=dialogue_log.recent_exchange(workspace_dir))
     for n, m in enumerate(fresh, 1):
         entry = ledger.setdefault(key_of(address, folder, m), {"reports": 0, "last_at": 0})
         # When it cannot be judged the letter counts as important and is judged again next time: nothing is dropped on
@@ -110,6 +130,7 @@ async def annotate(workspace_dir: str, address: str, folder: str, messages: list
         entry["important"] = True if judged is None else n in judged
         if judged is not None:
             entry["judged"] = JUDGED
+            entry["rules"] = rules_key
     for m in listed:
         ledger.setdefault(key_of(address, folder, m), {"reports": 0, "last_at": 0}).update(_brief(m))
     if listed:

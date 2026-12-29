@@ -25,7 +25,9 @@ _PROMPT = (
     "An assistant is about to show its user a NEW message. EARLIER is what the user was just shown. Decide: does NEW "
     "only say again what EARLIER already said -- the same acknowledgement, answer, promise or question, in whatever "
     "words or language -- with nothing the user does not already know? A new fact, result, document, question or "
-    "change of state means it is NOT a repeat.\n\n"
+    "change of state means it is NOT a repeat. A draft or a written text (a letter, a message to someone, a document) "
+    "is NOT a repeat even when it is made of points EARLIER only acknowledged or listed -- unless EARLIER already "
+    "showed that same draft.\n\n"
     "EARLIER:\n<<<\n{earlier}\n>>>\n\nNEW:\n<<<\n{new}\n>>>\n\n"
     'Reply with JSON: {{"repeat": true}} or {{"repeat": false}}'
 )
@@ -46,7 +48,9 @@ _QUESTIONS_PROMPT = (
     "dialogue. Which paragraphs do NOTHING but remind the user of a question, a request for approval or a decision "
     "that EARLIER already put to the user and the user has not settled -- in whatever words or language?\n\n"
     "NOT such a paragraph: one that asks something for the first time; one that adds a new fact, result or draft "
-    "about that question; one about what the user's CURRENT message asks for or works on.\n\n"
+    "about that question; one about what the user's CURRENT message asks for or works on; one that asks about a "
+    "draft, text or result shown in the other paragraphs of NEW itself, unless EARLIER already showed that same "
+    "draft and asked about it -- the paragraphs are one message, a question under a new draft is a new question.\n\n"
     "EARLIER:\n<<<\n{earlier}\n>>>\n\nCURRENT MESSAGE OF THE USER (empty: none):\n<<<\n{asked}\n>>>\n\n"
     "NEW:\n{paragraphs}\n\n"
     'Reply with JSON: {{"reminders": []}} with the numbers of such paragraphs'

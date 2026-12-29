@@ -30,9 +30,14 @@ class MemoryReplayMixin:
                 return
             self.stop(by_owner=False)        # also clears any earlier replay; keeps the turn to start again
             self._memory_replay = replay
+            # Same as a Claude usage limit (2026-12-17, owner): the status bar says so in English and the
+            # recovery is automatic, flat, forever. The replay timer re-submits the stopped turn; with no
+            # turn to replay, the persisted api retry (survives a restart) nudges her to carry on.
+            self._set_conn_state("limited", f"AI provider balance exhausted ({reason}). Retrying automatically every {API_RETRY_INTERVAL_MS // 1000}s.")
             if replay:
                 self._arm_memory_replay_timer()
-            asyncio.create_task(self._publish_status())
+            else:
+                self._schedule_api_retry("funds_exhausted", self.turn_is_voice)
 
         asyncio.get_event_loop().call_soon(_stop_and_wait)
     def _arm_memory_replay_timer(self) -> None:
@@ -57,4 +62,6 @@ class MemoryReplayMixin:
             return
         log_event("engine", "memory_replay_resubmitting", tab_id=self.tab_id, turn_id=replay["id"])
         self._memory_replay = None
+        if self.conn_state.get("kind") == "limited":
+            self._set_conn_state("connected")          # the balance is back: the status bar leaves the pause
         self.submit(replay["text"], replay["attachments"], is_real_user=True, is_voice=replay["is_voice"])

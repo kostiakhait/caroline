@@ -17,7 +17,10 @@ import time
 from datetime import datetime
 from email.utils import getaddresses
 from pathlib import Path
+
 from typing import Any
+
+from app import file_cache
 
 from app.logging_setup import log_event
 
@@ -28,7 +31,9 @@ SUBJECT_KEYS = ("subject", "title")
 
 
 def ledger_path(workspace_dir: str) -> Path:
-    return Path(workspace_dir) / "action-ledger.jsonl"
+    from app import tab_profile      # a tab with a profile of its own keeps its own ledger
+
+    return Path(tab_profile.state_dir(workspace_dir)) / "action-ledger.jsonl"
 
 
 def _first(args: dict[str, Any], keys: tuple[str, ...]) -> Any:
@@ -121,18 +126,19 @@ def append(workspace_dir: str, tab_id: str | None, tool: str, args: dict[str, An
 
 
 def recent(workspace_dir: str, hours: float = 24.0) -> list[dict[str, Any]]:
-    try:
-        raw = ledger_path(workspace_dir).read_text(encoding="utf-8", errors="replace")
-    except FileNotFoundError:
-        return []
     cutoff = (time.time() - hours * 3600) * 1000
+    # parsed once per version of the file: a mail listing asks once for every letter (app/file_cache.py)
+    return [dict(e) for e in file_cache.read(ledger_path(workspace_dir), _parse_ledger, list) if e.get("ms", 0) >= cutoff]
+
+
+def _parse_ledger(raw: str) -> list[dict[str, Any]]:
     entries = []
     for line in raw.splitlines():
         try:
             entry = json.loads(line)
         except ValueError:
             continue
-        if isinstance(entry, dict) and entry.get("ms", 0) >= cutoff:
+        if isinstance(entry, dict):
             entries.append(entry)
     return entries
 

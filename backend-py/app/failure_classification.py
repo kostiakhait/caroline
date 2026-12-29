@@ -64,6 +64,17 @@ def detect_balance_exhaustion(text: str) -> str | None:
 # Broadened from an original literal-phrase match after a second real
 # message ("You've hit your session limit") slipped through.
 CC_CLI_LIMIT_PATTERN = re.compile(r"hit your .*\blimit\b|monthly spend limit|cc_cli_limit_message", re.IGNORECASE)
+_LIMIT_UNTIL = (re.compile(r"try again at\s+([0-9]{1,2}(?::[0-9]{2})?\s*[AP]M)", re.IGNORECASE),     # Codex (ChatGPT subscription)
+                re.compile(r"resets\s+([^\u00b7\n.]+?)\s*(?:\u00b7|\.|\n|$)", re.IGNORECASE))              # Claude Code
+
+
+def limit_status_text(text: str, engine: str) -> str:
+    """The status bar's text for a usage cap (owner 2026-12-27: the engine's own words, "Error running remote compact
+    task: You've hit your usage limit. Upgrade to Pro ...", tell nothing): whose limit it is and when it lifts."""
+    who = {"openai": "OpenAI (ChatGPT) subscription", "claude": "Claude subscription"}.get(engine, "AI service")
+    what = "monthly spend limit" if re.search(r"monthly spend limit", text or "", re.IGNORECASE) else "usage limit"
+    until = next((m.group(1).strip() for m in (p.search(text or "") for p in _LIMIT_UNTIL) if m), "")
+    return f"{who} {what} reached" + (f" until {until}" if until else "") + ". Caroline goes on by herself when it lifts."
 
 # --- "Prompt is too long" ----------------------------------------------------
 # Root cause: the CLI's own automatic-compaction feature fails outright

@@ -45,6 +45,20 @@ ATTACHMENT_NOTE_MARKER = "\u2063[[caroline-attachment-note]]\u2063"
 # chat_session_shared's _SYNTHETIC_TURN_MARKER is this same constant.
 SYNTHETIC_TURN_MARKER = "\u2063[[caroline-internal-turn]]\u2063"
 
+_CLI_COMMAND_TAGS = ("<command-name>", "<command-message>", "<command-args>", "<local-command-stdout>", "<local-command-stderr>", "<local-command-caveat>")
+
+
+def _is_cli_command_record(content: Any) -> bool:
+    """True for a "user" entry that is only the CLI's record of a slash command or its output (text that starts with one of its tags)."""
+    if isinstance(content, str):
+        return content.lstrip().startswith(_CLI_COMMAND_TAGS)
+    if isinstance(content, list):
+        texts = [b.get("text", "") for b in content if isinstance(b, dict) and b.get("type") == "text"]
+        others = [b for b in content if not (isinstance(b, dict) and b.get("type") == "text")]
+        return bool(texts) and not others and all(isinstance(t, str) and t.lstrip().startswith(_CLI_COMMAND_TAGS) for t in texts)
+    return False
+
+
 _SAVED_PATH_RE = re.compile(r"saved (?:to|at) (.+?)(?: -- |\]|$)")
 
 _UUID_PREFIX_RE = re.compile(
@@ -207,6 +221,13 @@ def _extract_entries_from_lines(lines: Iterable[str], source_label: str) -> list
                 if (_kind and _kind != "human") or obj.get("promptSource") == "system" or obj.get("turnOrigin") == "task_notification":
                     continue
             content = (obj.get("message") or {}).get("content")
+            # Bug fix (2026-12-12), seen in RoCat: the CLI writes its own slash commands into the transcript as "user" entries
+            # ("<command-name>/model</command-name>...", "<local-command-stdout>Compacted ...</local-command-stdout>",
+            # "<local-command-caveat>..."), with no isMeta and no origin on the versions in use. They are the CLI's bookkeeping, not
+            # anything the user said or Caroline answered. A chat that kept its own copy of the dialogue never showed them; a new
+            # origin (RoCat) restores from this parser and drew them as bubbles.
+            if obj.get("type") == "user" and _is_cli_command_record(content):
+                continue
             # Bug fix (2026-09-10): for "user" entries only, undo a possible
             # multi-submit() merge before doing anything else -- see
             # _split_user_submessages's own docstring. Assistant entries
@@ -273,7 +294,7 @@ def _extract_entries_from_lines(lines: Iterable[str], source_label: str) -> list
                 # The CLI's own usage-cap or empty-balance report ("You've hit your weekly limit ...", "Credit balance is too low") is a status, shown in the status bar,
                 # never a chat bubble (owner, 2026-11-25): the live path already drops it, and this replay must not
                 # bring it back on every reconnect.
-                if obj.get("type") == "assistant" and len(text) < 300 and (CC_CLI_LIMIT_PATTERN.search(text) or detect_balance_exhaustion(text)):
+                if obj.get("type") == "assistant" and len(text) < 300 and (CC_CLI_LIMIT_PATTERN.search(text) or detect_balance_exhaustion(text) or text.lstrip().startswith("API Error:")):
                     continue
                 ts_raw = obj.get("timestamp")
                 ts_ms: float | None = None

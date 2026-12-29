@@ -1,5 +1,5 @@
 """reforce -- Wikipedia search/reading, fact extraction, and source indexing/search,
-all run server-side by the beautysqrl.com AI service (Reforce's ai:* commands).
+all run server-side by the squirrelwisdom.com AI service (Reforce's ai:* commands).
 
 Everything here is a thin client: no nltk/spacy, no local index, no local
 Wikipedia cache. The server does the work and returns the result; this module

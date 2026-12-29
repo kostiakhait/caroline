@@ -98,7 +98,7 @@ import java.io.File
 /**
  * iMessage-style bubbles matching the confirmed Ratatosk-derived
  * direction. Read history over the network + write new messages into
- * tabs/<tabId>/inbox, both carrying real attachment bytes (2026-09-15,
+ * machines/<machine>/tabs/<tabId>/inbox, both carrying real attachment bytes (2026-09-15,
  * "точное соответствие... в обе стороны") -- images render inline, other
  * files open with whatever app the phone has for them. No local Room
  * cache yet (so no true offline support), no reply/edit/delete (those
@@ -106,9 +106,9 @@ import java.io.File
  * gives Copy.
  */
 @Composable
-fun ChatScreen(tabId: String) {
-    val factory = viewModelFactory { initializer { ChatViewModel(tabId) } }
-    val viewModel: ChatViewModel = viewModel(key = "chat-$tabId", factory = factory)
+fun ChatScreen(machine: String, tabId: String) {
+    val factory = viewModelFactory { initializer { ChatViewModel(machine, tabId) } }
+    val viewModel: ChatViewModel = viewModel(key = "chat-$machine-$tabId", factory = factory)
     val listState = rememberLazyListState()
     val context = LocalContext.current
     var input by remember { mutableStateOf("") }
