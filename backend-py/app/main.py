@@ -41,7 +41,6 @@ from app import openai_account
 from app.openai_mode import get_own_openai_api_key, openai_available, set_own_openai_api_key
 # edition:end
 from app.history import read_archived_entries, read_recent_history_for_session
-from urllib.parse import quote
 
 from app import closed_tabs, closing_flush, file_download, memory_nudge, settings_mirror, transcript_journal, vault_backup, wizard
 from app.operations import REGISTRY
@@ -1211,8 +1210,11 @@ async def get_local_file(path: str, download: bool = False) -> Any:
         # 2026-12-28 (PLAN-AKINAKES-AGENTS 1в): a link to a folder lists it; it is never a download.
         return HTMLResponse(file_download.list_folder_html(file_path, ""))
     mime, _ = mimetypes.guess_type(str(file_path))
-    headers = {"Content-Disposition": f"attachment; filename*=UTF-8''{quote(file_path.name)}"} if download else None
-    return Response(content=file_path.read_bytes(), media_type=mime or "application/octet-stream", headers=headers)
+    # Streamed from disk with Range requests (2026-12-29): a video shown in the chat or in a RoCat tab seeks without
+    # being read whole into memory first.
+    if download:
+        return FileResponse(file_path, media_type=mime or "application/octet-stream", filename=file_path.name)
+    return FileResponse(file_path, media_type=mime or "application/octet-stream")
 
 
 app.include_router(mail_router)          # RoCat's mail page, forwarded by rocatd

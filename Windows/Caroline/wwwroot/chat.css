@@ -206,7 +206,8 @@ html, body {
   margin: 6px 0;
 }
 
-img.attachment-preview {
+img.attachment-preview,
+img.file-preview {
   cursor: pointer;
 }
 

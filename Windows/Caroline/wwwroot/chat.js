@@ -713,6 +713,14 @@
     return attrEscape(unescapeHtml(text));
   }
 
+  // "image" or "video" for a file the chat can show by itself, by its extension; "" for any other.
+  function mediaKind(path) {
+    const ext = (String(path).split(/[\\/]/).pop() || "").match(/\.([A-Za-z0-9]{1,5})$/)?.[1]?.toLowerCase() || "";
+    if (["png", "jpg", "jpeg", "gif", "webp", "bmp", "svg", "avif", "ico"].includes(ext)) return "image";
+    if (["mp4", "m4v", "webm", "ogv", "mov", "mkv"].includes(ext)) return "video";
+    return "";
+  }
+
   // A malformed %-escape stays as it was written instead of throwing.
   function safeDecodeURIComponent(text) {
     try {
@@ -812,7 +820,15 @@
       if (/[\\/]$/.test(raw) || !/\.[A-Za-z0-9]{1,8}$/.test(raw.split(/[\\/]/).pop() || "")) {
         return stash(`<span class="file-ref"><a href="${href}" class="doc-link" data-path="${p}" data-folder="1">📁 ${label}</a></span>`);
       }
-      return stash(`<span class="file-ref"><a href="${href}" class="doc-link" data-path="${p}">📄 ${label}</a> <a href="${href}" class="file-download" data-path="${p}" title="Download">⬇</a></span>`);
+      // A picture or a video is shown in the chat itself, under its link (2026-12-29); where her HTTP is not reachable
+      // (the editor) there is nothing to show it from, the link stays.
+      const kind = mediaKind(raw);
+      const src = kind && !window.carolineDownloadOnly
+        ? attrEscape(`http://127.0.0.1:${port}/api/local-file?path=${encodeURIComponent(raw)}`) : "";
+      const preview = !src ? ""
+        : kind === "image" ? `<img class="chat-photo file-preview" data-path="${p}" alt="${attrValue(label)}" title="${attrValue(label)}" src="${src}" />`
+        : `<video class="chat-photo file-preview" data-path="${p}" controls preload="metadata" src="${src}"></video>`;
+      return stash(`<span class="file-ref"><a href="${href}" class="doc-link" data-path="${p}">${kind === "image" ? "🖼️" : kind === "video" ? "🎬" : "📄"} ${label}</a> <a href="${href}" class="file-download" data-path="${p}" title="Download">⬇</a>${preview}</span>`);
     };
     html = html.replace(/\[([^\]]+)\]\(&lt;file:\/\/\/(.+?)&gt;\)/g, (_, label, path) => fileLink(label, path));
     html = html.replace(/\[([^\]]+)\]\(file:\/\/\/([^\s)"']+)\)/g, (_, label, path) => fileLink(label, path));
@@ -2443,7 +2459,29 @@
     }
   }
 
+  // A preview the browser cannot show (a codec it lacks, a file gone) leaves only the link.
+  messagesEl.addEventListener("error", (e) => {
+    if (e.target.classList?.contains("file-preview")) e.target.remove();
+  }, true);
+
   messagesEl.addEventListener("click", (e) => {
+    // In RoCat (chrome://caroline) a picture or a video opens in a tab of the browser itself, not in an app of the
+    // system: a window the page opens becomes a tab of the window the chat stands in.
+    const media = e.target.closest(".doc-link, img.file-preview");
+    if (media && location.protocol === "chrome:" && !e.target.closest(".file-download")
+        && !media.dataset.folder && mediaKind(media.dataset.path || "")) {
+      e.preventDefault();
+      window.open(`http://127.0.0.1:${port}/api/local-file?path=${encodeURIComponent(media.dataset.path)}`, "_blank");
+      return;
+    }
+    if (e.target.closest("video.file-preview")) return;   // its own controls
+    const preview = e.target.closest("img.file-preview");
+    if (preview) {
+      e.preventDefault();
+      if (window.carolineDownloadOnly) downloadBackendFile(preview.dataset.path);
+      else sendControl("open_file", { path: preview.dataset.path });
+      return;
+    }
     const hostLink = e.target.closest(".host-download");
     if (hostLink) {
       e.preventDefault();
