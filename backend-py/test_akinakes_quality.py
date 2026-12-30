@@ -77,6 +77,61 @@ def test_an_agent_without_a_lowest_model_starts_at_the_bottom():
     assert s.client.models == ["haiku"]
 
 
+# --- the highest model (2026-12-30: Caroline sets both by how hard the work is) ---------
+
+def test_the_highest_model_is_kept_checked_and_cleared():
+    rec = _agent(min_model="haiku", max_model="Sonnet")
+    assert rec["maxModel"] == "sonnet"
+    aa.update(rec["id"], maxModel="opus")
+    assert aa.load(rec["id"])["maxModel"] == "opus"
+    aa.update(rec["id"], maxModel="any")
+    assert aa.load(rec["id"])["maxModel"] is None
+    with pytest.raises(ValueError):
+        aa.update(rec["id"], maxModel="gpt9")
+
+
+def test_the_lowest_model_may_not_stand_above_the_highest():
+    with pytest.raises(ValueError):
+        _agent(min_model="opus", max_model="sonnet")
+    rec = _agent(name="Other", min_model="sonnet", max_model="sonnet")
+    with pytest.raises(ValueError):
+        aa.update(rec["id"], minModel="opus")
+    with pytest.raises(ValueError):
+        aa.update(rec["id"], maxModel="haiku")
+    aa.update(rec["id"], minModel="haiku", maxModel="opus")   # both at once: checked together
+    assert (aa.load(rec["id"])["minModel"], aa.load(rec["id"])["maxModel"]) == ("haiku", "opus")
+
+
+def test_an_agents_ladder_ends_at_its_highest_model():
+    rec = _agent(max_model="sonnet")
+    s = Session()
+    s.tab_id = pseudo_tab.pseudo_tab_id("4", rec["id"])
+    assert asyncio.run(s._ladder_rungs()) == ("haiku", "sonnet")
+    asyncio.run(s._ladder_before_yield(internal_item("Akinakes agent round 3: idle check")))
+    turn = s._ladder
+    turn.raise_after_stall("stuck")                  # the stall guard climbs, but not past sonnet
+    turn.raise_after_stall("stuck again")
+    assert turn.model == "sonnet" and turn.is_top
+
+
+def test_a_safety_filter_does_not_lift_an_agent_past_its_highest_model():
+    rec = _agent(max_model="haiku")
+    s = Session()
+    s.engine_kind = "claude"
+    s.tab_id = pseudo_tab.pseudo_tab_id("4", rec["id"])
+    s._ladder_model = "haiku"
+    assert not s._refusal_can_move_up()
+    s.tab_id = "1"                                   # Caroline's own tab: the whole ladder
+    assert s._refusal_can_move_up()
+
+
+def test_caroline_is_told_to_choose_both_models_on_create_and_on_change():
+    from app.plugins import akinakes_agents_plugin as plugin
+    tools = {t.name: t for t in plugin.PLUGIN.tools}
+    assert "max_model" in tools["agent_create"].input_schema and "max_model" in tools["agent_update"].input_schema
+    assert "every time you create an agent AND every time you" in plugin._USAGE
+
+
 def test_caroline_takes_what_agents_sent_her_on_opus():
     s = Session()
     s.tab_id = "4"

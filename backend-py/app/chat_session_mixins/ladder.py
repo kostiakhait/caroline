@@ -39,6 +39,25 @@ class LadderMixin:
         return "openai" if getattr(self, "engine_kind", "") == "openai" else "claude"
 
     async def _ladder_rungs(self) -> tuple[str, ...] | None:
+        """This session's rungs, cheapest first, up to the highest model of an agent's tab (_ladder_ceiling)."""
+        rungs = await self._ladder_rungs_all()
+        return self._ladder_ceiling(rungs) if rungs else rungs
+
+    def _ladder_ceiling(self, rungs: tuple[str, ...]) -> tuple[str, ...]:
+        """An agent's highest model (its record's maxModel; Caroline sets it by how hard the work is, the owner 2026-12-30):
+        the rungs above it are not there for its turns, so neither the advice nor the stall guard climbs past it. On
+        another ladder (Codex) the same place counted from the bottom, as the lowest model (claude_ladder.floor_rung)."""
+        try:
+            from app import akinakes_agents
+
+            ceiling = akinakes_agents.max_model_of_tab(self.tab_id)
+        except Exception:  # noqa: BLE001 -- no ceiling: the whole ladder
+            return rungs
+        if not ceiling:
+            return rungs
+        return rungs[:claude_ladder.floor_rung([ceiling], rungs) + 1]
+
+    async def _ladder_rungs_all(self) -> tuple[str, ...] | None:
         """This session's rungs, cheapest first: Claude's family aliases, or the Codex models app/codex_rungs.py chose
         from Codex's model list (asked once per session; None: no ladder)."""
         if getattr(self, "engine_kind", "") != "openai":
@@ -141,7 +160,8 @@ class LadderMixin:
         return next((i for i, rung in enumerate(claude_ladder.RUNGS) if rung in name), len(claude_ladder.RUNGS) - 2)
 
     def _refusal_can_move_up(self) -> bool:
-        return getattr(self, "engine_kind", "") == "claude" and self._refused_rung() < len(claude_ladder.RUNGS) - 1
+        top = len(self._ladder_ceiling(claude_ladder.RUNGS)) - 1   # an agent's highest model bounds this step too
+        return getattr(self, "engine_kind", "") == "claude" and self._refused_rung() < top
 
     async def _refusal_on_result(self) -> bool:
         """The result of a turn a safety filter stopped. True: the next model up has been given the turn (nothing of the
@@ -151,8 +171,9 @@ class LadderMixin:
             return False
         refused = self._refused_rung()
         turn = self._ladder if self._ladder is not None and self._ladder.active else None
-        higher = claude_ladder.RUNGS[refused + 1]
-        if not await self._ladder_set_model(higher):
+        top = len(self._ladder_ceiling(claude_ladder.RUNGS)) - 1
+        higher = claude_ladder.RUNGS[refused + 1] if refused < top else None
+        if higher is None or not await self._ladder_set_model(higher):
             await self._send_refusal_explanation()  # no model to hand it to: never leave the user without a word
             return False
         self._refusal_floor = max(self._refusal_floor, refused + 1)

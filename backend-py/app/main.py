@@ -2225,9 +2225,9 @@ async def _handle_control_request_inner(
                     str(parsed.get("name") or ""), str(parsed.get("purpose") or ""), description=str(parsed.get("description") or ""),
                     conditions=str(parsed.get("conditions") or ""), mode=str(parsed.get("mode") or "claude"),
                     idle_s=int(parsed.get("idleS") or akinakes_agents.DEFAULT_IDLE_S), domains=parsed.get("domains"),
-                    tab_id=str(parsed.get("tabId") or PRIMARY_TAB_ID), min_model=parsed.get("minModel"))
+                    tab_id=str(parsed.get("tabId") or PRIMARY_TAB_ID), min_model=parsed.get("minModel"), max_model=parsed.get("maxModel"))
             elif op == "akinakes_update":
-                fields = {k: parsed[k] for k in ("name", "purpose", "description", "conditions", "mode", "minModel", "idleS", "domains", "tabId") if k in parsed}
+                fields = {k: parsed[k] for k in ("name", "purpose", "description", "conditions", "mode", "minModel", "maxModel", "idleS", "domains", "tabId") if k in parsed}
                 data = akinakes_agents.update(agent_id, **fields)
             elif op == "akinakes_suspend":
                 data = akinakes_agents.suspend(agent_id)

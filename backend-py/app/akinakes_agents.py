@@ -183,19 +183,25 @@ def _clean_domains(domains: list[str] | str | None) -> list[str]:
     return sorted({d.strip().lower() for d in (domains or []) if d and d.strip()})
 
 
-def _clean_min_model(value: Any) -> str | None:
-    """The lowest rung given by its name ("haiku", "sonnet", "opus"); "" or "any" clears it."""
+def _clean_min_model(value: Any, which: str = "lowest") -> str | None:
+    """A rung given by its name ("haiku", "sonnet", "opus"); "" or "any" clears it."""
     text = str(value or "").strip().lower()
     if text in ("", "any", "none"):
         return None
     if text not in MIN_MODELS:
-        raise ValueError(f"the lowest model must be one of {', '.join(MIN_MODELS)} (or empty for any)")
+        raise ValueError(f"the {which} model must be one of {', '.join(MIN_MODELS)} (or empty for any)")
     return text
+
+
+def _check_model_range(floor: str | None, ceiling: str | None) -> None:
+    """The lowest model may not stand above the highest."""
+    if floor and ceiling and MIN_MODELS.index(floor) > MIN_MODELS.index(ceiling):
+        raise ValueError(f"the lowest model ({floor}) is above the highest ({ceiling})")
 
 
 def create(name: str, purpose: str, *, description: str = "", conditions: str = "", mode: str = "claude",
            idle_s: int = DEFAULT_IDLE_S, domains: list[str] | None = None, tab_id: str = "1",
-           min_model: str | None = None) -> dict[str, Any]:
+           min_model: str | None = None, max_model: str | None = None) -> dict[str, Any]:
     name = (name or "").strip()
     purpose = (purpose or "").strip()
     if not name:
@@ -205,11 +211,13 @@ def create(name: str, purpose: str, *, description: str = "", conditions: str = 
     if mode not in MODES:
         raise ValueError(f"mode must be one of {', '.join(MODES)}")
     floor = _clean_min_model(min_model)
+    ceiling = _clean_min_model(max_model, "highest")
+    _check_model_range(floor, ceiling)
     agent_id = AGENT_PREFIX + uuid.uuid4().hex[:10]
     rec = {
         "id": agent_id, "name": name[:80], "purpose": purpose, "description": (description or "").strip(),
         "conditions": (conditions or "").strip(), "mode": mode, "idleS": max(MIN_IDLE_S, int(idle_s)),
-        "domains": _clean_domains(domains), "tabId": str(tab_id), "minModel": floor, "state": "active",
+        "domains": _clean_domains(domains), "tabId": str(tab_id), "minModel": floor, "maxModel": ceiling, "state": "active",
         "createdAtIso": _iso(), "lastRoundEndIso": None, "round": 0, "progress": {"inRound": False, "step": "", "startedAtIso": None},
         "corrections": [], "asked": [], "calendar": [],
     }
@@ -224,9 +232,9 @@ def create(name: str, purpose: str, *, description: str = "", conditions: str = 
 
 
 def update(agent_id: str, **fields: Any) -> dict[str, Any]:
-    """Changes what the owner may change: name, purpose, description, conditions, mode, the lowest model, interval, fields
-    of work, the owner's tab."""
-    allowed = {"name", "purpose", "description", "conditions", "mode", "minModel", "idleS", "domains", "tabId"}
+    """Changes what the owner may change: name, purpose, description, conditions, mode, the lowest and the highest model,
+    interval, fields of work, the owner's tab."""
+    allowed = {"name", "purpose", "description", "conditions", "mode", "minModel", "maxModel", "idleS", "domains", "tabId"}
     fields = {k: v for k, v in fields.items() if v is not None}
     unknown = set(fields) - allowed
     if unknown:
@@ -245,6 +253,10 @@ def update(agent_id: str, **fields: Any) -> dict[str, Any]:
             fields["tabId"] = str(fields["tabId"])
         if "minModel" in fields:
             fields["minModel"] = _clean_min_model(fields["minModel"])
+        if "maxModel" in fields:
+            fields["maxModel"] = _clean_min_model(fields["maxModel"], "highest")
+        _check_model_range(fields.get("minModel", rec.get("minModel")) if "minModel" in fields else rec.get("minModel"),
+                           fields["maxModel"] if "maxModel" in fields else rec.get("maxModel"))
         for key in ("name", "purpose"):
             if key in fields and not str(fields[key]).strip():
                 raise ValueError(f"the {key} cannot be empty")
@@ -676,6 +688,13 @@ def min_model_of_tab(tab_id: str) -> str | None:
     return (rec.get("minModel") or None) if rec else None
 
 
+def max_model_of_tab(tab_id: str) -> str | None:
+    """The highest rung for a turn of this tab: the agent's own (its record's maxModel; the ladder, its stall guard included,
+    never climbs above it), None for Caroline's tabs."""
+    rec = agent_of_tab(tab_id)
+    return (rec.get("maxModel") or None) if rec else None
+
+
 def min_model_of_turn(text: str) -> str | None:
     """The lowest rung a turn's text asks for: Caroline taking what agents sent her (BUS_TO_TAB_HEADER) runs on Opus."""
     return ACCEPTANCE_MIN_MODEL if BUS_TO_TAB_HEADER in (text or "") else None
@@ -730,7 +749,7 @@ def _round_prompt(rec: dict[str, Any], reasons: list[str], messages: list[dict[s
         f"YOUR MEMORY (latest):\n{memory}\n\n"
         f"YOUR CALENDAR:\n{calendar}\n\n"
         f"MESSAGES ON THE BUS FOR YOU (new this round):\n{inbox}\n\n"
-        f"HOW YOU RUN NOW: model {rec['mode']}" + (f" (never below {rec['minModel']})" if rec.get("minModel") else "")
+        f"HOW YOU RUN NOW: model {rec['mode']}" + (f" (never below {rec['minModel']})" if rec.get("minModel") else "") + (f" (never above {rec['maxModel']})" if rec.get("maxModel") else "")
         + f"; idle check every {rec['idleS']} s; your fields of work: "
         f"{', '.join(rec.get('domains') or []) or '(none)'}. Other agents: {others}.\n\n"
         f"ITEMS OTHERS HOLD (claims; leave them alone):\n{claims}\n\n"
@@ -1026,7 +1045,7 @@ def rows() -> dict[str, Any]:
     for a in all_agents():
         spend = ledger.get(a["id"]) or {}
         out.append({
-            "id": a["id"], "name": a["name"], "purpose": a["purpose"], "mode": a["mode"], "minModel": a.get("minModel"),
+            "id": a["id"], "name": a["name"], "purpose": a["purpose"], "mode": a["mode"], "minModel": a.get("minModel"), "maxModel": a.get("maxModel"),
             "idleS": a["idleS"],
             "domains": a.get("domains") or [], "tabId": a.get("tabId"), "state": _state(a),
             "lastRoundEnd": a.get("lastRoundEndIso"), "round": a["round"], "step": a["progress"].get("step") or "",
@@ -1058,7 +1077,7 @@ def overview() -> str:
         lines.append("STOPPED: nothing runs until the owner says go on (resume_everything).")
     for a in all_agents():
         lines.append(f"- agent {a['id']} \"{a['name']}\": {_state(a)}; model {a['mode']}"
-                     + (f" (not below {a['minModel']})" if a.get("minModel") else "") + f"; idle check every {a['idleS']} s; "
+                     + (f" (not below {a['minModel']})" if a.get("minModel") else "") + (f" (not above {a['maxModel']})" if a.get("maxModel") else "") + f"; idle check every {a['idleS']} s; "
                      f"fields: {', '.join(a.get('domains') or []) or '-'}; round {a['round']}; spent {spend(a['id'])}; "
                      f"purpose: {a['purpose'][:160]}")
     for r in _reminders():
