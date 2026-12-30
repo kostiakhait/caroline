@@ -792,6 +792,8 @@ class EngineLifecycleMixin:
                     anthropic_env = await build_options_env(self.workspace_dir, mode)
                 except Exception as exc:
                     log_event("engine", "build_options_env_failed", tab_id=self.tab_id, error=str(exc))
+                # the pasted key this process runs on, if any: the one to mark if the provider rejects it
+                self.process_api_key = (anthropic_env or {}).get("ANTHROPIC_API_KEY")
 
                 resume_session_id = self._resolve_resume_session_id()
                 if resume_session_id:
@@ -1123,6 +1125,17 @@ class EngineLifecycleMixin:
                         log_event("engine", "engine_error_suppressed", tab_id=self.tab_id, error_kind=message.error, text=raw_error_text[:500])
                         if message.error == "authentication_failed":
                             self._set_conn_state("auth_failed", "The AI provider rejected the credentials -- check the login/API key in Settings.", arm_ignore_next_result=True)
+                            # Owner's task 2026-12-30 (live: a bad pasted key, taken while the subscription check failed for a
+                            # moment, was retried in the same process with the same env every 90 s all day): the rejected key is
+                            # never used again by itself, and the process is made anew on the mode resolved then, as soon as
+                            # this turn's result is in (below, at turn_pending = False): the retry after it goes to the new one.
+                            from app.subscription_mode import invalidate_claude_auth_status, mark_own_anthropic_api_key_rejected
+                            invalidate_claude_auth_status()
+                            rejected_key = getattr(self, "process_api_key", None)
+                            if rejected_key:
+                                mark_own_anthropic_api_key_rejected(self.workspace_dir, rejected_key)
+                                self.process_api_key = None
+                            self.fresh_process_after_turn = True
                         else:
                             self._set_conn_state("engine_error", "The AI provider returned an error. Try again in a moment.", arm_ignore_next_result=True)
                         # The trailing ResultMessage is a REAL completion (clears turn_pending) but must
@@ -1379,6 +1392,11 @@ class EngineLifecycleMixin:
                             was_task_turn = self._check_turn_as_task
                             self._check_turn_as_task = False
                             self.turn_pending = False
+                            if getattr(self, "fresh_process_after_turn", False):
+                                # credentials refused in this turn: a new process, with the mode and env resolved anew
+                                self.fresh_process_after_turn = False
+                                log_event("engine", "auth_failed_fresh_process", tab_id=self.tab_id)
+                                self.force_restart()
                             # Reverted (2026-10-20), per explicit instruction, after a
                             # confirmed live incident: the 2026-10-19 hard-cancel here (see
                             # git history for its own full reasoning) killed a
