@@ -142,9 +142,9 @@ from app.workspace_dir import WORKSPACE_DIR, hosted as _backend_is_hosted
 
 PORT = int(os.environ.get("CAROLINE_PORT", "48765"))
 PRIMARY_TAB_ID = "1"
-# Headless Ratatosk owner-DM channel (see app/ratatosk_channel.py) -- a tab
 # Her settings page in a browser tab of its own (chat.html?view=settings&tab=settings): a window with no chat session.
 SETTINGS_TAB_ID = "settings"
+# Headless Ratatosk owner-DM channel (see app/ratatosk_channel.py) -- a tab
 # with no WebView2/WS connection at all, created lazily (only once there's
 # an actual message to inject, not eagerly at backend startup) so a session
 # that never opted into the Ratatosk integration never pays a whole extra
@@ -1011,6 +1011,9 @@ async def _start_ratatosk_background_loops() -> None:
     # Signed in with a session from the desktop host: keep it alive (app/external_session.py).
     from app import external_session
     asyncio.create_task(external_session.run_refresh_forever())
+    # RoCat's own pages (her panel, her agents, the mail) let go when one stands (app/plugins/_rocat_tabs.py watch_own_pages).
+    from app.plugins import _rocat_tabs
+    asyncio.create_task(_rocat_tabs.watch_own_pages())
     # Logs the stack of whatever blocks this loop for more than 2 s (see app/loop_watchdog.py).
     from app import loop_watchdog
     loop_watchdog.start(asyncio.get_running_loop())
@@ -3046,14 +3049,6 @@ async def ws_endpoint(websocket: WebSocket) -> None:
         except WebSocketDisconnect:
             log_event("ws", "disconnected", tab_id=tab_id)
         return
-    # The tab's profile (/?tab=<id>&profile=constructor, app/tab_profile.py) is registered before its ChatSession exists.
-    declared = tab_profile.declare_from_connection(tab_id, websocket.query_params)
-    if declared is not None:
-        log_event("ws", "tab_profile", tab_id=tab_id, profile=declared.name)
-
-    # Bug fix (2026-09-29), confirmed live: the comment below ("previous
-    # connection's session is disposed on its own 'close'") assumed a
-    # second connection for the same tab_id only ever arrives AFTER the
     if tab_id == SETTINGS_TAB_ID:
         # Her settings in a browser tab of their own (the owner, 2026-12-30: «отдельную вкладку с настройками Кэролайн, а не
         # поверх ее панели»): the window is no chat tab, so no session is made for it; it only reads and changes the settings,
@@ -3066,6 +3061,14 @@ async def ws_endpoint(websocket: WebSocket) -> None:
         except WebSocketDisconnect:
             log_event("ws", "disconnected", tab_id=tab_id)
         return
+    # The tab's profile (/?tab=<id>&profile=constructor, app/tab_profile.py) is registered before its ChatSession exists.
+    declared = tab_profile.declare_from_connection(tab_id, websocket.query_params)
+    if declared is not None:
+        log_event("ws", "tab_profile", tab_id=tab_id, profile=declared.name)
+
+    # Bug fix (2026-09-29), confirmed live: the comment below ("previous
+    # connection's session is disposed on its own 'close'") assumed a
+    # second connection for the same tab_id only ever arrives AFTER the
     # older one's own cleanup has already run (an ordinary client
     # reconnect: close, then reopen) -- sessions[tab_id] = session a few
     # lines down had no guard against a connection arriving WHILE an

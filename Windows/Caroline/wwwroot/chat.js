@@ -1135,7 +1135,7 @@
       img.alt = a.name;
       img.title = a.name;
       img.src = `data:${mime};base64,${a.dataBase64}`;
-      img.addEventListener("click", () => window.open(img.src, "_blank"));
+      img.addEventListener("click", () => window.open(img.src, "_blank", "noopener"));
       return img;
     }
     if (a.dataBase64 && mime.startsWith("video/")) {
@@ -2545,7 +2545,9 @@
     if (media && location.protocol === "chrome:" && !e.target.closest(".file-download")
         && !media.dataset.folder && mediaKind(media.dataset.path || "")) {
       e.preventDefault();
-      window.open(`http://127.0.0.1:${port}/api/local-file?path=${encodeURIComponent(media.dataset.path)}`, "_blank");
+      // noopener (2026-12-30): a window opened with its opener is made in the opener's process, and while her Playwright is attached
+      // to the browser a new page waits for it: the whole of chrome://caroline (her panel, her agents, the mail) stood still
+      window.open(`http://127.0.0.1:${port}/api/local-file?path=${encodeURIComponent(media.dataset.path)}`, "_blank", "noopener");
       return;
     }
     if (e.target.closest("video.file-preview")) return;   // its own controls
@@ -2954,7 +2956,7 @@
   }
 
   function openAgentsPage(id) {
-    window.open(`agents.html?port=${encodeURIComponent(port)}${id ? `#${encodeURIComponent(id)}` : ""}`, "_blank");
+    window.open(`agents.html?port=${encodeURIComponent(port)}${id ? `#${encodeURIComponent(id)}` : ""}`, "_blank", "noopener");
   }
   document.getElementById("agentsPageBtn").addEventListener("click", () => openAgentsPage());
   agentsStopAllBtn.addEventListener("click", () => sendControl("stop_everything"));

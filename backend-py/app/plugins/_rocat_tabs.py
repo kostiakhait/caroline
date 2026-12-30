@@ -601,3 +601,87 @@ async def forget(context: Any, url: str) -> None:
         await session.send("Storage.clearDataForOrigin", {"origin": f"{parts.scheme}://{parts.netloc}", "storageTypes": "all"})
     finally:
         await session.detach()
+
+
+# The watch over RoCat's own pages (the owner, 2026-12-30: «Это должно быть СРОЧНО найдено и исправлено», «предотвратить в коде»).
+# A picture opened from her chat made a new tab while her Playwright was attached to the browser, and the whole chrome://caroline
+# process stood still behind it ("Debugger paused in another tab"): her panel took no input, the agents' page and the mail page did
+# not answer, and neither the closed tab nor a gone Playwright let them go. What did, live: Debugger.resume and
+# Runtime.runIfWaitingForDebugger for a page held so, and for one still standing, its renderer crashed (Page.crash) and the page
+# loaded again. A held page still answers DevTools itself (its nested loop does), so the sign is that no timer of it fires.
+# The owner's values, 2026-12-30.
+WATCH_EVERY_S = 10.0          # how often her pages are looked at
+STUCK_AFTER_S = TAB_ANSWER_S  # a page whose timer has not fired in this time stands (the owner's time for a tab to answer)
+RELOAD_AFTER_S = 2.0          # after a crash, the wait before the page is loaded again
+RELOAD_TRIES = 3
+_OWN_PAGES = ("chrome://caroline", "chrome://mail")
+
+
+async def _page_calls(http: Any, target: dict[str, Any], calls: list[tuple[str, dict[str, Any]]], timeout: float) -> bool:
+    """DevTools commands to one page over a socket of its own; -> whether the last one was answered in time."""
+    try:
+        async with asyncio.timeout(timeout):
+            async with http.ws_connect(target["webSocketDebuggerUrl"], max_msg_size=0) as ws:
+                for number, (method, params) in enumerate(calls, 1):
+                    await ws.send_json({"id": number, "method": method, "params": params})
+                while (await ws.receive_json()).get("id") != len(calls):
+                    pass
+        return True
+    except Exception:  # noqa: BLE001 -- no answer, a closed socket, a page gone: not running
+        return False
+
+
+async def _runs(http: Any, target: dict[str, Any]) -> bool:
+    """Whether the page runs its own tasks: a timer of 0 ms fires. A page Chromium froze behind others is made active first
+    (the browser answers that itself), so a frozen page is not taken for a stuck one."""
+    return await _page_calls(http, target, [
+        ("Page.setWebLifecycleState", {"state": "active"}),
+        ("Runtime.evaluate", {"expression": "new Promise(r => setTimeout(() => r(1), 0))", "awaitPromise": True}),
+    ], STUCK_AFTER_S)
+
+
+_resumed: set[str] = set()   # pages a resume let go: one that stands again is held by something that pauses it anew
+
+
+async def _free(http: Any, target: dict[str, Any]) -> str:
+    """Lets a standing page go: resumed first; one that still stands, or stands again after a resume, has its renderer crashed
+    and is loaded again. -> what helped."""
+    url = target.get("url", "")[:80]
+    if target.get("id") not in _resumed:
+        await _page_calls(http, target, [("Debugger.enable", {}), ("Debugger.resume", {}), ("Runtime.runIfWaitingForDebugger", {}),
+                                         ("Debugger.disable", {})], LIST_TIMEOUT_S)
+        if await _runs(http, target):
+            _resumed.add(target.get("id"))
+            log_event("plugin:appbrowser", "rocat_page_freed", url=url, by="resume")
+            return "resume"
+    _resumed.discard(target.get("id"))
+    await _page_calls(http, target, [("Page.crash", {})], LIST_TIMEOUT_S)
+    runs = False
+    for _ in range(RELOAD_TRIES):
+        await asyncio.sleep(RELOAD_AFTER_S)   # a reload sent while the renderer is still going down is lost (live: 2 s after it worked)
+        await _page_calls(http, target, [("Page.reload", {})], LIST_TIMEOUT_S)
+        if runs := await _runs(http, target):
+            break
+    log_event("plugin:appbrowser", "rocat_page_freed", url=url, by="crash_reload", runs=runs)
+    return "crash_reload"
+
+
+async def watch_own_pages() -> None:
+    """Runs while she is hosted by RoCat (started with the backend): every WATCH_EVERY_S her pages are looked at, and one that
+    stands (STUCK_AFTER_S) is let go (_free)."""
+    if not active():
+        return
+    import aiohttp  # noqa: PLC0415
+
+    while True:
+        await asyncio.sleep(WATCH_EVERY_S)
+        try:
+            async with aiohttp.ClientSession(headers=_devtools()[1]) as http:
+                own = [t for t in await _page_targets(http) if t.get("url", "").startswith(_OWN_PAGES)]
+                running = await asyncio.gather(*(_runs(http, t) for t in own))
+                for target, ok in zip(own, running):
+                    if not ok:
+                        log_event("plugin:appbrowser", "rocat_page_stands", url=target.get("url", "")[:80])
+                        await _free(http, target)
+        except Exception as exc:  # noqa: BLE001 -- the browser is not there right now (a restart): the next round looks again
+            log_event("plugin:appbrowser", "rocat_watch_round_failed", error=str(exc)[:200])
