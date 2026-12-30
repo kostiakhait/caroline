@@ -1,0 +1,110 @@
+/* Her settings laid out on tabs, and the settings in a browser tab of their own (RoCat, chat.html?view=settings).
+   The owner, 2026-12-30: «отдельную вкладку с настройками Кэролайн (а не поверх ее панели как сейчас). И разложить
+   настройки по табам. Длинные тексты должны быть в текстовых полях». */
+
+.settings-header {
+  position: sticky;
+  top: 0;
+  z-index: 2;
+}
+
+.settings-tabs {
+  position: sticky;
+  top: 52px;
+  z-index: 1;
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  padding: 10px 16px;
+  background: var(--panel);
+  border-bottom: 1px solid var(--line);
+}
+
+.settings-tabs .settings-tab {
+  background: transparent;
+  color: var(--text);
+  border: 1px solid var(--line-strong);
+  border-radius: 4px;
+  padding: 5px 10px;
+  font-family: inherit;
+  font-size: 13px;
+  font-weight: 700;
+  text-transform: uppercase;
+  letter-spacing: 0.03em;
+  cursor: pointer;
+}
+
+.settings-tabs .settings-tab:hover {
+  border-color: var(--brand);
+  color: var(--brand);
+}
+
+.settings-tabs .settings-tab.on {
+  background: var(--brand);
+  border-color: var(--brand);
+  color: var(--on-brand);
+}
+
+.settings-section.settings-off {
+  display: none !important;
+}
+
+/* a long text (a standing rule, an agent's task): a few lines that scroll, made taller by hand when wanted */
+.settings-longtext {
+  display: block;
+  width: 100%;
+  box-sizing: border-box;
+  min-height: 3.6em;
+  max-height: 40vh;
+  padding: 6px 8px;
+  border-radius: 4px;
+  border: 1px solid var(--line-strong);
+  background: var(--panel);
+  color: var(--text);
+  font-family: inherit;
+  font-size: 13px;
+  line-height: 1.4;
+  resize: vertical;
+}
+
+.agents-row .agents-title .settings-longtext {
+  margin-top: 4px;
+  font-weight: 400;
+}
+
+/* the settings tab: nothing of the chat, the settings over the whole page */
+body.settings-view > .header,
+body.settings-view > .messages,
+body.settings-view > .voice-controls,
+body.settings-view > .attachments,
+body.settings-view > .composer,
+body.settings-view > .statusbar {
+  display: none !important;
+}
+
+body.settings-view .settings-overlay {
+  display: flex;
+  background: var(--bg);
+  justify-content: center;
+}
+
+body.settings-view .settings-panel {
+  max-width: 860px;
+  box-shadow: none;
+  border-inline: 1px solid var(--line);
+}
+
+/* the settings tab's own sign-in form */
+.settings-error {
+  color: var(--danger);
+  margin: 0 0 8px;
+}
+
+.settings-error:empty {
+  display: none;
+}
+
+.confirm-actions button.primary {
+  background: var(--brand);
+  color: var(--on-brand);
+}

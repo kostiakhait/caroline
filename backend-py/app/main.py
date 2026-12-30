@@ -142,6 +142,8 @@ from app.workspace_dir import WORKSPACE_DIR, hosted as _backend_is_hosted
 PORT = int(os.environ.get("CAROLINE_PORT", "48765"))
 PRIMARY_TAB_ID = "1"
 # Headless Ratatosk owner-DM channel (see app/ratatosk_channel.py) -- a tab
+# Her settings page in a browser tab of its own (chat.html?view=settings&tab=settings): a window with no chat session.
+SETTINGS_TAB_ID = "settings"
 # with no WebView2/WS connection at all, created lazily (only once there's
 # an actual message to inject, not eagerly at backend startup) so a session
 # that never opted into the Ratatosk integration never pays a whole extra
@@ -2994,7 +2996,7 @@ async def _handle_control_request_inner(
     return {"type": "control_response", "op": op, "ok": False, "stderr": f"op not yet implemented in the Python backend: {op}", "requestId": request_id}
 
 
-async def _handle_control_request_and_reply(websocket: WebSocket, data: dict[str, Any], session: ChatSession) -> None:
+async def _handle_control_request_and_reply(websocket: WebSocket, data: dict[str, Any], session: ChatSession | None) -> None:
     """Runs handle_control_request in its own task (see the ws endpoint's
     control_request branch) and sends the reply once it resolves -- a
     disconnect/send failure mid-flight is logged and swallowed rather than
@@ -3044,6 +3046,18 @@ async def ws_endpoint(websocket: WebSocket) -> None:
     # Bug fix (2026-09-29), confirmed live: the comment below ("previous
     # connection's session is disposed on its own 'close'") assumed a
     # second connection for the same tab_id only ever arrives AFTER the
+    if tab_id == SETTINGS_TAB_ID:
+        # Her settings in a browser tab of their own (the owner, 2026-12-30: «отдельную вкладку с настройками Кэролайн, а не
+        # поверх ее панели»): the window is no chat tab, so no session is made for it; it only reads and changes the settings,
+        # answered as any tab's settings are.
+        try:
+            while True:
+                data = await websocket.receive_json()
+                if data.get("type") == "control_request":
+                    asyncio.create_task(_handle_control_request_and_reply(websocket, data, None))
+        except WebSocketDisconnect:
+            log_event("ws", "disconnected", tab_id=tab_id)
+        return
     # older one's own cleanup has already run (an ordinary client
     # reconnect: close, then reopen) -- sessions[tab_id] = session a few
     # lines down had no guard against a connection arriving WHILE an

@@ -18,6 +18,7 @@
   // self-updating, no manual version bump ever needed again.
   var assetsVersion = new URLSearchParams(location.search).get("assetsVersion") || Date.now();
   document.write('<link rel="stylesheet" href="chat.css?v=' + encodeURIComponent(assetsVersion) + '" />');
+  document.write('<link rel="stylesheet" href="settings.css?v=' + encodeURIComponent(assetsVersion) + '" />');
 </script>
 </head>
 <body>
@@ -52,6 +53,21 @@
         <button id="askConfirmOkBtn" class="danger">Delete</button>
       </div>
     </div>
+  </div>
+
+  <!-- The settings in a browser tab of their own (RoCat): the browser's own sign-in form is in her panel, so the tab has this one. -->
+  <div class="confirm-overlay" id="settingsLoginOverlay">
+    <form class="confirm-modal" id="settingsLoginForm">
+      <div class="confirm-title">Sign in to SquirrelWisdom</div>
+      <div class="settings-hint settings-error" id="settingsLoginError"></div>
+      <div class="settings-field"><input id="settingsLoginEmail" type="email" placeholder="Email" autocomplete="username" /></div>
+      <div class="settings-field"><input id="settingsLoginPassword" type="password" placeholder="Password" autocomplete="current-password" /></div>
+      <label class="settings-checkbox"><input type="checkbox" id="settingsLoginRegister" /> Create an account</label>
+      <div class="confirm-actions">
+        <button type="button" id="settingsLoginCancelBtn" class="secondary">Cancel</button>
+        <button type="submit" class="primary">OK</button>
+      </div>
+    </form>
   </div>
 
   <div class="messages" id="messages"></div>
@@ -89,8 +105,9 @@
         <span>Settings</span>
         <button id="closeSettingsBtn" class="icon-btn" title="Close">✕</button>
       </div>
+      <nav class="settings-tabs" id="settingsTabs"></nav>
 
-      <section class="settings-section" id="agentsSection">
+      <section class="settings-section" data-tab="reminders" id="agentsSection">
         <h4>Reminders</h4>
         <p class="settings-hint">Caroline's reminders, with what each has spent and when it runs next. Agents are on the Akinakes Agents page (Cat Tools). Stop everything cuts off every agent and reminder at once until you let it go on.</p>
         <div class="settings-row">
@@ -102,7 +119,7 @@
         <div id="agentsList" class="agents-list">Loading…</div>
       </section>
 
-      <section class="settings-section">
+      <section class="settings-section" data-tab="general">
         <h4>Personality</h4>
         <p class="settings-hint">How Caroline refers to and describes herself. Applies the next time a chat session (re)starts.</p>
         <div class="settings-field">
@@ -132,7 +149,7 @@
         </div>
       </section>
 
-      <section class="settings-section" id="hotkeysSection" style="display:none">
+      <section class="settings-section" data-tab="general" id="hotkeysSection" style="display:none">
         <h4>Hotkeys</h4>
         <p class="settings-hint">Global keys of the browser that hosts Caroline: show or hide her panel, and start or stop voice recording. A key is a letter, a digit or F1-F12; at least one modifier is needed.</p>
         <div class="settings-field-row">
@@ -146,7 +163,7 @@
         <div class="settings-row"><button id="hotkeysSaveBtn">Save hotkeys</button> <span id="hotkeysStatus" class="settings-hint"></span></div>
       </section>
 
-      <section class="settings-section">
+      <section class="settings-section" data-tab="general">
         <h4>Window</h4>
         <label class="settings-checkbox">
           <input type="checkbox" id="alwaysOnTop" checked />
@@ -154,7 +171,7 @@
         </label>
       </section>
 
-      <section class="settings-section">
+      <section class="settings-section" data-tab="voice">
         <h4>Voice</h4>
         <label class="settings-checkbox">
           <input type="checkbox" id="voiceAutoSend" checked />
@@ -162,13 +179,13 @@
         </label>
       </section>
 
-      <section class="settings-section">
+      <section class="settings-section" data-tab="rules">
         <h4>Standing rules</h4>
         <p class="settings-hint">What you told Caroline always or never to do. She follows these in every tab and task.</p>
         <div id="instructionsList"></div>
       </section>
 
-      <section class="settings-section">
+      <section class="settings-section" data-tab="rules">
         <h4>Incoming messages</h4>
         <p class="settings-hint">What you hear about messages in your own accounts. Rules you give in chat appear here too.</p>
         <div id="notificationModes"></div>
@@ -176,7 +193,7 @@
         <div class="settings-field"><label>Remind of an unanswered question at most every (minutes)</label><input id="questionReminderMinutes" type="number" min="1" /></div>
       </section>
 
-      <section class="settings-section">
+      <section class="settings-section" data-tab="voice">
         <h4>Continuous dialogue</h4>
         <p class="settings-hint">Caroline answers every message -- typed as well as spoken -- aloud, or with the animated window when visual mode is on, and keeps talking while she works. She also speaks what she tells you on her own: reminders, reports, important letters and calendar notes.</p>
         <label class="settings-checkbox">
@@ -185,7 +202,7 @@
         </label>
       </section>
 
-      <section class="settings-section">
+      <section class="settings-section" data-tab="voice">
         <h4>Visual mode</h4>
         <p class="settings-hint">Instead of just playing voice replies aloud, shows a small animated talking-head window instead. Caroline/Peter profiles only. Off by default -- the first time you turn it on for a profile, Caroline downloads that profile's animation models (tens of GB) in the background; voice replies keep working normally while that's in progress, and the status bar shows progress.</p>
         <label class="settings-checkbox">
@@ -195,7 +212,7 @@
         <div id="visualModeUnavailableHint" class="settings-hint" style="display:none">Unavailable for a custom profile -- switch to the Caroline or Peter standard profile above to use it.</div>
       </section>
 
-      <section class="settings-section">
+      <section class="settings-section" data-tab="voice">
         <h4>Speech recognition</h4>
         <p class="settings-hint">Voice messages are transcribed in the cloud by default. Turning this on transcribes them on this computer instead -- slightly less accurate, but works without a network round trip and keeps the audio itself local.</p>
         <label class="settings-checkbox">
@@ -206,7 +223,7 @@
       </section>
 
       <!-- edition:cut claude-openai answer source (settings) -->
-      <section class="settings-section">
+      <section class="settings-section" data-tab="accounts">
         <h4>Claude account</h4>
         <p class="settings-hint">Caroline uses your own Claude subscription — no separate API key.</p>
         <div id="authStatusText" class="settings-status">Checking…</div>
@@ -218,7 +235,7 @@
       </section>
 
       <!-- edition:end -->
-      <section class="settings-section">
+      <section class="settings-section" data-tab="accounts">
         <h4>Account &amp; Billing</h4>
         <p class="settings-hint">Which account is paying for chat right now, and your SquirrelWisdom balance for the voice/other features it also backs.</p>
         <!-- edition:cut claude-openai answer source (settings) -->
@@ -256,7 +273,7 @@
       </section>
 
       <!-- edition:cut claude-openai answer source (settings) -->
-      <section class="settings-section">
+      <section class="settings-section" data-tab="models">
         <h4>Models</h4>
         <p class="settings-hint">Claude: Auto starts every message on Haiku, and moves to Sonnet, then Opus, only when an automatic check finds the answer unfinished; picking Haiku, Sonnet or Opus uses just that model, from the next message. OpenAI: Automatic uses the provider's own default, applied to conversations started after you change it.</p>
         <div class="settings-field">
@@ -269,7 +286,7 @@
         </div>
       </section>
 
-      <section class="settings-section">
+      <section class="settings-section" data-tab="accounts">
         <h4>OpenAI</h4>
         <p class="settings-hint">Lets a tab answer through OpenAI instead of Claude, then pick OpenAI in the tab's header. Sign in with your ChatGPT subscription, or use your own API key below -- independent of each other, same as Claude's own login vs. API key.</p>
         <div id="openaiStatusText" class="settings-status">Checking…</div>
@@ -292,7 +309,7 @@
       </section>
 
       <!-- edition:end -->
-      <section class="settings-section">
+      <section class="settings-section" data-tab="accounts">
         <h4>Ratatosk messenger</h4>
         <p class="settings-hint">Lets Caroline read/send messages on your Ratatosk (SquirrelWisdom messenger) account, and optionally register her own separate account so you can message her there directly.</p>
         <div id="ratatoskStatusText" class="settings-status">Checking…</div>
@@ -302,7 +319,7 @@
         </div>
       </section>
 
-      <section class="settings-section">
+      <section class="settings-section" data-tab="advanced">
         <h4>MCP servers</h4>
         <p class="settings-hint">Tools Caroline can use (email, notes, browser, etc). Advanced — add a server by its exact run command; remove by its exact name shown below.</p>
         <div id="mcpListOutput" class="settings-log">Loading…</div>
