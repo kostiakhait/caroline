@@ -508,8 +508,26 @@
   }
 
 
+  let stuckToEnd = true;   // the chat stands at its end (see below)
   function scrollToEnd() {
     messagesEl.scrollTop = messagesEl.scrollHeight;
+    stuckToEnd = true;
+  }
+
+  // A tab opened again stands at its end (the owner, 2026-12-30). RoCat's tab strip hides the other tabs' frames (display:none):
+  // a hidden chat has no size, so the scrolls of what came while it was hidden did nothing, and it came back where it was.
+  // A picture or a video that finishes loading after its bubble was scrolled to keeps a chat that stood at its end there.
+  messagesEl.addEventListener("scroll", () => {
+    stuckToEnd = messagesEl.scrollHeight - messagesEl.scrollTop - messagesEl.clientHeight < 40;
+  });
+  let shownHeight = messagesEl.clientHeight;
+  new ResizeObserver(() => {
+    const h = messagesEl.clientHeight;
+    if (h > 0 && shownHeight === 0) scrollToEnd();
+    shownHeight = h;
+  }).observe(messagesEl);
+  for (const kind of ["load", "loadedmetadata"]) {
+    messagesEl.addEventListener(kind, () => { if (stuckToEnd) scrollToEnd(); }, true);
   }
 
   // Persists the *displayed* transcript across app restarts, in this
