@@ -165,6 +165,15 @@ def has_activity_session(activity_id: str) -> bool:
     return bool(_pseudo_ids_of(activity_id))
 
 
+def activity_session(activity_id: str) -> "ChatSession | None":
+    """The live session of this activity (any real tab), or None while it is starting or after it has gone."""
+    for pseudo_id in _pseudo_ids_of(activity_id):
+        session = _pseudo_sessions.get(pseudo_id)
+        if session is not None and not getattr(session, "ended", False):
+            return session
+    return None
+
+
 def live_activity_ids() -> list[str]:
     return sorted({activity_id_from_pseudo(p) for p in {*_pseudo_sessions, *_pseudo_sessions_starting}})
 

@@ -45,7 +45,7 @@ def _describe(rec: dict[str, Any]) -> str:
         f"purpose: {rec['purpose']}",
         f"description: {rec.get('description') or '-'}",
         f"conditions: {rec.get('conditions') or '-'}",
-        f"model {rec['mode']}; idle check every {rec['idleS']} s; fields of work: {', '.join(rec.get('domains') or []) or '-'}",
+        f"model {rec['mode']}" + (f", never below {rec['minModel']}" if rec.get("minModel") else "") + f"; idle check every {rec['idleS']} s; fields of work: {', '.join(rec.get('domains') or []) or '-'}",
         f"round {rec['round']}" + (", in a round now" if rec["progress"].get("inRound") else "")
         + (f", last step: {rec['progress']['step']}" if rec["progress"].get("step") else ""),
     ]
@@ -72,7 +72,7 @@ async def agent_create(args: dict[str, Any], _rp: Any) -> dict[str, Any]:
         rec = akinakes_agents.create(
             args["name"], args["purpose"], description=args.get("description") or "", conditions=args.get("conditions") or "",
             mode=args.get("mode") or "claude", idle_s=_int(args.get("idle_s")) or akinakes_agents.DEFAULT_IDLE_S,
-            domains=args.get("domains"), tab_id=str(args.get("tab_id") or tab))
+            domains=args.get("domains"), tab_id=str(args.get("tab_id") or tab), min_model=args.get("min_model"))
     except (ValueError, TypeError) as exc:
         return _err(str(exc))
     return {"text": f"Created agent {rec['id']} \"{rec['name']}\". Its first round starts within {int(akinakes_agents.TICK_S)} s.\n{_describe(rec)}"}
@@ -102,7 +102,7 @@ async def agent_update(args: dict[str, Any], _rp: Any) -> dict[str, Any]:
     try:
         rec = akinakes_agents.update(rec["id"], name=args.get("name"), purpose=args.get("purpose"), description=args.get("description"),
                                      conditions=args.get("conditions"), mode=args.get("mode"), idleS=_int(args.get("idle_s")),
-                                     domains=args.get("domains"), tabId=args.get("tab_id"))
+                                     domains=args.get("domains"), tabId=args.get("tab_id"), minModel=args.get("min_model"))
         if args.get("instruction"):
             akinakes_agents.correct(rec["id"], args["instruction"])
     except (ValueError, TypeError) as exc:
@@ -166,11 +166,19 @@ async def agent_send(args: dict[str, Any], _rp: Any) -> dict[str, Any]:
     sender = akinakes_agents.uid_of(caller) if caller else agent_bus.tab_uid(tab)
     if not caller:
         agent_bus.register(sender)
+    cancel = bool(args.get("cancel"))
+    if cancel and caller:
+        return _err("Only Caroline cancels an agent's work.")
+    if cancel and not args.get("to"):
+        return _err("A cancel goes to one agent: give to=.")
     try:
-        sent = akinakes_agents.send(sender, args["text"], to=args.get("to"), domain=args.get("domain"), chain=args.get("chain"))
+        sent = akinakes_agents.send(sender, args["text"], to=args.get("to"), domain=args.get("domain"), chain=args.get("chain"),
+                                    kind=akinakes_agents.CANCEL_KIND if cancel else "message")
     except ValueError as exc:
         return _err(str(exc))
     who = sent["recipient"] or f"the first agent that takes the field {args.get('domain')}"
+    if cancel:
+        return {"text": f"Cancel sent to {who} (message {sent['id']}): the round it runs is cut off within {int(akinakes_agents.TICK_S)} s, and its next round reads why."}
     return {"text": f"Sent to {who} (message {sent['id']}, chain {sent['chain']})."}
 
 
@@ -285,9 +293,11 @@ _USAGE = "\n\n".join((
     "Only you create agents: when the owner asks, or on your own when a line of work calls for one. An agent asks you over "
     "the bus when it needs another one.",
     "The owner's controls: agent_list and agent_show to look; agent_update to change purpose, description, conditions, "
-    "model, interval, fields of work, owner's tab (and instruction= to give the agent an instruction that stands over its "
+    "model, the lowest model (min_model: haiku, sonnet or opus; its turns never run below it -- a modeller not below sonnet), "
+    "interval, fields of work, owner's tab (and instruction= to give the agent an instruction that stands over its "
     "purpose); agent_suspend / agent_resume; agent_delete (everything of the agent goes: memory, folder, calendar, journal); "
-    "agent_send to write to an agent over the bus; stop_everything (every agent and reminder cut off at once, nothing "
+    "agent_send to write to an agent over the bus (a running round gets it at once; cancel=true cuts the round off at once, "
+    "for work that is not to go on); stop_everything (every agent and reminder cut off at once, nothing "
     "starts until resume_everything). When he says to stop everything, do it at once, without asking.",
     "Messages from agents reach your dialogue as \"[Agent bus]\" service messages. A confirmation or a decision only the "
     "owner can settle: put it to him, then send his answer back with agent_send, to the agent, with the same chain.",
@@ -305,21 +315,25 @@ PLUGIN = Plugin(
     tools=[
         PluginTool("agent_create",
                    "Create an Akinakes agent: name, purpose (what it is for), description, conditions of work, mode claude/sw/openai "
-                   "(default claude), idle_s (idle check interval, default 600), domains (its fields of work on the bus, comma-separated).",
+                   "(default claude), min_model (the lowest model its turns run on: haiku, sonnet or opus; empty: any), idle_s (idle "
+                   "check interval, default 600), domains (its fields of work on the bus, comma-separated).",
                    {"name": str, "purpose": str, "description": str | None, "conditions": str | None, "mode": str | None,
-                    "idle_s": int | None, "domains": str | None, "tab_id": str | None}, agent_create),
+                    "min_model": str | None, "idle_s": int | None, "domains": str | None, "tab_id": str | None}, agent_create),
         PluginTool("agent_list", "Every Akinakes agent and every reminder: state, model, interval, fields, what each has spent.", {}, agent_list),
         PluginTool("agent_show", "One agent (id or name): settings, latest monologue, bus correspondence, end of its journal.", {"id": str}, agent_show),
-        PluginTool("agent_update", "Change an agent (id or name): name, purpose, description, conditions, mode, idle_s, domains, tab_id; "
-                   "instruction= gives it an instruction that stands over its purpose.",
+        PluginTool("agent_update", "Change an agent (id or name): name, purpose, description, conditions, mode, min_model (haiku, "
+                   "sonnet, opus, or \"any\"), idle_s, domains, tab_id; instruction= gives it an instruction that stands over its purpose "
+                   "(a running round gets it at once).",
                    {"id": str, "name": str | None, "purpose": str | None, "description": str | None, "conditions": str | None,
-                    "mode": str | None, "idle_s": int | None, "domains": str | None, "tab_id": str | None, "instruction": str | None}, agent_update),
+                    "mode": str | None, "min_model": str | None, "idle_s": int | None, "domains": str | None, "tab_id": str | None, "instruction": str | None}, agent_update),
         PluginTool("agent_suspend", "Suspend an agent: its round is cut off and nothing starts it until agent_resume.", {"id": str}, agent_suspend),
         PluginTool("agent_resume", "Let a suspended agent go on from where it was.", {"id": str}, agent_resume),
         PluginTool("agent_delete", "Delete an agent and everything of it: memory, working folder, calendar, journal (what it did stays).", {"id": str}, agent_delete),
-        PluginTool("agent_send", "A message over the agent bus: to = an agent's id or name, \"owner\" (an agent writing to its owner's tab) "
-                   "or a bus uid; or domain = a field of work (the agent that takes it gets it). chain = the chain of the message you answer.",
-                   {"text": str, "to": str | None, "domain": str | None, "chain": str | None}, agent_send),
+        PluginTool("agent_send", "A message over the agent bus: to = an agent's id or name, \"owner\" (an agent writing to its own "
+                   "Caroline tab; an agent writes to no other tab of the owner) or a bus uid; or domain = a field of work (the agent "
+                   "that takes it gets it). chain = the chain of the message you answer. A round under way gets the message at once. "
+                   "cancel=true (Caroline only, to one agent): the agent's round is cut off at once, its next round reads the text.",
+                   {"text": str, "to": str | None, "domain": str | None, "chain": str | None, "cancel": bool | None}, agent_send),
         PluginTool("stop_everything", "Cut off every agent round and reminder run now; nothing starts until resume_everything. Nothing is deleted.", {}, stop_everything),
         PluginTool("resume_everything", "Let everything stopped go on from where it was.", {}, resume_everything),
         PluginTool("agent_note", "(agent) Write to your journal what you saw, did and what is pending; step= says where you are.", {"text": str, "step": str | None}, agent_note),

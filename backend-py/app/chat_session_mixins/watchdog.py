@@ -393,10 +393,13 @@ class WatchdogMixin:
     async def _post_turn_microagent_verdict_inner(self, nudge: str, task: str, reply: str, trace: list[str]) -> bool:
         """True when a further turn was pushed."""
         try:
+            from app import akinakes_agents
             from app.small_model_engine import verify_claude_attempt_certain
 
+            # An agent's work is checked against its acceptance criteria here too (plan 1e).
             action, note, certain = await verify_claude_attempt_certain(task, reply, trace, True, self.tab_id, self._ladder_recent_dialogue(),
-                **({"model": aux_models.verifier()} if aux_models.verifier() else {}))
+                **({"model": aux_models.verifier()} if aux_models.verifier() else {}),
+                criteria=akinakes_agents.acceptance_criteria(self.tab_id))
         except Exception as exc:  # noqa: BLE001 -- no verdict is "finished": nothing is sent to the model
             log_event("engine", "post_turn_microagent_check_failed", tab_id=self.tab_id, error=str(exc)[:200])
             return False

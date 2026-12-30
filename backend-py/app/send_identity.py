@@ -40,6 +40,12 @@ _FIXED = {
     "discord_send_message": ASSISTANT_OWN,   # bot-only (discord_plugin.py)
     "companion_sms_send": USER_OWN,          # the owner's own phone number
     "anvar_send_first_email": PERSONA,
+    # The Akinakes agent bus (app/agent_bus.py) never leaves this device: a message on it goes to Caroline's own tabs and
+    # agents, never to anyone in the owner's name. Which tab an agent may write to is checked by akinakes_agents.send (plan
+    # 1e: 2026-12-29 22:25 the modeller's reports to its own tab were classed as the owner's sends and blocked).
+    "agent_send": ASSISTANT_OWN,
+    "agent_ask_owner": ASSISTANT_OWN,
+    "agent_request_agent": ASSISTANT_OWN,
 }
 _EMAIL_TOOLS = frozenset({"email_send", "email_send_reply"})
 

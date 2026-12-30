@@ -208,7 +208,9 @@ class LadderMixin:
             if self._ladder is not None and self._ladder.active and self._ladder_active():
                 # A message arrived while the turn is still being judged: it joins that turn. Starting a new one here
                 # would drop the replies held for the verdict.
-                self._ladder.user_text = (self._ladder.user_text + "\n" + (claude_ladder.user_text_of(item["message"]) or "")).strip()
+                # A message that arrives during the turn (an agent's bus note, plan 1e) is part of what the checker reads.
+                joined = claude_ladder.user_text_of(item["message"]) or claude_ladder.internal_text_of(item["message"])
+                self._ladder.user_text = (self._ladder.user_text + "\n" + (joined or "")).strip()
                 task = item.pop("rung_advice_task", None)
                 if task is not None:
                     task.cancel()
@@ -226,10 +228,12 @@ class LadderMixin:
                 if task is not None:
                     task.cancel()
                 return              # Codex without rungs (app/codex_rungs.py): one model, no ladder
-            text = claude_ladder.user_text_of(item["message"]) or item.get("memory_advice_for") or ""
+            text = (claude_ladder.user_text_of(item["message"]) or item.get("memory_advice_for")
+                    or claude_ladder.internal_text_of(item["message"]) or "")
             rung, why = await self._rung_advice_result(item)
             real_user = bool(item.get("memory_advice_for"))
-            rung = min(max(rung or 0, self._refusal_floor), len(rungs) - 1)
+            floor = self._ladder_floor(text, rungs)
+            rung = min(max(rung or 0, self._refusal_floor, floor), len(rungs) - 1)
             current = claude_ladder.rung_index(self._ladder_model, rungs)
             if current is not None and rung < current:
                 last = self._ladder_last_result_at
@@ -243,10 +247,31 @@ class LadderMixin:
             if await self._ladder_set_turn_model(turn):
                 self._ladder = turn
                 log_event("engine", "claude_ladder_turn_started", tab_id=self.tab_id, model=turn.model,
-                          advised_rung=rung, why=why[:300])
+                          advised_rung=rung, floor=rungs[floor] if floor else None, why=why[:300])
         except Exception as exc:  # noqa: BLE001
             self._ladder = None
             log_event("engine", "claude_ladder_start_failed", tab_id=self.tab_id, error=str(exc)[:200])
+
+    def _ladder_floor(self, text: str, rungs: tuple[str, ...]) -> int:
+        """The lowest rung of this turn (plan 1e): an agent's own (its record's minModel), and Opus for Caroline taking what
+        agents sent her tab. 0 when nothing asks for more."""
+        try:
+            from app import akinakes_agents
+
+            return claude_ladder.floor_rung([akinakes_agents.min_model_of_tab(self.tab_id),
+                                             akinakes_agents.min_model_of_turn(text)], rungs)
+        except Exception as exc:  # noqa: BLE001 -- no floor: the turn starts where the advice says
+            log_event("engine", "claude_ladder_floor_failed", tab_id=self.tab_id, error=str(exc)[:200])
+            return 0
+
+    def _ladder_criteria(self) -> str:
+        """What the work of this tab is accepted by, for the checker: an agent's purpose, conditions and corrections."""
+        try:
+            from app import akinakes_agents
+
+            return akinakes_agents.acceptance_criteria(self.tab_id)
+        except Exception:  # noqa: BLE001
+            return ""
 
     def _ladder_observe(self, wire: dict[str, Any] | None) -> None:
         turn = self._ladder
@@ -375,7 +400,7 @@ class LadderMixin:
                 action, note = await verify_claude_attempt(
                     turn.user_text, candidate, list(turn.trace), not turn.is_top, self.tab_id, self._ladder_recent_dialogue(),
                     **({"model": aux_models.verifier()} if aux_models.verifier() else {}),
-                    can_retry=not turn.retried,
+                    can_retry=not turn.retried, criteria=self._ladder_criteria(),
                 )
             if action == "retry":
                 turn.retry_rung(note)
