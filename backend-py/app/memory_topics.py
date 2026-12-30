@@ -84,8 +84,9 @@ def _save(workspace_dir: str, data: dict[str, Any]) -> None:
     try:
         path = _path(workspace_dir)
         path.parent.mkdir(parents=True, exist_ok=True)
-        path.write_text(json.dumps(data, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
-        file_cache.remember(path, json.loads, data)
+        text = json.dumps(data, indent=2, ensure_ascii=False) + "\n"
+        path.write_text(text, encoding="utf-8")
+        file_cache.remember(path, json.loads, data, text)
     except Exception as exc:
         log_event("memory_topics", "save_failed", error=str(exc))
 

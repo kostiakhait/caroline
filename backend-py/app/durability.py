@@ -496,11 +496,13 @@ _SESSION_KEY = {"claude": "sessionId", "openai": "openaiThreadId", "sw": "swThre
 #ic| 
 #ic| 
 def _read_tab_session_file(workspace_dir: str, tab_id: str) -> dict:
-    path = _tab_session_id_path(workspace_dir, tab_id)
-    if not path.exists():
+    from app import file_mirror
+
+    text = file_mirror.read_text(_tab_session_id_path(workspace_dir, tab_id))   # in the loop: from memory (plan 1d)
+    if text is None:
         return {}
     try:
-        data = json.loads(path.read_text(encoding="utf-8"))
+        data = json.loads(text)
         return data if isinstance(data, dict) else {}
     except Exception as exc:
         log_event("engine", "load_tab_session_id_failed", tab_id=tab_id, error=str(exc))
@@ -517,7 +519,11 @@ def save_tab_session_id(workspace_dir: str, tab_id: str, session_id: str, engine
         path.parent.mkdir(parents=True, exist_ok=True)
         data = _read_tab_session_file(workspace_dir, tab_id)
         data[_SESSION_KEY[engine]] = session_id
-        path.write_text(json.dumps(data, indent=2) + "\n", encoding="utf-8")
+        text = json.dumps(data, indent=2) + "\n"
+        path.write_text(text, encoding="utf-8")
+        from app import file_mirror
+
+        file_mirror.note_written(path, text)
     except Exception as exc:
         log_event("engine", "save_tab_session_id_failed", tab_id=tab_id, error=str(exc))
 
@@ -529,17 +535,23 @@ def clear_tab_session_id(workspace_dir: str, tab_id: str, engine: str | None = "
     reset-unrecoverable-session. engine=None clears every engine's id (a full
     tab wipe)."""
     try:
+        from app import file_mirror
+
         path = _tab_session_id_path(workspace_dir, tab_id)
         if engine is None:
             path.unlink(missing_ok=True)
+            file_mirror.note_removed(path)
             return
         data = _read_tab_session_file(workspace_dir, tab_id)
         if data.pop(_SESSION_KEY[engine], None) is None:
             return
         if data:
-            path.write_text(json.dumps(data, indent=2) + "\n", encoding="utf-8")
+            text = json.dumps(data, indent=2) + "\n"
+            path.write_text(text, encoding="utf-8")
+            file_mirror.note_written(path, text)
         else:
             path.unlink(missing_ok=True)
+            file_mirror.note_removed(path)
     except Exception as exc:
         log_event("engine", "clear_tab_session_id_failed", tab_id=tab_id, error=str(exc))
 

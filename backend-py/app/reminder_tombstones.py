@@ -18,9 +18,14 @@ def _path(workspace_dir: str) -> Path:
 
 
 def cancelled_ids(workspace_dir: str) -> set[str]:
+    from app import file_mirror
+
+    text = file_mirror.read_text(_path(workspace_dir))   # in the event loop: from memory, never the disk (plan 1d)
+    if text is None:
+        return set()
     try:
-        data = json.loads(_path(workspace_dir).read_text(encoding="utf-8"))
-    except (OSError, ValueError):
+        data = json.loads(text)
+    except ValueError:
         return set()
     return {i for i in data if isinstance(i, str)} if isinstance(data, list) else set()
 
@@ -33,8 +38,12 @@ def mark_cancelled(workspace_dir: str, reminder_id: str) -> None:
     path = _path(workspace_dir)
     path.parent.mkdir(parents=True, exist_ok=True)
     tmp = path.with_suffix(".tmp")
-    tmp.write_text(json.dumps(sorted(ids), indent=2) + "\n", encoding="utf-8")
+    text = json.dumps(sorted(ids), indent=2) + "\n"
+    tmp.write_text(text, encoding="utf-8")
     tmp.replace(path)
+    from app import file_mirror
+
+    file_mirror.note_written(path, text)
     from app import state_sync
 
     state_sync.changed(workspace_dir, "schedule")     # the deletion reaches the account's other machines

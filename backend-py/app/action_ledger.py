@@ -119,6 +119,9 @@ def append(workspace_dir: str, tab_id: str | None, tool: str, args: dict[str, An
         }
         with open(ledger_path(workspace_dir), "a", encoding="utf-8") as f:
             f.write(json.dumps(entry, ensure_ascii=False) + "\n")
+        from app import file_mirror
+
+        file_mirror.note_changed(ledger_path(workspace_dir))   # the next recent() sees this entry
         return entry
     except Exception as exc:  # noqa: BLE001
         log_event("engine", "action_ledger_append_failed", tool=tool, error=str(exc)[:200])

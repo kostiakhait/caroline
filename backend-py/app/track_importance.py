@@ -30,18 +30,27 @@ def _path(workspace_dir: str) -> Path:
 
 
 def _load(workspace_dir: str) -> dict[str, Any]:
+    from app import file_mirror
+
+    text = file_mirror.read_text(_path(workspace_dir))   # in the event loop: from memory, never the disk (plan 1d)
+    if text is None:
+        return {}
     try:
-        data = json.loads(_path(workspace_dir).read_text(encoding="utf-8"))
+        data = json.loads(text)
         return data if isinstance(data, dict) else {}
-    except (FileNotFoundError, ValueError):
+    except ValueError:
         return {}
 
 
 def _save(workspace_dir: str, data: dict[str, Any]) -> None:
+    from app import file_mirror
+
+    text = json.dumps(data, ensure_ascii=False, indent=1) + "\n"
     try:
-        _path(workspace_dir).write_text(json.dumps(data, ensure_ascii=False, indent=1) + "\n", encoding="utf-8")
+        _path(workspace_dir).write_text(text, encoding="utf-8")
     except OSError:
         return
+    file_mirror.note_written(_path(workspace_dir), text)
     from app import state_sync
 
     state_sync.changed(workspace_dir, "tracks")

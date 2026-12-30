@@ -26,15 +26,46 @@ def running(answers: bool) -> sv.Supervisor:
     return s
 
 
+async def status_then_look(s):
+    """One /status, then let its background look at the backend finish (the next /status sees what it found)."""
+    body = (await sv.get_status()).body
+    if s._look_task is not None:
+        await s._look_task
+    return body
+
+
 def test_not_ok_until_the_backend_answers_then_ok(monkeypatch):
     s = running(False)
     monkeypatch.setattr(sv, "supervisor", s)
-    assert asyncio.run(sv.get_status()).body.startswith(b'{"ok":false')     # asked, no answer
+    assert asyncio.run(status_then_look(s)).startswith(b'{"ok":false')     # asked, no answer
     s._http.answers = True
-    assert asyncio.run(sv.get_status()).body.startswith(b'{"ok":true')      # the look at /status itself finds it up
+    assert asyncio.run(status_then_look(s)).startswith(b'{"ok":false')     # this answer is not waited for ...
+    assert asyncio.run(sv.get_status()).body.startswith(b'{"ok":true')      # ... the look it started found it up
     calls = s._http.calls
     asyncio.run(sv.get_status())
     assert s._http.calls == calls                                            # once up, /status does not ask again
+
+
+def test_status_never_waits_for_a_busy_backend(monkeypatch):
+    """2026-12-29: /status waited up to 3 s on a busy backend, RoCat's 3 s timeout ran out six times, RoCat killed her."""
+    s = running(True)
+    monkeypatch.setattr(sv, "supervisor", s)
+    hang = asyncio.Event()
+
+    async def never(url, timeout=None):
+        await hang.wait()
+
+    s._http.get = never
+
+    async def go():
+        began = asyncio.get_running_loop().time()
+        body = (await sv.get_status()).body
+        took = asyncio.get_running_loop().time() - began
+        s._look_task.cancel()
+        return body, took
+
+    body, took = asyncio.run(go())
+    assert body.startswith(b'{"ok":false') and took < 0.2
 
 
 def test_a_failed_poll_takes_ok_back_and_a_stopped_backend_is_never_ok():

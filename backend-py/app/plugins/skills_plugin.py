@@ -12,32 +12,43 @@ from app.plugins.loader import Plugin, PluginTool
 from app.workspace_dir import WORKSPACE_DIR
 
 
+# The tools read the skills from the disk in a worker thread, fresh, never in the event loop (plan 1d, 2026-12-30).
 def _not_found(name: str) -> dict[str, Any]:
-    return {"text": f'No skill named "{name}". The skills now:\n' + skills.catalog_text(skills.catalog(WORKSPACE_DIR)),
+    return {"text": f'No skill named "{name}". The skills now:\n' + skills.catalog_text(skills.catalog(WORKSPACE_DIR, fresh=True)),
             "is_error": True}
 
 
-async def list_skills(_args: dict[str, Any], _report_progress: Any) -> dict[str, Any]:
-    return {"text": skills.catalog_text(skills.catalog(WORKSPACE_DIR))}
+def _list() -> dict[str, Any]:
+    return {"text": skills.catalog_text(skills.catalog(WORKSPACE_DIR, fresh=True))}
 
 
-async def use_skill(args: dict[str, Any], _report_progress: Any) -> dict[str, Any]:
-    name = str(args.get("name") or "")
+def _use(name: str) -> dict[str, Any]:
     skill = skills.find(WORKSPACE_DIR, name)
     if skill is None:
         return _not_found(name)
     return {"text": skills.use_text(skill)}
 
 
-async def read_skill_file(args: dict[str, Any], _report_progress: Any) -> dict[str, Any]:
-    name = str(args.get("name") or "")
+def _read(name: str, path: str) -> dict[str, Any]:
     skill = skills.find(WORKSPACE_DIR, name)
     if skill is None:
         return _not_found(name)
     try:
-        return {"text": skills.read_file_text(skill, str(args.get("path") or ""))}
+        return {"text": skills.read_file_text(skill, path)}
     except (ValueError, OSError) as exc:
         return {"text": str(exc), "is_error": True}
+
+
+async def list_skills(_args: dict[str, Any], _report_progress: Any) -> dict[str, Any]:
+    return await asyncio.to_thread(_list)
+
+
+async def use_skill(args: dict[str, Any], _report_progress: Any) -> dict[str, Any]:
+    return await asyncio.to_thread(_use, str(args.get("name") or ""))
+
+
+async def read_skill_file(args: dict[str, Any], _report_progress: Any) -> dict[str, Any]:
+    return await asyncio.to_thread(_read, str(args.get("name") or ""), str(args.get("path") or ""))
 
 
 async def import_skill(args: dict[str, Any], _report_progress: Any) -> dict[str, Any]:

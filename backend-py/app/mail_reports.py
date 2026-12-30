@@ -62,9 +62,10 @@ def _save(workspace_dir: str, data: dict[str, Any]) -> None:
         for key in old[:5000]:
             data.pop(key)
     tmp = path.with_suffix(".tmp")
-    tmp.write_text(json.dumps(data, ensure_ascii=False) + "\n", encoding="utf-8")
+    text = json.dumps(data, ensure_ascii=False) + "\n"
+    tmp.write_text(text, encoding="utf-8")
     tmp.replace(path)
-    file_cache.remember(path, json.loads, data)
+    file_cache.remember(path, json.loads, data, text)
 
 
 def key_of(address: str, folder: str, message: dict[str, Any]) -> str:

@@ -31,6 +31,8 @@ comment for exactly which C# original it mirrors.
 from __future__ import annotations
 
 import asyncio
+import collections
+import json
 import os
 import subprocess
 import sys
@@ -46,6 +48,12 @@ from fastapi.responses import JSONResponse
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from app.logging_setup import log_event  # noqa: E402
 from app.origin_guard import is_cross_origin_browser_request, is_foreign_host  # noqa: E402
+import faulthandler  # noqa: E402
+
+try:
+    faulthandler.enable(all_threads=True)  # a hard crash of the supervisor leaves its stack in supervisor.log (its stderr)
+except Exception:  # noqa: BLE001 -- pythonw without a stderr: nothing to write into, start anyway
+    pass
 
 # --- Layout -------------------------------------------------------------
 # CarolineInstaller.AppPaths' layout: Root/app-<hash>/backend-py/
@@ -82,6 +90,12 @@ BAD_CHECKS_BEFORE_ACTION = 2
 BAD_CHECKS_WHEN_ALIVE = 10
 STARTUP_GRACE_S = 10 * 60
 STUCK_TURN_MS = 5 * 60_000
+
+# Logging only (2026-12-30, plan 1d): the backend's last lines kept for its exit record, and when a /status of this supervisor
+# counts as slow enough to write down.
+TAIL_LINES = 40
+MAX_TAIL_LINE_CHARS = 600
+SLOW_STATUS_S = 0.5
 
 
 def _set_parent_death_signal() -> None:
@@ -246,6 +260,17 @@ class Supervisor:
         self._tab_last_seen: dict[str, float] = {}
         self._tab_last_recovered_at: dict[str, float] = {}
         self._http = httpx.AsyncClient(timeout=10.0)
+        # The backend's own health thread (app/loop_watchdog.py) answers on this port even while its event loop is busy:
+        # a busy backend is alive, not hung (owner, 2026-12-30: a loaded machine must never cost a restart).
+        self._health_port: int | None = None
+        # Each backend process's last lines of output and start time, written to the log when it exits; the pids this
+        # supervisor ended itself, so their exit is recorded as intended.
+        self._tails: dict[int, collections.deque[str]] = {}
+        self._started: dict[int, float] = {}
+        self._killed: dict[int, str] = {}
+        # A /status of a host never waits for the backend: this one look runs in the background (2026-12-29: /status waited
+        # up to 3 s on a busy backend, RoCat's own 3 s timeout ran out six times and RoCat killed her, backend and all).
+        self._look_task: asyncio.Task[None] | None = None
 
     # --- process lifecycle -----------------------------------------------
     async def start(self) -> bool:
@@ -280,6 +305,9 @@ class Supervisor:
         self._grace_until = time.monotonic() + STARTUP_GRACE_S
         self._consecutive_bad_checks = 0
         self._backend_answered = False
+        self._health_port = None
+        self._tails[self._process.pid] = collections.deque(maxlen=TAIL_LINES)
+        self._started[self._process.pid] = time.monotonic()
         log_event("supervisor", "backend_started", pid=self._process.pid)
         self._pump_task = asyncio.create_task(self._pump_output(self._process))
         return True
@@ -303,18 +331,48 @@ class Supervisor:
                     break
                 sys.stdout.buffer.write(line)
                 sys.stdout.flush()
+                self._note_line(proc, line)
         except Exception as exc:
             log_event("supervisor", "output_pump_failed", error=str(exc))
+        await self._log_exit(proc)
 
-    def stop(self) -> None:
+    def _note_line(self, proc: asyncio.subprocess.Process, line: bytes) -> None:
+        """Keeps the last lines for the exit record and takes the health thread's port from its announcement."""
+        text = line.decode("utf-8", "replace").rstrip()
+        tail = self._tails.get(proc.pid)
+        if tail is not None:
+            tail.append(text[:MAX_TAIL_LINE_CHARS])
+        if proc is self._process and '"health_listening"' in text:
+            try:
+                self._health_port = int(json.loads(text)["port"])
+            except Exception:
+                pass
+
+    async def _log_exit(self, proc: asyncio.subprocess.Process) -> None:
+        """The backend's output ended: wait for its exit code and write it with how long it ran and its last lines."""
+        try:
+            code = await proc.wait()
+        except Exception as exc:
+            log_event("supervisor", "backend_exit_unknown", pid=proc.pid, error=f"{type(exc).__name__}: {exc!r}")
+            return
+        started = self._started.pop(proc.pid, None)
+        log_event(
+            "supervisor", "backend_exited", pid=proc.pid, exit_code=code,
+            ran_s=round(time.monotonic() - started, 1) if started else None,
+            ended_by_supervisor=self._killed.pop(proc.pid, None), last_lines=list(self._tails.pop(proc.pid, ())),
+        )
+
+    def stop(self, why: str = "") -> None:
+        log_event("supervisor", "backend_stopping", why=why, pid=self._process.pid if self._process else None)
         self._intentional_stop = True
-        self._kill_backend()
+        self._kill_backend(why or "stop")
 
-    def _kill_backend(self) -> None:
+    def _kill_backend(self, why: str) -> None:
         proc, self._process = self._process, None
         if proc is None:
             return
         if proc.returncode is None:
+            self._killed[proc.pid] = why
             _kill_pid(proc.pid)
 
     def is_running(self) -> bool:
@@ -331,7 +389,7 @@ class Supervisor:
             "supervisor", "backend_restarting", reason=reason,
             attempt=len(self._restart_timestamps), max=MAX_RESTARTS_PER_WINDOW,
         )
-        self._kill_backend()
+        self._kill_backend(f"restart: {reason}")
         started = await self.start()
         if started:
             self._last_restart_reason = reason
@@ -345,24 +403,49 @@ class Supervisor:
 
     # --- health polling ----------------------------------------------------
     async def check_once(self) -> None:
+        began = time.monotonic()
         try:
             resp = await self._http.get(f"http://127.0.0.1:{BACKEND_PORT}/api/status")
             resp.raise_for_status()
             data = resp.json()
         except Exception as exc:
+            waited = round(time.monotonic() - began, 1)
+            why = f"{type(exc).__name__}: {exc!r}"
+            alive = await self._ask_health() if self.is_running() else None
+            if alive is not None:
+                # The process and its health thread answer: the loop is busy, not hung. Nothing is counted against it.
+                self._consecutive_bad_checks = 0
+                log_event(
+                    "supervisor", "backend_busy", reason=f"/api/status did not respond: {why}", waited_s=waited,
+                    loop_silent_s=alive.get("loopSilentS"), pid=alive.get("pid"),
+                )
+                return
             self._backend_answered = False
-            await self._on_whole_process_bad_check(f"/api/status did not respond: {exc}")
+            await self._on_whole_process_bad_check(f"/api/status did not respond: {why}", waited_s=waited)
             return
         self._backend_answered = True
         self._consecutive_bad_checks = 0
         self._check_tabs(data.get("tabs") or [])
 
-    async def _on_whole_process_bad_check(self, reason: str) -> None:
+    async def _ask_health(self) -> dict[str, Any] | None:
+        """The backend's health thread: its answer (pid, how long the loop has been silent) or None when it does not answer."""
+        if not self._health_port:
+            return None
+        try:
+            resp = await self._http.get(f"http://127.0.0.1:{self._health_port}/health")
+            resp.raise_for_status()
+            return resp.json()
+        except Exception as exc:
+            log_event("supervisor", "health_no_answer", port=self._health_port, error=f"{type(exc).__name__}: {exc!r}")
+            return None
+
+    async def _on_whole_process_bad_check(self, reason: str, waited_s: float | None = None) -> None:
         self._consecutive_bad_checks += 1
         in_grace = time.monotonic() < self._grace_until
         log_event(
-            "supervisor", "bad_check", reason=reason,
-            count=self._consecutive_bad_checks, in_grace=in_grace,
+            "supervisor", "bad_check", reason=reason, waited_s=waited_s,
+            count=self._consecutive_bad_checks, in_grace=in_grace, backend_running=self.is_running(),
+            pid=getattr(getattr(self, "_process", None), "pid", None),
         )
         needed = BAD_CHECKS_WHEN_ALIVE if self.is_running() else BAD_CHECKS_BEFORE_ACTION
         if in_grace or self._consecutive_bad_checks < needed:
@@ -430,6 +513,11 @@ class Supervisor:
             return
         self._backend_answered = True
 
+    def look_in_background(self) -> None:
+        """Starts one look_at_backend unless one is already running; /status answers without waiting for it."""
+        if self._look_task is None or self._look_task.done():
+            self._look_task = asyncio.create_task(self.look_at_backend())
+
     def status(self) -> dict[str, Any]:
         now = time.monotonic()
         recent_restarts = [t for t in self._restart_timestamps if now - t <= RESTART_WINDOW_S]
@@ -475,14 +563,20 @@ async def _on_startup() -> None:
 
 @app.on_event("shutdown")
 async def _on_shutdown() -> None:
-    supervisor.stop()
+    log_event("supervisor", "shutting_down")
+    supervisor.stop(why="supervisor shutdown")
 
 
 @app.get("/status")
 async def get_status() -> JSONResponse:
+    began = time.monotonic()
     if supervisor.is_running() and not supervisor._backend_answered:
-        await supervisor.look_at_backend()
-    return JSONResponse(supervisor.status())
+        supervisor.look_in_background()
+    body = JSONResponse(supervisor.status())
+    took = time.monotonic() - began
+    if took > SLOW_STATUS_S:
+        log_event("supervisor", "status_slow", took_s=round(took, 2))
+    return body
 
 
 @app.post("/start")
@@ -494,8 +588,9 @@ async def post_start() -> JSONResponse:
 
 
 @app.post("/stop")
-async def post_stop() -> JSONResponse:
-    supervisor.stop()
+async def post_stop(request: Request) -> JSONResponse:
+    client = request.client
+    supervisor.stop(why=f"/stop from {client.host}:{client.port} ({request.headers.get('user-agent', '')})" if client else "/stop")
     return JSONResponse({"ok": True})
 
 

@@ -236,8 +236,12 @@ def _read(path: Path) -> Any | None:
 def _write(path: Path, content: Any) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
     tmp = path.with_suffix(".sync-tmp")
-    tmp.write_text(json.dumps(content, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
+    text = json.dumps(content, indent=2, ensure_ascii=False) + "\n"
+    tmp.write_text(text, encoding="utf-8")
     tmp.replace(path)
+    from app import file_mirror
+
+    file_mirror.note_written(path, text)
 
 
 class _NoLock:

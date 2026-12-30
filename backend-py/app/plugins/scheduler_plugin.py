@@ -210,11 +210,13 @@ def _schedule_path() -> Path:
 
 
 def _load_reminders() -> list[dict[str, Any]]:
-    path = _schedule_path()
-    if not path.exists():
+    from app import file_mirror
+
+    text = file_mirror.read_text(_schedule_path())     # in the event loop: from memory, never the disk (plan 1d)
+    if text is None:
         return []
     try:
-        reminders = json.loads(path.read_text(encoding="utf-8"))
+        reminders = json.loads(text)
     except Exception:
         return []
     # Per explicit instruction (2026-10-15): a reminder scheduled before tabId
@@ -231,7 +233,11 @@ def _save_reminders(reminders: list[dict[str, Any]]) -> None:
 
     path = _schedule_path()
     path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_text(json.dumps(reminders, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
+    from app import file_mirror
+
+    text = json.dumps(reminders, indent=2, ensure_ascii=False) + "\n"
+    path.write_text(text, encoding="utf-8")
+    file_mirror.note_written(path, text)
     state_sync.changed(str(WORKSPACE_DIR), "schedule")   # a deletion goes by its tombstone (reminder_tombstones), never by absence
 
 
