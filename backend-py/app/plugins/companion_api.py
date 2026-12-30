@@ -1380,12 +1380,14 @@ def _merge_sms_response(store: dict[str, Any], device_id: str, phone_number: str
     # device, which brings its whole history.
     if since is not None and _on_new_sms is not None:
         for msg in fresh:
-            if str(msg.get("type")) == SMS_TYPE_INBOX and str(msg.get("body") or "").strip():
+            if str(msg.get("type")) in SMS_TYPES_INBOX and str(msg.get("body") or "").strip():
                 _on_new_sms(sms_note(device_id, phone_number, msg))
     return True
 
 
-SMS_TYPE_INBOX = "1"   # Android Telephony.Sms.MESSAGE_TYPE_INBOX
+# A received text: the companion app and RoCat's phone bridge both send "inbox" (SmsRepository.readRows); "1" is
+# Telephony.Sms.MESSAGE_TYPE_INBOX itself, for a phone that sends the raw column.
+SMS_TYPES_INBOX = ("inbox", "1")
 _on_new_sms: Callable[[str], None] | None = None
 
 
