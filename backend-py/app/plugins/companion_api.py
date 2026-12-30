@@ -97,6 +97,7 @@ from app.logging_setup import log_event
 from app.plugins.companion_contacts_store import load_store as load_contacts_store
 from app.plugins.companion_contacts_store import replace_device_contacts
 from app.plugins.companion_contacts_store import save_store_async as save_contacts_store_async
+from app.plugins import _phone_bridge as phone
 from app.plugins.companion_sms_store import load_store, merge_messages, save_store_async, since_cursor
 from app.plugins.sw_api import SessionExpiredError, SwApiError, call_v2
 from app.task_supervisor import supervise
@@ -331,7 +332,24 @@ async def list_devices() -> list[dict[str, Any]]:
             "lastSeenAt": last_seen,
             "online": online,
             "sims": _sims_of(info),
+            "app": info.get("app"),
         })
+    # RoCat for Android takes over the companion app (PLAN-ANDROID 6.5): while both are on one phone, only RoCat answers,
+    # or a text would go out twice; the companion of a number RoCat has is left out.
+    rocat_numbers = {_digits_only(str(d["phoneNumber"])) for d in devices if d.get("app") == "rocat" and d.get("phoneNumber")}
+    devices = [d for d in devices if d.get("app") == "rocat" or not d.get("phoneNumber")
+               or _digits_only(str(d["phoneNumber"])) not in rocat_numbers]
+    # RoCat on a phone (app/plugins/_phone_bridge.py) is a device of its own: listed before its first heartbeat too
+    from app.workspace_dir import WORKSPACE_DIR  # noqa: PLC0415
+
+    local_id = phone.local_device_id(WORKSPACE_DIR)
+    if local_id and all(d["deviceId"] != local_id for d in devices):
+        try:
+            me = await phone.info()
+            devices.append({"deviceId": local_id, "phoneNumber": me.get("phoneNumber"), "model": me.get("model"),
+                            "lastSeenAt": int(now_ms), "online": True, "sims": _sims_of(me), "app": "rocat"})
+        except Exception as exc:  # noqa: BLE001 -- the paired phones are listed all the same
+            log_event("plugin:companion", "local_phone_info_failed", error=str(exc))
     devices.sort(key=lambda d: d.get("phoneNumber") or "")
     return devices
 
@@ -641,6 +659,12 @@ async def send_sms(
 ) -> dict[str, Any]:
     """`sub_id`: the SIM of the phone to send from (2026-12-17); None sends from the SIM Android uses for texts by default."""
     op_id = uuid.uuid4().hex
+    if phone.is_local(workspace_dir, device_id):
+        # this phone (RoCat for Android): sent here, at once, no round trip through the server
+        _record_send(workspace_dir, op_id, to, text)
+        result = await phone.send_sms(to, text, sub_id)
+        _mark_send(workspace_dir, op_id, "sent" if result.get("ok") else "failed")
+        return result
     request_path = f"devices/{device_id}/sms/outbox/{op_id}"
     result_path = f"devices/{device_id}/sms/outbox_result/{op_id}"
     _record_send(workspace_dir, op_id, to, text)
@@ -660,6 +684,8 @@ async def send_sms(
 async def request_response(
     workspace_dir: str, tab_id: str, device_id: str, family: str, payload: dict[str, Any], report_progress: ReportProgress,
 ) -> Any:
+    if phone.is_local(workspace_dir, device_id):
+        return await phone.operation(family, payload.get("op"), payload)  # this phone: answered here
     op_id = uuid.uuid4().hex
     request_path = f"devices/{device_id}/{family}/requests/{op_id}"
     result_path = f"devices/{device_id}/{family}/responses/{op_id}"
@@ -1308,6 +1334,16 @@ async def _sms_sync_one_device(store: dict[str, Any], device_id: str, phone_numb
     place) -- False means the phone didn't answer in time this attempt,
     nothing to persist."""
     since = since_cursor(store, device_id)
+    from app.workspace_dir import WORKSPACE_DIR  # noqa: PLC0415
+
+    if phone.is_local(WORKSPACE_DIR, device_id):
+        # this phone: read here (RocatPhoneBridge), not asked through the server
+        try:
+            response: Any = {"messages": await phone.dump_sms(since)}
+        except Exception as exc:  # noqa: BLE001 -- no permission yet, or the bridge is down: nothing this time
+            log_event("plugin:companion", "sms_sync_local_failed", error=str(exc))
+            return False
+        return _merge_sms_response(store, device_id, phone_number, since, response)
     request_path = f"devices/{device_id}/sms/sync_request"
     response_path = f"devices/{device_id}/sms/sync_response"
     # Clear any stale response from a PREVIOUS abandoned attempt first --
@@ -1328,6 +1364,10 @@ async def _sms_sync_one_device(store: dict[str, Any], device_id: str, phone_numb
     if response is None:
         log_event("plugin:companion", "sms_sync_no_response", device_id=device_id, since=since)
         return False
+    return _merge_sms_response(store, device_id, phone_number, since, response)
+
+
+def _merge_sms_response(store: dict[str, Any], device_id: str, phone_number: str | None, since: Any, response: Any) -> bool:
     messages = response.get("messages") if isinstance(response, dict) else None
     if not isinstance(messages, list):
         log_event("plugin:companion", "sms_sync_malformed_response", device_id=device_id)
@@ -1436,6 +1476,16 @@ async def _contacts_sync_tick(workspace_dir: str) -> None:
 
 
 async def _contacts_sync_one_device(store: dict[str, Any], device_id: str, phone_number: str | None) -> bool:
+    from app.workspace_dir import WORKSPACE_DIR  # noqa: PLC0415
+
+    if phone.is_local(WORKSPACE_DIR, device_id):
+        try:
+            contacts = await phone.call("/contacts/list")  # this phone: read here
+        except Exception as exc:  # noqa: BLE001 -- no permission yet: nothing this time
+            log_event("plugin:companion", "contacts_sync_local_failed", error=str(exc))
+            return False
+        replace_device_contacts(store, device_id, phone_number, contacts if isinstance(contacts, list) else [])
+        return True
     op_id = uuid.uuid4().hex
     request_path = f"devices/{device_id}/contacts/requests/{op_id}"
     response_path = f"devices/{device_id}/contacts/responses/{op_id}"

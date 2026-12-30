@@ -114,7 +114,8 @@ def _set_parent_death_signal() -> None:
     import ctypes
     import signal
 
-    libc = ctypes.CDLL("libc.so.6", use_errno=True)
+    # a phone (RoCat for Android, app/phone.py) has Bionic, whose C library is libc.so
+    libc = ctypes.CDLL("libc.so" if os.environ.get("CAROLINE_PLATFORM") == "android" else "libc.so.6", use_errno=True)
     PR_SET_PDEATHSIG = 1
     libc.prctl(PR_SET_PDEATHSIG, signal.SIGKILL)
 

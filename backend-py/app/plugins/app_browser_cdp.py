@@ -21,9 +21,19 @@ import time
 from pathlib import Path
 from typing import Any
 
-from playwright.async_api import Browser, Download, Page
-from playwright.async_api import TimeoutError as PlaywrightTimeoutError
-from playwright.async_api import async_playwright
+from app.phone import ON_PHONE
+
+try:
+    from playwright.async_api import Browser, Download, Page
+    from playwright.async_api import TimeoutError as PlaywrightTimeoutError
+    from playwright.async_api import async_playwright
+except ImportError:
+    # a phone (RoCat for Android, app/phone.py) has no Playwright and no app browser: the module is still imported by the
+    # channels app.main loads, so it loads, and only a use of the browser fails
+    if not ON_PHONE:
+        raise
+    Browser = Download = Page = async_playwright = None
+    PlaywrightTimeoutError = TimeoutError
 
 # Passed to page.evaluate() as a JS source string -- Python's Playwright,
 # unlike Node's, always takes JS as a string/expression, never a native

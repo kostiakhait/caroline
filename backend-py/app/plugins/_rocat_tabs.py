@@ -20,9 +20,10 @@ import time
 import urllib.parse
 import weakref
 from pathlib import Path
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
-from playwright.async_api import Page
+if TYPE_CHECKING:  # Playwright is only on a computer; on a phone (RoCat for Android) the tabs go by plain DevTools
+    from playwright.async_api import Page
 
 from app.logging_setup import log_event
 from app.workspace_dir import WORKSPACE_DIR

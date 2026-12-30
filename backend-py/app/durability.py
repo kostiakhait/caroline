@@ -645,16 +645,21 @@ def load_chat_mode(workspace_dir: str, tab_id: str) -> str:
 
 
 def _read_chat_mode(workspace_dir: str, tab_id: str) -> str:
+    from app.phone import ON_PHONE  # a phone has no Claude: its tabs are SW unless set to OpenAI
+
+    fallback = "sw" if ON_PHONE else "claude"
     path = _chat_mode_path(workspace_dir, tab_id)
     if not path.exists():
-        return "claude"
+        return fallback
     try:
         data = json.loads(path.read_text(encoding="utf-8"))
         mode = data.get("mode")
-        return mode if mode in ("claude", "sw", "openai") else "claude"
+        if ON_PHONE and mode == "claude":
+            return fallback
+        return mode if mode in ("claude", "sw", "openai") else fallback
     except Exception as exc:
         log_event("engine", "load_chat_mode_failed", tab_id=tab_id, error=str(exc))
-        return "claude"
+        return fallback
 
 
 def save_chat_mode(workspace_dir: str, tab_id: str, mode: str) -> None:

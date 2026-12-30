@@ -31,8 +31,17 @@ import tempfile
 from pathlib import Path
 from typing import Any
 
-from playwright.async_api import BrowserContext, Page
-from playwright.async_api import async_playwright
+from app.phone import ON_PHONE
+
+try:
+    from playwright.async_api import BrowserContext, Page
+    from playwright.async_api import async_playwright
+except ImportError:
+    # a phone (RoCat for Android, app/phone.py) has no Playwright and no app browser: the channels app.main loads import this
+    # module, so it loads, and only a use of the browser fails
+    if not ON_PHONE:
+        raise
+    BrowserContext = Page = async_playwright = None
 
 from app.plugins import _rocat_tabs as rocat
 from app.plugins import app_browser_cdp as cdp
@@ -43,6 +52,8 @@ from app.workspace_dir import WORKSPACE_DIR
 
 if sys.platform == "win32":
     from app.plugins import _win32 as win32
+elif ON_PHONE:
+    pass  # no windows of other programs on a phone (and no X server): the browser that would use them is not there either
 else:
     from app.plugins._desktop import input_ as x11
     from app.plugins._desktop import window as x11win

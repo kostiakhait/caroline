@@ -32,6 +32,7 @@ from app.cli_control import auth_logout as cli_auth_logout, mcp_add as cli_mcp_a
 # edition:end
 from app import product_role, tab_profile, visual_service
 from app.filler_packs import ensure_filler_packs
+from app.phone import ON_PHONE
 from app.durability import forget_unfinished_work, clear_pending_api_retry, clear_pending_one_shot_followup, clear_pending_operation, dehydrated_dir, has_chat_mode, load_chat_mode,load_tab_session_id, peek_pending_api_retry, peek_pending_one_shot_followup, peek_pending_operations, peek_pending_turn, save_chat_mode, unwrap_resume_note
 from app.archive_prune import prune_workspace_archives
 from app.stt_adaptation import apply_adaptation, observe_user_message
@@ -853,7 +854,8 @@ async def _tab_available(tab_id: str) -> dict[str, bool]:
     eligible = await chat_mode_eligible(WORKSPACE_DIR, tab_id)
     resolved = await resolve_mode(WORKSPACE_DIR, tab_id)
     return {
-        "claude": resolved.chat_source in ("own-anthropic-oauth", "own-anthropic-key"),
+        # a phone has no Claude Code (RoCat for Android, app/phone.py): the source is not offered there
+        "claude": not ON_PHONE and resolved.chat_source in ("own-anthropic-oauth", "own-anthropic-key"),
         "sw": eligible,
         "openai": openai_available(WORKSPACE_DIR),
     }
@@ -1108,6 +1110,10 @@ async def _start_secretary_background() -> None:
     # history. This keeps companion_search_contacts_local's local copy
     # fresh automatically, independent of any tool call.
     start_contacts_sync_loop(WORKSPACE_DIR)
+    # RoCat on a phone: this phone answers the companion_* commands of the person's computer (app/plugins/_phone_bridge.py)
+    from app.plugins._phone_bridge import start_phone_responder  # noqa: PLC0415
+
+    start_phone_responder(WORKSPACE_DIR)
     # Resume any companion operation (SMS send, sms/contacts lookup) that
     # was still in flight when the backend last went down -- see
     # companion_api.py's own module docstring for the never-gives-up
@@ -2571,7 +2577,7 @@ async def _handle_control_request_inner(
             # missing): the tab runs on Claude, so say so instead of showing
             # OpenAI as active.
             log_event("engine", "chat_mode_reverted_openai_unavailable", tab_id=tab_id)
-            current_mode = "claude"
+            current_mode = "sw" if ON_PHONE else "claude"
             save_chat_mode(WORKSPACE_DIR, tab_id, current_mode)
         available = await _tab_available(tab_id)
         _available_cache[tab_id] = (time.monotonic(), available)
@@ -2582,6 +2588,8 @@ async def _handle_control_request_inner(
         requested_mode = parsed.get("mode")
         if requested_mode not in ("claude", "sw", "openai"):
             return {"type": "control_response", "op": op, "ok": False, "stderr": "mode must be 'claude', 'sw' or 'openai'", "requestId": request_id}
+        if requested_mode == "claude" and ON_PHONE:
+            return {"type": "control_response", "op": op, "ok": False, "stderr": "Claude is not available on a phone.", "requestId": request_id}
         if requested_mode == "openai" and not openai_available(WORKSPACE_DIR):
             return {"type": "control_response", "op": op, "ok": False, "stderr": "OpenAI is not available for this tab.", "requestId": request_id}
         if requested_mode == "sw" and not await chat_mode_eligible(WORKSPACE_DIR, tab_id):
