@@ -230,6 +230,18 @@ def test_the_account_wide_keys_of_before_are_removed_once(server, two):
     assert "tabs_list" in server
 
 
+def test_a_phone_is_named_as_its_owner_named_it(two, monkeypatch):
+    """2026-12-30: a phone showed itself as "localhost" on the other devices."""
+    a, _b = two
+    monkeypatch.delenv("CAROLINE_DEVICE_NAME", raising=False)
+    machine.machine_id(a)
+    (machine.Path(a) / machine.FILE).write_text(json.dumps({"id": machine.machine_id(a), "host": "localhost"}), encoding="utf-8")
+    assert machine.host(a) == "localhost"
+    monkeypatch.setenv("CAROLINE_DEVICE_NAME", " Kostia's Pixel ")
+    assert machine.host(a) == "Kostia's Pixel"
+    assert api.machine_info(a, {})["host"] == "Kostia's Pixel"
+
+
 def test_a_stopped_cleanup_goes_on_from_the_last_cleaned_tab(server, two, monkeypatch):
     """2026-12-30: 369 old tabs took 14 minutes, and a run that fell started again from the first one."""
     a, _b = two
