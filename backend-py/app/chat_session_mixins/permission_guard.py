@@ -177,9 +177,15 @@ class PermissionGuardMixin:
           would go out under;
         - a message going out: when the turn may act, or is not assessed (no advice, or it failed).
         Every send and every payment is checked anyway when it is made (_check_action_before_send)."""
-        from app import rung_advice
+        from app import pseudo_tab, rung_advice
 
         armed = bool(self.pending_unapproved_action)
+        if pseudo_tab.is_pseudo_tab_id(self.tab_id) and not armed:
+            # A background tab (an Akinakes agent's rounds, a reminder's or a task's chore) has no dialogue with the user to
+            # read and is never assessed, so the guard ran on its every message and every round: 162 of its 237 runs on
+            # 2026-12-30, ~11 thousand tokens each. What it sends or pays is checked when it is made (2026-12-30).
+            log_event("engine", "permission_guard_skipped", tab_id=self.tab_id, why="background_tab")
+            return False
         if on_user_message:
             rung_advice.note_may_act(self.tab_id, None)
             due = armed

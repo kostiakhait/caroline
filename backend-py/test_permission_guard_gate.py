@@ -33,6 +33,13 @@ def test_an_event_from_outside_is_always_guarded():
     assert _due("g3", False, extra_context="[New Telegram message ...]") is True
 
 
+def test_a_background_tab_is_not_guarded_unless_a_block_is_armed():
+    bg = "4-bg-ak-33e978b44b"                           # an Akinakes agent's tab
+    assert _due(bg, None) is False                      # never assessed: still skipped
+    assert _due(bg, True, extra_context="Akinakes agent, round 76: messages on the bus.") is False
+    assert _due(bg, None, armed="a send waits for a yes") is True
+
+
 def test_tabs_keep_their_own_assessment():
     rung_advice.note_may_act("t-a", False)
     rung_advice.note_may_act("t-b", True)

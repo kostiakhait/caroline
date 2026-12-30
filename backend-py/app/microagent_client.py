@@ -95,7 +95,9 @@ _AGENT_DEADLINE_S = 180.0
 _MAX_ACTIVE_AGENTS = 8
 _BUDGET_CALLS = 64
 _BUDGET_DEADLINE_S = 300.0
-_REASONING_RUNG1, _REASONING_RUNG2, _REASONING_RUNG3 = "low", "low", None
+# Rung 1 without reasoning (2026-12-30): nano is DeepSeek V4.1 Flash 1214, a reasoning model, whose replies at "low" grew
+# fourfold and cost more than their input; a rejected reply goes to rung 2, which still reasons. Same as the server.
+_REASONING_RUNG1, _REASONING_RUNG2, _REASONING_RUNG3 = "none", "low", None
 
 
 def _post_json_sync(body: dict[str, Any], timeout: float = 30.0, retries: int = 3) -> Any:
