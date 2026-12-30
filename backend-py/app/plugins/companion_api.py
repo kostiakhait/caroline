@@ -1161,29 +1161,62 @@ async def _sync_machine_info(workspace_dir: str, tab_details: "TabDetails") -> N
 
 
 _LEGACY_DONE = "companion-legacy-keys-removed.json"
+_LEGACY_PROGRESS = "companion-legacy-keys-progress.json"   # the old tabs already cleaned, so a stopped run goes on from there
+_legacy_task: "asyncio.Task[None] | None" = None
 
 
-async def _remove_legacy_keys(workspace_dir: str) -> None:
+def _legacy_done_tabs(workspace_dir: str) -> set[str]:
+    try:
+        return set(json.loads((Path(workspace_dir) / _LEGACY_PROGRESS).read_text(encoding="utf-8")).get("done") or [])
+    except (OSError, ValueError, AttributeError, TypeError):
+        return set()
+
+
+async def _remove_legacy_keys(workspace_dir: str) -> bool:
     """Once per installation: the account-wide tabs_list and tabs/<id>/... of before machines/<id>/ (2026-12-27) go, so no
-    device shows two machines' tabs mixed under one number."""
+    device shows two machines' tabs mixed under one number. An account that had many tabs takes minutes (369 on the test
+    account, 2026-12-30): each cleaned tab is kept in _LEGACY_PROGRESS, and a run that stops (an error, the program closed)
+    goes on from there. Returns whether it is done."""
     marker = Path(workspace_dir) / _LEGACY_DONE
     if marker.exists():
-        return
+        return True
+    progress = Path(workspace_dir) / _LEGACY_PROGRESS
+    done = _legacy_done_tabs(workspace_dir)
     try:
         for tab_id in await list_mine("tabs"):
+            if tab_id in done:
+                continue
             for att_id in (await get_all_mine(f"tabs/{tab_id}/att")).keys():
                 await _safe_delete(f"tabs/{tab_id}/att/{att_id}")
             for msg_id in (await get_all_mine(f"tabs/{tab_id}/inbox")).keys():
                 await _safe_delete(f"tabs/{tab_id}/inbox/{msg_id}")
             for leaf in (await get_all_mine(f"tabs/{tab_id}")).keys():
                 await _safe_delete(f"tabs/{tab_id}/{leaf}")
+            done.add(tab_id)
+            progress.write_text(json.dumps({"done": sorted(done)}) + "\n", encoding="utf-8")
         if (await get_mine("tabs_list")) is not None:
             await _safe_delete("tabs_list")
-    except Exception as exc:  # noqa: BLE001 -- tried again on the next start
-        log_event("plugin:companion", "legacy_keys_remove_failed", error=str(exc)[:300])
-        return
+    except Exception as exc:  # noqa: BLE001 -- goes on from the last cleaned tab
+        log_event("plugin:companion", "legacy_keys_remove_failed", error=(str(exc) or type(exc).__name__)[:300], done=len(done))
+        return False
     marker.write_text(json.dumps({"at": int(time.time() * 1000)}) + "\n", encoding="utf-8")
-    log_event("plugin:companion", "legacy_keys_removed")
+    progress.unlink(missing_ok=True)
+    log_event("plugin:companion", "legacy_keys_removed", tabs=len(done))
+    return True
+
+
+def _start_legacy_cleanup(workspace_dir: str) -> None:
+    """The cleanup runs beside the inbox loop, never in its tick: messages to the tabs, this machine's info and the history
+    go on while it works (2026-12-30: it held them all for 14 minutes)."""
+    global _legacy_task
+    if (Path(workspace_dir) / _LEGACY_DONE).exists() or (_legacy_task is not None and not _legacy_task.done()):
+        return
+
+    async def _run() -> None:
+        while not await _remove_legacy_keys(workspace_dir):
+            await asyncio.sleep(INBOX_LOOP_INTERVAL_S)
+
+    _legacy_task = supervise("companion_legacy_cleanup", _run)
 
 
 # Message ids already injected into a live tab during this process's lifetime.
@@ -1265,7 +1298,7 @@ async def _inbox_loop_tick(
 ) -> None:
     if not is_logged_in():
         return  # not paired to any SW account yet -- nothing to sync
-    await _remove_legacy_keys(workspace_dir)
+    _start_legacy_cleanup(workspace_dir)
     # Other devices -> this machine first: a message the user just sent must not wait
     # behind the (slower) machine -> devices syncs.
     tab_ids = list(dict.fromkeys(list(get_active_tab_ids()) + [t["id"] for t in current_tab_list(workspace_dir)]))
