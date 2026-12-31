@@ -16,6 +16,7 @@ import asyncio
 import itertools
 import json
 import os
+import socket
 import time
 import urllib.parse
 import weakref
@@ -102,6 +103,19 @@ _failed: tuple[float, str] | None = None
 _waiting_until = 0.0   # while a call waits out the pause after a failed attach (retry_note)
 
 
+def _devtools_url() -> str:
+    """The browser's DevTools address. RoCat asks for 127.0.0.1, but a browser started while the one before it still held
+    that port (a restart, an update) gets it on [::1] only: she tries both, the IPv4 one first."""
+    port = os.environ["CAROLINE_ROCAT_CDP_PORT"]
+    for host, url_host in (("127.0.0.1", "127.0.0.1"), ("::1", "[::1]")):
+        try:
+            socket.create_connection((host, int(port)), timeout=1).close()
+        except OSError:
+            continue
+        return f"http://{url_host}:{port}"
+    return f"http://127.0.0.1:{port}"
+
+
 def _devtools() -> tuple[str, dict[str, str]]:
     return os.environ["CAROLINE_ROCAT_CDP_PORT"], {"x-rocat-token": os.environ["CAROLINE_ROCAT_CDP_TOKEN"]}
 
@@ -110,7 +124,7 @@ async def _page_targets(http: Any) -> list[dict[str, Any]]:
     import aiohttp  # noqa: PLC0415
 
     port, _ = _devtools()
-    async with http.get(f"http://127.0.0.1:{port}/json/list", timeout=aiohttp.ClientTimeout(total=LIST_TIMEOUT_S)) as resp:
+    async with http.get(f"{_devtools_url()}/json/list", timeout=aiohttp.ClientTimeout(total=LIST_TIMEOUT_S)) as resp:
         targets = await resp.json()
     return [t for t in targets if t.get("type") == "page" and t.get("webSocketDebuggerUrl")]
 
@@ -121,7 +135,7 @@ async def _browser_calls(http: Any, calls: list[tuple[str, dict[str, Any]]]) -> 
     import aiohttp  # noqa: PLC0415
 
     port, _ = _devtools()
-    async with http.get(f"http://127.0.0.1:{port}/json/version", timeout=aiohttp.ClientTimeout(total=LIST_TIMEOUT_S)) as resp:
+    async with http.get(f"{_devtools_url()}/json/version", timeout=aiohttp.ClientTimeout(total=LIST_TIMEOUT_S)) as resp:
         url = (await resp.json())["webSocketDebuggerUrl"]
     out: list[dict[str, Any]] = []
     async with http.ws_connect(url, timeout=aiohttp.ClientWSTimeout(ws_close=LIST_TIMEOUT_S), max_msg_size=0) as ws:
@@ -310,7 +324,7 @@ async def browser(playwright: Any) -> Any:
             # no_defaults: nothing of Playwright's (downloads, emulation) is put on the person's own tabs.
             async def attach() -> Any:
                 return await playwright.chromium.connect_over_cdp(
-                    f"http://127.0.0.1:{os.environ['CAROLINE_ROCAT_CDP_PORT']}",
+                    _devtools_url(),
                     headers={"x-rocat-token": os.environ["CAROLINE_ROCAT_CDP_TOKEN"]}, no_defaults=True, timeout=await connect_timeout_ms())
 
             await _wake_all()
