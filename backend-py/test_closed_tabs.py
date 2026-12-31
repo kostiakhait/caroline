@@ -55,6 +55,26 @@ def test_close_archives_everything_and_frees_the_number(tmp_path, monkeypatch):
     assert tj.append_entries(ws, "3", [e("user", "посчитай налоги", 1_700_000_000_000)]) == 1
 
 
+def test_a_cleared_number_resumes_nothing_of_the_old_tab(tmp_path, monkeypatch):
+    # 2026-12-31, live: tab 5 closed on 12-29 kept its limit retry and follow-up on disk; a new tab 5 resumed them.
+    import app.durability as durability
+    from app.chat_session_shared import clear_tab_disk_state
+    monkeypatch.setattr(durability, "claude_project_dir", lambda _w: tmp_path / "claude-projects")
+    ws = str(tmp_path)
+    durability.save_pending_api_retry(ws, "5", "rate_limit_rejected:in-stream", False)
+    durability.save_pending_one_shot_followup(ws, "5", "cc_cli_limit_message", False)
+    durability.save_pending_operation(ws, "5", "op-1", "app_browser_evaluate", {})
+    durability.save_pending_api_retry(ws, "4", "rate_limit_rejected:in-stream", False)   # another tab keeps its own
+
+    clear_tab_disk_state(ws, "5")
+
+    assert durability.peek_pending_api_retry(ws, "5") is None
+    assert durability.peek_pending_one_shot_followup(ws, "5") is None
+    assert durability.peek_pending_operations(ws, "5") == []
+    assert durability.peek_pending_turn(ws, "5") is None
+    assert durability.peek_pending_api_retry(ws, "4") is not None
+
+
 def test_an_empty_tab_leaves_no_archive(tmp_path):
     ws = str(tmp_path)
     assert closed_tabs.archive_tab(ws, "2", None, []) is None

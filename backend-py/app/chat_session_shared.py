@@ -82,6 +82,7 @@ from app.durability import (
     _sanitize_tab_id,
     claude_project_dir,
     clear_action_state,
+    clear_all_pending_operations,
     clear_pending_api_retry,
     clear_pending_one_shot_followup,
     clear_pending_turn,
@@ -1812,6 +1813,12 @@ def clear_tab_disk_state(workspace_dir: str, tab_id: str) -> None:
     clear_tab_session_id(workspace_dir, tab_id, engine=None)
     clear_tab_continuity_archive(workspace_dir, tab_id)
     clear_pending_turn(workspace_dir, tab_id)
+    # Everything a restart would resume for this tab goes with it (2026-12-31, live: tab 5 closed on 12-29 kept its
+    # limit retry and follow-up of 01:53 on disk; a new tab 5 opened on 12-31 resumed them at once and ran the old
+    # tab's internal turns, an empty chat that said "Working..." for nothing).
+    clear_pending_api_retry(workspace_dir, tab_id)
+    clear_pending_one_shot_followup(workspace_dir, tab_id)
+    clear_all_pending_operations(workspace_dir, tab_id)
     log_event("engine", "clear_tab_disk_state_done", tab_id=tab_id, old_session_id=old_session_id)
 
 

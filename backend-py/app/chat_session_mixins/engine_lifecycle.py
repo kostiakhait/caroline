@@ -456,6 +456,10 @@ class EngineLifecycleMixin:
         of what the on-disk file says, so leaving it alone would silently
         undo the clear the moment the user sent a new message."""
         log_event("engine", "clear_tab", tab_id=self.tab_id)
+        # Its armed limit retry and follow-up go too: a closed tab's session stays in memory, and their timers fired
+        # into it after the close (2026-12-29, tab 5: a new session of internal turns on a tab nobody had).
+        self._clear_api_retry_timer()
+        self._clear_one_shot_followup_timer()
         clear_tab_disk_state(self.workspace_dir, self.tab_id)
         self.last_saved_session_id = None
         self.pending_user_text = None
