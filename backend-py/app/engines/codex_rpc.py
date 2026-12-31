@@ -93,6 +93,14 @@ class CodexRpcClient:
                     self.stderr_tail = (self.stderr_tail + [text])[-40:]
         except Exception:
             pass
+        # The end of the process, with its code and its last words: "codex process ended" is raised as soon as stdout
+        # closes, often before this thread has read stderr, so the reason was empty (2026-12-31: on an x86_64 Android the
+        # app's seccomp killed Codex with SIGSYS at start, and nothing said so). Here, off the event loop, it is all there.
+        try:
+            code = self._proc.wait()
+        except Exception:
+            code = None
+        log_event("engine", "codex_process_exited", label=self._label, returncode=code, stderr_tail=self.stderr_tail[-10:])
 
     def _handle_closed(self) -> None:
         if self._closed:
