@@ -65,8 +65,12 @@ def _read_json(path: Path) -> Any:
 def _write_json_atomic(path: Path, data: Any) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
     tmp = path.with_name(path.name + ".tmp")
-    tmp.write_text(json.dumps(data, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
+    text = json.dumps(data, indent=2, ensure_ascii=False) + "\n"
+    tmp.write_text(text, encoding="utf-8")
     os.replace(tmp, path)
+    from app import file_mirror
+
+    file_mirror.note_written(path, text)
 
 
 def _body(text: str) -> str:

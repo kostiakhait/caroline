@@ -1,4 +1,4 @@
-"""Late memory never opens a second answer to an old message; a repeat in other words is not shown."""
+"""The turn waits for the memory search, with a remark that it runs; a repeat in other words is not shown."""
 
 import asyncio
 
@@ -31,20 +31,40 @@ class Session(EngineLifecycleMixin):
         self._pending_tool_calls = {}
         self.injected = []
 
+    def inject_own_note(self, text, *a, **k):   # her own notes (2026-12-29): the same, without the guard
+        return self.inject_proactive(text)
+
     def inject_proactive(self, text):
         self.injected.append(text)
 
 
-def test_late_memory_goes_into_a_turn_still_answering():
+def test_the_turn_says_the_search_runs_then_waits_and_goes_on_with_what_was_found(monkeypatch):
+    """Owner, 2026-12-29: start the turn with "the search is on", then go on with what it found -- no late delivery."""
+    from app.chat_session_mixins import engine_lifecycle
+
+    shown = []
+
+    async def lookup(message, dialogue, tab_id, on_search=None):
+        on_search()
+        on_search()                       # said once only
+        await asyncio.sleep(0.05)
+        assert shown == [engine_lifecycle.MEMORY_SEARCH_REMARK]   # the remark is out before the search ends
+        return "THE BLOCK"
+
+    async def note(text):
+        shown.append(text)
+
+    monkeypatch.setattr(memory_advisor, "memory_block", lookup)
+    monkeypatch.setattr(engine_lifecycle, "_read_recent_dialogue_lines", lambda *a: [])
+    monkeypatch.setattr("app.recipes.block", lambda *a: "")
     s = Session(answered=False)
-    s._deliver_late_memory(Task(), "q")
-    assert s.injected and not memory_advisor.take_kept("late")
-
-
-def test_after_the_reply_or_with_a_newer_message_it_waits_for_the_next_one():
-    for s in (Session(answered=True), Session(answered=False, held=["newer"])):
-        s._deliver_late_memory(Task(), "q")
-        assert not s.injected and "the late block" in memory_advisor.take_kept("late")
+    s.last_saved_session_id, s.workspace_dir = None, "."
+    s._send_ladder_note = note
+    s._queue_split_parts = lambda: None
+    item = {"memory_advice_for": "what did I say?", "message": {"message": {"content": [{"type": "text", "text": "q"}]}}}
+    asyncio.run(s._glue_memory_advice(item))
+    assert shown == [engine_lifecycle.MEMORY_SEARCH_REMARK]
+    assert "THE BLOCK" in item["message"]["message"]["content"][-1]["text"] and not s.injected
 
 
 def test_a_repeat_is_judged_against_what_was_just_shown(tmp_path, monkeypatch):

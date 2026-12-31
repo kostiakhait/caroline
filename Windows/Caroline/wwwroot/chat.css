@@ -206,7 +206,8 @@ html, body {
   margin: 6px 0;
 }
 
-img.attachment-preview {
+img.attachment-preview,
+img.file-preview {
   cursor: pointer;
 }
 
@@ -870,3 +871,12 @@ textarea:focus {
   word-break: break-all;
 }
 .settings-log, #openaiPendingBox { user-select: text; }
+
+/* a phone (RoCat for Android): the same page, less air at the edges */
+@media (max-width: 520px) and (pointer: coarse) {
+  .header { padding: 10px 12px; }
+  .header-right { gap: 6px; flex-wrap: wrap; justify-content: flex-end; }
+  .messages { padding: 10px 8px; }
+  .bubble { max-width: 92%; }
+  .attachment-chip { max-width: 160px; }
+}

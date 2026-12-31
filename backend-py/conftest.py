@@ -78,3 +78,12 @@ def _matters_and_wording_unless_said(monkeypatch):
     monkeypatch.setattr(matters, "check", grounded)
     monkeypatch.setattr(scheduler_plugin, "_formulate_note", as_written_note)
     monkeypatch.setattr(instruction_capture, "formulate", as_written_rule)
+
+
+@pytest.fixture(autouse=True)
+def _mail_cache_of_the_test(monkeypatch, tmp_path_factory):
+    """The mail page's copy of letters (app/mail_cache.py) is kept in a folder of the test's own, never in this machine's
+    workspace: a test's letters never show on the owner's page."""
+    from app import mail_cache
+
+    monkeypatch.setattr(mail_cache, "WORKSPACE_DIR", str(tmp_path_factory.mktemp("mail-cache")))

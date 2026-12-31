@@ -99,6 +99,7 @@ from app.logging_setup import log_event
 from app.plugins.companion_contacts_store import load_store as load_contacts_store
 from app.plugins.companion_contacts_store import replace_device_contacts
 from app.plugins.companion_contacts_store import save_store_async as save_contacts_store_async
+from app.plugins import _phone_bridge as phone
 from app.plugins.companion_sms_store import load_store, merge_messages, save_store_async, since_cursor
 from app.plugins.sw_api import SessionExpiredError, SwApiError, call_v2
 from app.task_supervisor import supervise
@@ -333,7 +334,24 @@ async def list_devices() -> list[dict[str, Any]]:
             "lastSeenAt": last_seen,
             "online": online,
             "sims": _sims_of(info),
+            "app": info.get("app"),
         })
+    # RoCat for Android takes over the companion app (PLAN-ANDROID 6.5): while both are on one phone, only RoCat answers,
+    # or a text would go out twice; the companion of a number RoCat has is left out.
+    rocat_numbers = {_digits_only(str(d["phoneNumber"])) for d in devices if d.get("app") == "rocat" and d.get("phoneNumber")}
+    devices = [d for d in devices if d.get("app") == "rocat" or not d.get("phoneNumber")
+               or _digits_only(str(d["phoneNumber"])) not in rocat_numbers]
+    # RoCat on a phone (app/plugins/_phone_bridge.py) is a device of its own: listed before its first heartbeat too
+    from app.workspace_dir import WORKSPACE_DIR  # noqa: PLC0415
+
+    local_id = phone.local_device_id(WORKSPACE_DIR)
+    if local_id and all(d["deviceId"] != local_id for d in devices):
+        try:
+            me = await phone.info()
+            devices.append({"deviceId": local_id, "phoneNumber": me.get("phoneNumber"), "model": me.get("model"),
+                            "lastSeenAt": int(now_ms), "online": True, "sims": _sims_of(me), "app": "rocat"})
+        except Exception as exc:  # noqa: BLE001 -- the paired phones are listed all the same
+            log_event("plugin:companion", "local_phone_info_failed", error=str(exc))
     devices.sort(key=lambda d: d.get("phoneNumber") or "")
     return devices
 
@@ -643,6 +661,12 @@ async def send_sms(
 ) -> dict[str, Any]:
     """`sub_id`: the SIM of the phone to send from (2026-12-17); None sends from the SIM Android uses for texts by default."""
     op_id = uuid.uuid4().hex
+    if phone.is_local(workspace_dir, device_id):
+        # this phone (RoCat for Android): sent here, at once, no round trip through the server
+        _record_send(workspace_dir, op_id, to, text)
+        result = await phone.send_sms(to, text, sub_id)
+        _mark_send(workspace_dir, op_id, "sent" if result.get("ok") else "failed")
+        return result
     request_path = f"devices/{device_id}/sms/outbox/{op_id}"
     result_path = f"devices/{device_id}/sms/outbox_result/{op_id}"
     _record_send(workspace_dir, op_id, to, text)
@@ -662,6 +686,8 @@ async def send_sms(
 async def request_response(
     workspace_dir: str, tab_id: str, device_id: str, family: str, payload: dict[str, Any], report_progress: ReportProgress,
 ) -> Any:
+    if phone.is_local(workspace_dir, device_id):
+        return await phone.operation(family, payload.get("op"), payload)  # this phone: answered here
     op_id = uuid.uuid4().hex
     request_path = f"devices/{device_id}/{family}/requests/{op_id}"
     result_path = f"devices/{device_id}/{family}/responses/{op_id}"
@@ -1137,29 +1163,62 @@ async def _sync_machine_info(workspace_dir: str, tab_details: "TabDetails") -> N
 
 
 _LEGACY_DONE = "companion-legacy-keys-removed.json"
+_LEGACY_PROGRESS = "companion-legacy-keys-progress.json"   # the old tabs already cleaned, so a stopped run goes on from there
+_legacy_task: "asyncio.Task[None] | None" = None
 
 
-async def _remove_legacy_keys(workspace_dir: str) -> None:
+def _legacy_done_tabs(workspace_dir: str) -> set[str]:
+    try:
+        return set(json.loads((Path(workspace_dir) / _LEGACY_PROGRESS).read_text(encoding="utf-8")).get("done") or [])
+    except (OSError, ValueError, AttributeError, TypeError):
+        return set()
+
+
+async def _remove_legacy_keys(workspace_dir: str) -> bool:
     """Once per installation: the account-wide tabs_list and tabs/<id>/... of before machines/<id>/ (2026-12-27) go, so no
-    device shows two machines' tabs mixed under one number."""
+    device shows two machines' tabs mixed under one number. An account that had many tabs takes minutes (369 on the test
+    account, 2026-12-30): each cleaned tab is kept in _LEGACY_PROGRESS, and a run that stops (an error, the program closed)
+    goes on from there. Returns whether it is done."""
     marker = Path(workspace_dir) / _LEGACY_DONE
     if marker.exists():
-        return
+        return True
+    progress = Path(workspace_dir) / _LEGACY_PROGRESS
+    done = _legacy_done_tabs(workspace_dir)
     try:
         for tab_id in await list_mine("tabs"):
+            if tab_id in done:
+                continue
             for att_id in (await get_all_mine(f"tabs/{tab_id}/att")).keys():
                 await _safe_delete(f"tabs/{tab_id}/att/{att_id}")
             for msg_id in (await get_all_mine(f"tabs/{tab_id}/inbox")).keys():
                 await _safe_delete(f"tabs/{tab_id}/inbox/{msg_id}")
             for leaf in (await get_all_mine(f"tabs/{tab_id}")).keys():
                 await _safe_delete(f"tabs/{tab_id}/{leaf}")
+            done.add(tab_id)
+            progress.write_text(json.dumps({"done": sorted(done)}) + "\n", encoding="utf-8")
         if (await get_mine("tabs_list")) is not None:
             await _safe_delete("tabs_list")
-    except Exception as exc:  # noqa: BLE001 -- tried again on the next start
-        log_event("plugin:companion", "legacy_keys_remove_failed", error=str(exc)[:300])
-        return
+    except Exception as exc:  # noqa: BLE001 -- goes on from the last cleaned tab
+        log_event("plugin:companion", "legacy_keys_remove_failed", error=(str(exc) or type(exc).__name__)[:300], done=len(done))
+        return False
     marker.write_text(json.dumps({"at": int(time.time() * 1000)}) + "\n", encoding="utf-8")
-    log_event("plugin:companion", "legacy_keys_removed")
+    progress.unlink(missing_ok=True)
+    log_event("plugin:companion", "legacy_keys_removed", tabs=len(done))
+    return True
+
+
+def _start_legacy_cleanup(workspace_dir: str) -> None:
+    """The cleanup runs beside the inbox loop, never in its tick: messages to the tabs, this machine's info and the history
+    go on while it works (2026-12-30: it held them all for 14 minutes)."""
+    global _legacy_task
+    if (Path(workspace_dir) / _LEGACY_DONE).exists() or (_legacy_task is not None and not _legacy_task.done()):
+        return
+
+    async def _run() -> None:
+        while not await _remove_legacy_keys(workspace_dir):
+            await asyncio.sleep(INBOX_LOOP_INTERVAL_S)
+
+    _legacy_task = supervise("companion_legacy_cleanup", _run)
 
 
 # Message ids already injected into a live tab during this process's lifetime.
@@ -1250,7 +1309,7 @@ async def _inbox_loop_tick(
 ) -> None:
     if not is_logged_in():
         return  # not paired to any SW account yet -- nothing to sync
-    await _remove_legacy_keys(workspace_dir)
+    _start_legacy_cleanup(workspace_dir)
     # Other devices -> this machine first: a message the user just sent must not wait
     # behind the (slower) machine -> devices syncs.
     tab_ids = list(dict.fromkeys(list(get_active_tab_ids()) + [t["id"] for t in current_tab_list(workspace_dir)]))
@@ -1320,6 +1379,16 @@ async def _sms_sync_one_device(store: dict[str, Any], device_id: str, phone_numb
     place) -- False means the phone didn't answer in time this attempt,
     nothing to persist."""
     since = since_cursor(store, device_id)
+    from app.workspace_dir import WORKSPACE_DIR  # noqa: PLC0415
+
+    if phone.is_local(WORKSPACE_DIR, device_id):
+        # this phone: read here (RocatPhoneBridge), not asked through the server
+        try:
+            response: Any = {"messages": await phone.dump_sms(since)}
+        except Exception as exc:  # noqa: BLE001 -- no permission yet, or the bridge is down: nothing this time
+            log_event("plugin:companion", "sms_sync_local_failed", error=str(exc))
+            return False
+        return _merge_sms_response(store, device_id, phone_number, since, response)
     request_path = f"devices/{device_id}/sms/sync_request"
     response_path = f"devices/{device_id}/sms/sync_response"
     # Clear any stale response from a PREVIOUS abandoned attempt first --
@@ -1340,6 +1409,10 @@ async def _sms_sync_one_device(store: dict[str, Any], device_id: str, phone_numb
     if response is None:
         log_event("plugin:companion", "sms_sync_no_response", device_id=device_id, since=since)
         return False
+    return _merge_sms_response(store, device_id, phone_number, since, response)
+
+
+def _merge_sms_response(store: dict[str, Any], device_id: str, phone_number: str | None, since: Any, response: Any) -> bool:
     messages = response.get("messages") if isinstance(response, dict) else None
     if not isinstance(messages, list):
         log_event("plugin:companion", "sms_sync_malformed_response", device_id=device_id)
@@ -1352,12 +1425,14 @@ async def _sms_sync_one_device(store: dict[str, Any], device_id: str, phone_numb
     # device, which brings its whole history.
     if since is not None and _on_new_sms is not None:
         for msg in fresh:
-            if str(msg.get("type")) == SMS_TYPE_INBOX and str(msg.get("body") or "").strip():
+            if str(msg.get("type")) in SMS_TYPES_INBOX and str(msg.get("body") or "").strip():
                 _on_new_sms(sms_note(device_id, phone_number, msg))
     return True
 
 
-SMS_TYPE_INBOX = "1"   # Android Telephony.Sms.MESSAGE_TYPE_INBOX
+# A received text: the companion app and RoCat's phone bridge both send "inbox" (SmsRepository.readRows); "1" is
+# Telephony.Sms.MESSAGE_TYPE_INBOX itself, for a phone that sends the raw column.
+SMS_TYPES_INBOX = ("inbox", "1")
 _on_new_sms: Callable[[str], None] | None = None
 
 
@@ -1448,6 +1523,16 @@ async def _contacts_sync_tick(workspace_dir: str) -> None:
 
 
 async def _contacts_sync_one_device(store: dict[str, Any], device_id: str, phone_number: str | None) -> bool:
+    from app.workspace_dir import WORKSPACE_DIR  # noqa: PLC0415
+
+    if phone.is_local(WORKSPACE_DIR, device_id):
+        try:
+            contacts = await phone.call("/contacts/list")  # this phone: read here
+        except Exception as exc:  # noqa: BLE001 -- no permission yet: nothing this time
+            log_event("plugin:companion", "contacts_sync_local_failed", error=str(exc))
+            return False
+        replace_device_contacts(store, device_id, phone_number, contacts if isinstance(contacts, list) else [])
+        return True
     op_id = uuid.uuid4().hex
     request_path = f"devices/{device_id}/contacts/requests/{op_id}"
     response_path = f"devices/{device_id}/contacts/responses/{op_id}"

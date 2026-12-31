@@ -230,6 +230,75 @@ def test_the_account_wide_keys_of_before_are_removed_once(server, two):
     assert "tabs_list" in server
 
 
+def test_a_phone_is_named_as_its_owner_named_it(two, monkeypatch):
+    """2026-12-30: a phone showed itself as "localhost" on the other devices."""
+    a, _b = two
+    monkeypatch.delenv("CAROLINE_DEVICE_NAME", raising=False)
+    machine.machine_id(a)
+    (machine.Path(a) / machine.FILE).write_text(json.dumps({"id": machine.machine_id(a), "host": "localhost"}), encoding="utf-8")
+    assert machine.host(a) == "localhost"
+    monkeypatch.setenv("CAROLINE_DEVICE_NAME", " Kostia's Pixel ")
+    assert machine.host(a) == "Kostia's Pixel"
+    assert api.machine_info(a, {})["host"] == "Kostia's Pixel"
+
+
+def test_a_stopped_cleanup_goes_on_from_the_last_cleaned_tab(server, two, monkeypatch):
+    """2026-12-30: 369 old tabs took 14 minutes, and a run that fell started again from the first one."""
+    a, _b = two
+    for i in ("1", "2", "3"):
+        server[f"tabs/{i}/status"] = {"state": "ready"}
+    real = api.get_all_mine
+    asked: list = []
+
+    async def failing(path=""):
+        asked.append(path)
+        if path == "tabs/2/att":
+            raise TimeoutError()
+        return await real(path)
+
+    monkeypatch.setattr(api, "get_all_mine", failing)
+    assert asyncio.run(api._remove_legacy_keys(a)) is False
+    assert "tabs/1/status" not in server and "tabs/2/status" in server
+    asked.clear()
+    monkeypatch.setattr(api, "get_all_mine", real)
+
+    async def counting(path=""):
+        asked.append(path)
+        return await real(path)
+
+    monkeypatch.setattr(api, "get_all_mine", counting)
+    assert asyncio.run(api._remove_legacy_keys(a)) is True
+    assert not any(k.startswith("tabs/") for k in server)
+    assert not any(p.startswith("tabs/1") for p in asked)   # the cleaned tab is not read again
+
+
+def test_the_cleanup_does_not_hold_the_inbox_loop(server, two, monkeypatch):
+    a, _b = two
+    monkeypatch.setattr(api, "_legacy_task", None)
+    started = asyncio.Event()
+    release = asyncio.Event()
+
+    async def slow(_ws):
+        started.set()
+        await release.wait()
+        return True
+
+    monkeypatch.setattr(api, "_remove_legacy_keys", slow)
+    monkeypatch.setattr(api, "is_logged_in", lambda: True)
+    use(a, [{"id": "1", "name": "Работа"}])
+    machine.machine_id(a)
+
+    async def run():
+        await api._inbox_loop_tick(a, lambda: [], lambda *_: True, lambda *_: None, details(), lambda _t: None)
+        await asyncio.wait_for(started.wait(), 1)
+        published = any(k.startswith("machines/") and k.endswith("/info") for k in server)
+        release.set()
+        await asyncio.sleep(0)
+        return published
+
+    assert asyncio.run(run())
+
+
 def test_a_remote_tabs_window_is_the_bridge_to_its_machine_and_starts_no_session_here(server, two, monkeypatch):
     pytest.importorskip("fastapi")
     from starlette.testclient import TestClient

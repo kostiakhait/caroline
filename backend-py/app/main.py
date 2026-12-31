@@ -32,6 +32,7 @@ from app.cli_control import auth_logout as cli_auth_logout, mcp_add as cli_mcp_a
 # edition:end
 from app import product_role, tab_profile, visual_service
 from app.filler_packs import ensure_filler_packs
+from app.phone import ON_PHONE
 from app.durability import forget_unfinished_work, clear_pending_api_retry, clear_pending_one_shot_followup, clear_pending_operation, dehydrated_dir, has_chat_mode, load_chat_mode,load_tab_session_id, peek_pending_api_retry, peek_pending_one_shot_followup, peek_pending_operations, peek_pending_turn, save_chat_mode, unwrap_resume_note
 from app.archive_prune import prune_workspace_archives
 from app.stt_adaptation import apply_adaptation, observe_user_message
@@ -41,7 +42,6 @@ from app import openai_account
 from app.openai_mode import get_own_openai_api_key, openai_available, set_own_openai_api_key
 # edition:end
 from app.history import read_archived_entries, read_recent_history_for_session
-from urllib.parse import quote
 
 from app import closed_tabs, closing_flush, file_download, memory_nudge, settings_mirror, transcript_journal, vault_backup, wizard
 from app.operations import REGISTRY
@@ -142,6 +142,8 @@ from app.workspace_dir import WORKSPACE_DIR, hosted as _backend_is_hosted
 
 PORT = int(os.environ.get("CAROLINE_PORT", "48765"))
 PRIMARY_TAB_ID = "1"
+# Her settings page in a browser tab of its own (chat.html?view=settings&tab=settings): a window with no chat session.
+SETTINGS_TAB_ID = "settings"
 # Headless Ratatosk owner-DM channel (see app/ratatosk_channel.py) -- a tab
 # with no WebView2/WS connection at all, created lazily (only once there's
 # an actual message to inject, not eagerly at backend startup) so a session
@@ -852,7 +854,8 @@ async def _tab_available(tab_id: str) -> dict[str, bool]:
     eligible = await chat_mode_eligible(WORKSPACE_DIR, tab_id)
     resolved = await resolve_mode(WORKSPACE_DIR, tab_id)
     return {
-        "claude": resolved.chat_source in ("own-anthropic-oauth", "own-anthropic-key"),
+        # a phone has no Claude Code (RoCat for Android, app/phone.py): the source is not offered there
+        "claude": not ON_PHONE and resolved.chat_source in ("own-anthropic-oauth", "own-anthropic-key"),
         "sw": eligible,
         "openai": openai_available(WORKSPACE_DIR),
     }
@@ -1008,6 +1011,9 @@ async def _start_ratatosk_background_loops() -> None:
     # Signed in with a session from the desktop host: keep it alive (app/external_session.py).
     from app import external_session
     asyncio.create_task(external_session.run_refresh_forever())
+    # RoCat's own pages (her panel, her agents, the mail) let go when one stands (app/plugins/_rocat_tabs.py watch_own_pages).
+    from app.plugins import _rocat_tabs
+    asyncio.create_task(_rocat_tabs.watch_own_pages())
     # Logs the stack of whatever blocks this loop for more than 2 s (see app/loop_watchdog.py).
     from app import loop_watchdog
     loop_watchdog.start(asyncio.get_running_loop())
@@ -1107,6 +1113,10 @@ async def _start_secretary_background() -> None:
     # history. This keeps companion_search_contacts_local's local copy
     # fresh automatically, independent of any tool call.
     start_contacts_sync_loop(WORKSPACE_DIR)
+    # RoCat on a phone: this phone answers the companion_* commands of the person's computer (app/plugins/_phone_bridge.py)
+    from app.plugins._phone_bridge import start_phone_responder  # noqa: PLC0415
+
+    start_phone_responder(WORKSPACE_DIR)
     # Resume any companion operation (SMS send, sms/contacts lookup) that
     # was still in flight when the backend last went down -- see
     # companion_api.py's own module docstring for the never-gives-up
@@ -1211,8 +1221,11 @@ async def get_local_file(path: str, download: bool = False) -> Any:
         # 2026-12-28 (PLAN-AKINAKES-AGENTS 1в): a link to a folder lists it; it is never a download.
         return HTMLResponse(file_download.list_folder_html(file_path, ""))
     mime, _ = mimetypes.guess_type(str(file_path))
-    headers = {"Content-Disposition": f"attachment; filename*=UTF-8''{quote(file_path.name)}"} if download else None
-    return Response(content=file_path.read_bytes(), media_type=mime or "application/octet-stream", headers=headers)
+    # Streamed from disk with Range requests (2026-12-29): a video shown in the chat or in a RoCat tab seeks without
+    # being read whole into memory first.
+    if download:
+        return FileResponse(file_path, media_type=mime or "application/octet-stream", filename=file_path.name)
+    return FileResponse(file_path, media_type=mime or "application/octet-stream")
 
 
 app.include_router(mail_router)          # RoCat's mail page, forwarded by rocatd
@@ -2210,9 +2223,9 @@ async def _handle_control_request_inner(
                     str(parsed.get("name") or ""), str(parsed.get("purpose") or ""), description=str(parsed.get("description") or ""),
                     conditions=str(parsed.get("conditions") or ""), mode=str(parsed.get("mode") or "claude"),
                     idle_s=int(parsed.get("idleS") or akinakes_agents.DEFAULT_IDLE_S), domains=parsed.get("domains"),
-                    tab_id=str(parsed.get("tabId") or PRIMARY_TAB_ID))
+                    tab_id=str(parsed.get("tabId") or PRIMARY_TAB_ID), min_model=parsed.get("minModel"), max_model=parsed.get("maxModel"))
             elif op == "akinakes_update":
-                fields = {k: parsed[k] for k in ("name", "purpose", "description", "conditions", "mode", "idleS", "domains", "tabId") if k in parsed}
+                fields = {k: parsed[k] for k in ("name", "purpose", "description", "conditions", "mode", "minModel", "maxModel", "idleS", "domains", "tabId") if k in parsed}
                 data = akinakes_agents.update(agent_id, **fields)
             elif op == "akinakes_suspend":
                 data = akinakes_agents.suspend(agent_id)
@@ -2565,7 +2578,7 @@ async def _handle_control_request_inner(
             # missing): the tab runs on Claude, so say so instead of showing
             # OpenAI as active.
             log_event("engine", "chat_mode_reverted_openai_unavailable", tab_id=tab_id)
-            current_mode = "claude"
+            current_mode = "sw" if ON_PHONE else "claude"
             save_chat_mode(WORKSPACE_DIR, tab_id, current_mode)
         available = await _tab_available(tab_id)
         _available_cache[tab_id] = (time.monotonic(), available)
@@ -2576,6 +2589,8 @@ async def _handle_control_request_inner(
         requested_mode = parsed.get("mode")
         if requested_mode not in ("claude", "sw", "openai"):
             return {"type": "control_response", "op": op, "ok": False, "stderr": "mode must be 'claude', 'sw' or 'openai'", "requestId": request_id}
+        if requested_mode == "claude" and ON_PHONE:
+            return {"type": "control_response", "op": op, "ok": False, "stderr": "Claude is not available on a phone.", "requestId": request_id}
         if requested_mode == "openai" and not openai_available(WORKSPACE_DIR):
             return {"type": "control_response", "op": op, "ok": False, "stderr": "OpenAI is not available for this tab.", "requestId": request_id}
         if requested_mode == "sw" and not await chat_mode_eligible(WORKSPACE_DIR, tab_id):
@@ -2990,7 +3005,7 @@ async def _handle_control_request_inner(
     return {"type": "control_response", "op": op, "ok": False, "stderr": f"op not yet implemented in the Python backend: {op}", "requestId": request_id}
 
 
-async def _handle_control_request_and_reply(websocket: WebSocket, data: dict[str, Any], session: ChatSession) -> None:
+async def _handle_control_request_and_reply(websocket: WebSocket, data: dict[str, Any], session: ChatSession | None) -> None:
     """Runs handle_control_request in its own task (see the ws endpoint's
     control_request branch) and sends the reply once it resolves -- a
     disconnect/send failure mid-flight is logged and swallowed rather than
@@ -3029,6 +3044,18 @@ async def ws_endpoint(websocket: WebSocket) -> None:
         )
         try:
             await window.serve(websocket.receive_json)
+        except WebSocketDisconnect:
+            log_event("ws", "disconnected", tab_id=tab_id)
+        return
+    if tab_id == SETTINGS_TAB_ID:
+        # Her settings in a browser tab of their own (the owner, 2026-12-30: «отдельную вкладку с настройками Кэролайн, а не
+        # поверх ее панели»): the window is no chat tab, so no session is made for it; it only reads and changes the settings,
+        # answered as any tab's settings are.
+        try:
+            while True:
+                data = await websocket.receive_json()
+                if data.get("type") == "control_request":
+                    asyncio.create_task(_handle_control_request_and_reply(websocket, data, None))
         except WebSocketDisconnect:
             log_event("ws", "disconnected", tab_id=tab_id)
         return

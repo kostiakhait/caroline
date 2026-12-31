@@ -403,6 +403,36 @@ def restart_note(reason: str) -> str:
     )
 
 
+# An internal turn's text (an agent's round, a reminder, a bus note) for the checker: it is cut here, the start kept.
+INTERNAL_TEXT_CHARS = 30000
+
+
+def internal_text_of(message: dict[str, Any]) -> str:
+    """The text of an internal turn (one nobody typed: an agent's round, a reminder, a bus note) without its machine mark --
+    what the turn is asked to do, for the checker and for the turn's lowest rung (plan 1e: an agent's round was judged
+    against "(no text)", user_text_of drops marked blocks)."""
+    from app.history import SYNTHETIC_TURN_MARKER
+
+    content = (message.get("message") or {}).get("content")
+    if isinstance(content, str):
+        content = [{"type": "text", "text": content}]
+    if not isinstance(content, list):
+        return ""
+    parts = []
+    for block in content:
+        text = block.get("text", "") if isinstance(block, dict) and block.get("type") == "text" else ""
+        if text and not text.startswith("[Sent:"):
+            parts.append(text.replace(SYNTHETIC_TURN_MARKER, "").strip())
+    return "\n".join(p for p in parts if p)[:INTERNAL_TEXT_CHARS]
+
+
+def floor_rung(names: "list[str | None]", rungs: tuple[str, ...]) -> int:
+    """The lowest rung index the given model names ask for (Claude's family names, cheapest first in RUNGS); on another
+    ladder (Codex) the same place counted from the bottom, never past its top."""
+    wanted = [RUNGS.index(n) for n in names if n in RUNGS]
+    return min(max(wanted, default=0), len(rungs) - 1)
+
+
 def user_text_of(message: dict[str, Any]) -> str:
     """The user's own words in a queued SDK input message (without the [Sent: ...] line and
     machine-marked blocks)."""

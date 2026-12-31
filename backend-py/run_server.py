@@ -24,6 +24,10 @@ from app.workspace_dir import WORKSPACE_DIR  # noqa: E402
 
 isolate(WORKSPACE_DIR)      # the Ferret programmer only, once: before anything reads her workspace
 
+from app import crash_trace  # noqa: E402
+
+crash_trace.enable(WORKSPACE_DIR, "backend")  # a hard crash leaves the stack of every thread in logs/crash-backend.log
+
 from app import claude_home  # noqa: E402
 
 claude_home.apply(WORKSPACE_DIR)  # her own Claude Code home (app/claude_home.py), before any claude.exe starts

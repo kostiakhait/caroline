@@ -96,7 +96,7 @@ class RetryReconnectMixin:
         self._image_redo_at = now
         is_voice = self.turn_is_voice
         log_event("engine", "image_removed_redo", tab_id=self.tab_id)
-        self.inject_proactive(
+        self.inject_own_note(
             "[Internal: your previous reply was lost -- the API could not process an image in the conversation and removed it. "
             "Do that turn again now.] "
             f"{CONTINUE_OR_SILENT_NUDGE_TEMPLATE.format(language=current_language_name(self.tab_id))}",
@@ -135,7 +135,7 @@ class RetryReconnectMixin:
             # CONTINUE_OR_SILENT_NUDGE_TEMPLATE now (language-aware,
             # [[NO_UPDATE]]-aware) instead of bespoke text with neither.
             clear_pending_api_retry(self.workspace_dir, self.tab_id)
-            self.inject_proactive(
+            self.inject_own_note(
                 "[Internal: automatic recheck after an API/subscription limit blocked a previous turn.] "
                 f"{CONTINUE_OR_SILENT_NUDGE_TEMPLATE.format(language=current_language_name(self.tab_id))}",
                 is_voice,
@@ -203,7 +203,7 @@ class RetryReconnectMixin:
             # and when it stopped half way (a summary instead of the next step) nothing pushed it on (2026-12-25, live, tab 2:
             # «Люди Байкала» stood 12 minutes until the owner wrote «Продолжай»).
             self._awaiting_post_turn_check_reply = True
-            self.inject_proactive(
+            self.inject_own_note(
                 f"[Internal: automatic follow-up check -- your previous turn concluded by reporting a usage cap, "
                 f"and this check fires again every 90s until a real reply gets through. The user has not said "
                 f"anything new and is not waiting on a repeated confirmation -- if you already told them about "

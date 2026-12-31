@@ -77,3 +77,21 @@ def test_send_puts_the_sim_into_the_phone_request(monkeypatch, tmp_path):
 def test_a_new_text_note_names_the_sim_it_came_to():
     note = api.sms_note("d1", "+19198054708", {"address": "+12063533568", "body": "yes", "date": 1, "threadId": "7", "simNumber": "9199170204"})
     assert '(9199170204)' in note and 'fromNumber="9199170204"' in note
+
+
+def test_a_received_text_is_told_as_the_phones_send_it(monkeypatch):
+    """The companion app and RoCat's phone bridge send type "inbox" for a received text (2026-12-30: compared with "1",
+    no new text was ever told); a sent one is not told, nor anything on the first sync of a device."""
+    told = []
+    monkeypatch.setattr(api, "_on_new_sms", told.append)
+    store = {"devices": {}}
+    first = {"messages": [{"threadId": "1", "address": "5551234", "body": "old", "date": 1, "type": "inbox", "read": True}]}
+    assert api._merge_sms_response(store, "d1", "+19198054708", None, first)
+    assert told == []
+    later = {"messages": [
+        {"threadId": "1", "address": "5551234", "body": "hello", "date": 2, "type": "inbox", "read": False},
+        {"threadId": "1", "address": "5551234", "body": "mine", "date": 3, "type": "sent", "read": True},
+        {"threadId": "2", "address": "5559876", "body": "raw", "date": 4, "type": "1", "read": False},
+    ]}
+    assert api._merge_sms_response(store, "d1", "+19198054708", 1, later)
+    assert len(told) == 2 and "hello" in told[0] and "raw" in told[1]

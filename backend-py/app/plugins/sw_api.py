@@ -270,6 +270,8 @@ def load_credentials() -> dict[str, str] | None:
     try:
         return json.loads(CREDENTIALS_PATH.read_text(encoding="utf-8"))
     except FileNotFoundError:
+        # hosted by RoCat: its account signs her in (one sign-in for the browser and for her)
+        external_session.want_rocat_account()
         return None
 
 

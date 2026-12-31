@@ -99,27 +99,22 @@ async def spawn_auth_login(cwd: str, on_chunk: Callable[[str, str], Awaitable[No
     login --claudeai`). The CLI opens the system browser itself; stdout/
     stderr are streamed line-by-line via on_chunk(stream_name, text) so the
     caller can forward them as control_stream events (the fallback URL if
-    the browser doesn't open automatically shows up this way), then
-    resolves to whether the process exited 0."""
+    the browser doesn't open automatically shows up this way, shown as a
+    link the user can click), then resolves to whether the process exited 0.
 
-    opened = False
+    The printed link is NOT opened here (2026-12-31, the owner: "Log in to
+    Claude" opened two identical sign-in pages): the CLI prints its manual
+    link ("If the browser didn't open, visit: ...") and opens its automatic
+    one itself, so opening the printed one too made a second page."""
 
     async def pump(stream: asyncio.StreamReader | None, name: str) -> None:
-        nonlocal opened
         if stream is None:
             return
         while True:
             chunk = await stream.read(4096)
             if not chunk:
                 return
-            text = chunk.decode("utf-8", errors="replace")
-            if not opened:
-                found = _URL_RE.search(text)
-                if found:
-                    # The CLI does not always manage to open the browser itself: open the sign-in link here.
-                    opened = True
-                    open_web_url(found.group(0))
-            await on_chunk(name, text)
+            await on_chunk(name, chunk.decode("utf-8", errors="replace"))
 
     proc = await asyncio.create_subprocess_exec(
         resolve_claude_exe(), "auth", "login", "--claudeai", cwd=cwd,

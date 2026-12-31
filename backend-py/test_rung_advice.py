@@ -43,7 +43,8 @@ async def begin_and_yield(s, item):
 
 def test_verify():
     ladder = [{"model": "haiku"}, {"model": "sonnet"}, {"model": "opus"}]
-    assert tra.verify_rung_advice({"ladder": ladder}, {"start_rung": 2, "why": "a court matter"}) is None
+    assert tra.verify_rung_advice({"ladder": ladder}, {"start_rung": 2, "why": "a court matter", "may_act_for_user": False}) is None
+    assert tra.verify_rung_advice({"ladder": ladder}, {"start_rung": 2, "why": "a court matter"})   # may_act_for_user missing
     assert tra.verify_rung_advice({"ladder": ladder}, {"start_rung": 3, "why": "x"})
     assert tra.verify_rung_advice({"ladder": ladder}, {"start_rung": True, "why": "x"})
     assert tra.verify_rung_advice({"ladder": ladder}, {"start_rung": "1", "why": "x"})

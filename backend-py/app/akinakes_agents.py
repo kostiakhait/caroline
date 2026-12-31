@@ -35,6 +35,15 @@ TICK_S = 15.0
 DEFAULT_IDLE_S = 600
 MIN_IDLE_S = 60
 MODES = ("claude", "sw", "openai")
+# The lowest rung of the model ladder an agent's turns may run on (plan 1e, the Harrier case 2026-12-29: a modeller's turns
+# started on Haiku and its acceptance by Caroline ran on Haiku too). None: the ladder starts where its advice says.
+MIN_MODELS = ("haiku", "sonnet", "opus")
+# Caroline's turn that takes what agents sent her tab: their reports are accepted or sent back there, never below this rung.
+ACCEPTANCE_MIN_MODEL = "opus"
+# The first line of that turn's text: how the ladder knows it (chat_session_mixins/ladder.py).
+BUS_TO_TAB_HEADER = "[Agent bus] Messages for you from Caroline's Akinakes agents:"
+# A message from Caroline that cancels the work an agent is doing: the round is cut off at once (plan 1e).
+CANCEL_KIND = "cancel"
 STATES = ("active", "suspended")
 JOURNAL_PROMPT_CHARS = 12000
 MEMORY_PROMPT_ITEMS = 30
@@ -174,8 +183,25 @@ def _clean_domains(domains: list[str] | str | None) -> list[str]:
     return sorted({d.strip().lower() for d in (domains or []) if d and d.strip()})
 
 
+def _clean_min_model(value: Any, which: str = "lowest") -> str | None:
+    """A rung given by its name ("haiku", "sonnet", "opus"); "" or "any" clears it."""
+    text = str(value or "").strip().lower()
+    if text in ("", "any", "none"):
+        return None
+    if text not in MIN_MODELS:
+        raise ValueError(f"the {which} model must be one of {', '.join(MIN_MODELS)} (or empty for any)")
+    return text
+
+
+def _check_model_range(floor: str | None, ceiling: str | None) -> None:
+    """The lowest model may not stand above the highest."""
+    if floor and ceiling and MIN_MODELS.index(floor) > MIN_MODELS.index(ceiling):
+        raise ValueError(f"the lowest model ({floor}) is above the highest ({ceiling})")
+
+
 def create(name: str, purpose: str, *, description: str = "", conditions: str = "", mode: str = "claude",
-           idle_s: int = DEFAULT_IDLE_S, domains: list[str] | None = None, tab_id: str = "1") -> dict[str, Any]:
+           idle_s: int = DEFAULT_IDLE_S, domains: list[str] | None = None, tab_id: str = "1",
+           min_model: str | None = None, max_model: str | None = None) -> dict[str, Any]:
     name = (name or "").strip()
     purpose = (purpose or "").strip()
     if not name:
@@ -184,12 +210,15 @@ def create(name: str, purpose: str, *, description: str = "", conditions: str = 
         raise ValueError("an agent needs a purpose")
     if mode not in MODES:
         raise ValueError(f"mode must be one of {', '.join(MODES)}")
+    floor = _clean_min_model(min_model)
+    ceiling = _clean_min_model(max_model, "highest")
+    _check_model_range(floor, ceiling)
     agent_id = AGENT_PREFIX + uuid.uuid4().hex[:10]
     rec = {
         "id": agent_id, "name": name[:80], "purpose": purpose, "description": (description or "").strip(),
         "conditions": (conditions or "").strip(), "mode": mode, "idleS": max(MIN_IDLE_S, int(idle_s)),
-        "domains": _clean_domains(domains), "tabId": str(tab_id), "state": "active", "createdAtIso": _iso(),
-        "lastRoundEndIso": None, "round": 0, "progress": {"inRound": False, "step": "", "startedAtIso": None},
+        "domains": _clean_domains(domains), "tabId": str(tab_id), "minModel": floor, "maxModel": ceiling, "state": "active",
+        "createdAtIso": _iso(), "lastRoundEndIso": None, "round": 0, "progress": {"inRound": False, "step": "", "startedAtIso": None},
         "corrections": [], "asked": [], "calendar": [],
     }
     with _lock:
@@ -203,9 +232,9 @@ def create(name: str, purpose: str, *, description: str = "", conditions: str = 
 
 
 def update(agent_id: str, **fields: Any) -> dict[str, Any]:
-    """Changes what the owner may change: name, purpose, description, conditions, mode, interval, fields of work, the
-    owner's tab."""
-    allowed = {"name", "purpose", "description", "conditions", "mode", "idleS", "domains", "tabId"}
+    """Changes what the owner may change: name, purpose, description, conditions, mode, the lowest and the highest model,
+    interval, fields of work, the owner's tab."""
+    allowed = {"name", "purpose", "description", "conditions", "mode", "minModel", "maxModel", "idleS", "domains", "tabId"}
     fields = {k: v for k, v in fields.items() if v is not None}
     unknown = set(fields) - allowed
     if unknown:
@@ -222,6 +251,12 @@ def update(agent_id: str, **fields: Any) -> dict[str, Any]:
             fields["domains"] = _clean_domains(fields["domains"])
         if "tabId" in fields:
             fields["tabId"] = str(fields["tabId"])
+        if "minModel" in fields:
+            fields["minModel"] = _clean_min_model(fields["minModel"])
+        if "maxModel" in fields:
+            fields["maxModel"] = _clean_min_model(fields["maxModel"], "highest")
+        _check_model_range(fields.get("minModel", rec.get("minModel")) if "minModel" in fields else rec.get("minModel"),
+                           fields["maxModel"] if "maxModel" in fields else rec.get("maxModel"))
         for key in ("name", "purpose"):
             if key in fields and not str(fields[key]).strip():
                 raise ValueError(f"the {key} cannot be empty")
@@ -445,6 +480,13 @@ def correct(agent_id: str, instruction: str) -> bool:
             return False
         rec["corrections"].append({"atIso": _iso(), "text": instruction})
         save(rec)
+    if agent_id in _running:
+        # A round is under way: the instruction reaches it now, over the bus, not at the next round (plan 1e).
+        try:
+            agent_bus.publish(_host_tab_uid(rec), f"The owner's instruction (it stands over your purpose): {instruction}",
+                              to=uid_of(agent_id), kind="correction")
+        except ValueError as exc:
+            log_event("engine", "akinakes_correction_not_sent", agent_id=agent_id, error=str(exc)[:200])
     return True
 
 
@@ -532,6 +574,7 @@ def send(sender_uid: str, text: str, *, to: str | None = None, domain: str | Non
     """A message over the bus. `to` may be an agent id or name, a bus uid (agent:<id>, tab:<id>), or "owner" for the
     sender's owner tab."""
     recipient = None
+    sender_rec = load(sender_uid.split(":", 1)[1]) if sender_uid.startswith("agent:") else None
     if to:
         to = to.strip()
         if to.startswith(("agent:", "tab:")):
@@ -545,6 +588,11 @@ def send(sender_uid: str, text: str, *, to: str | None = None, domain: str | Non
             if rec is None:
                 raise ValueError(f"no agent {to}")
             recipient = uid_of(rec["id"])
+    own_tabs = {agent_bus.tab_uid(sender_rec.get("tabId") or "1"), _host_tab_uid(sender_rec)} if sender_rec else set()
+    if sender_rec is not None and recipient and recipient.startswith("tab:") and recipient not in own_tabs:
+        # An agent writes to its own Caroline tab (its record's tabId) and to agents; the owner's other tabs are not its
+        # to write to (plan 1e). to="owner" or "caroline" is its own tab.
+        raise ValueError(f"an agent writes only to its own Caroline tab ({_host_tab_uid(sender_rec)}), not to {recipient}")
     return agent_bus.publish(sender_uid, text, to=recipient, domain=domain, chain=chain, kind=kind)
 
 
@@ -589,11 +637,15 @@ def _tab_prompt(messages: list[dict[str, Any]]) -> str:
             who = f"agent \"{rec['name']}\" ({rec['id']})" if rec else sender
         lines.append(f"- [{m.get('kind')}] from {who}, chain {m.get('chain')}: {m.get('text')}")
     return (
-        "[Agent bus] Messages for you from Caroline's Akinakes agents:\n" + "\n".join(lines) + "\n\n"
+        BUS_TO_TAB_HEADER + "\n" + "\n".join(lines) + "\n\n"
         "Act on each. A question or confirmation only the owner can settle: put it to the owner in plain words, and when he "
         "answers, send his answer back with agent_send (to the agent, with the same chain). A request to create an agent: "
         "decide (with the owner when it needs him) and create it with agent_create or refuse with agent_send. Anything else: "
-        "answer with agent_send if an answer is needed. Tell the owner what an agent writes only when it matters to him."
+        "answer with agent_send if an answer is needed. Tell the owner what an agent writes only when it matters to him.\n"
+        "A result an agent reports is accepted only when you have checked it yourself against what was asked: look at the "
+        "pictures and files it made (all of them, not one), compare the work with the original it is to match (a model of a real thing: "
+        "its `ferret overlay` sheet and CHECK_OVERLAY line against the three-view drawing), and say what is wrong. The agent's own list of its defects is not your check. To stop work an agent is doing, send it "
+        "agent_send with cancel=true: its round is cut off at once."
     )
 
 
@@ -619,6 +671,50 @@ def _pump_tabs() -> None:
         if messages:
             session.inject_proactive(_tab_prompt(messages))
             log_event("engine", "akinakes_bus_to_tab", tab_id=tab, count=len(messages))
+
+
+def agent_of_tab(tab_id: str) -> dict[str, Any] | None:
+    """The agent whose round runs in this (pseudo) tab, or None."""
+    if not pseudo_tab.is_pseudo_tab_id(tab_id):
+        return None
+    activity_id = pseudo_tab.activity_id_from_pseudo(tab_id)
+    return load(activity_id) if is_agent_activity(activity_id) else None
+
+
+def min_model_of_tab(tab_id: str) -> str | None:
+    """The lowest rung for a turn of this tab: the agent's own (its record's minModel), None for Caroline's tabs (her
+    acceptance turns are found by their text, min_model_of_turn)."""
+    rec = agent_of_tab(tab_id)
+    return (rec.get("minModel") or None) if rec else None
+
+
+def max_model_of_tab(tab_id: str) -> str | None:
+    """The highest rung for a turn of this tab: the agent's own (its record's maxModel; the ladder, its stall guard included,
+    never climbs above it), None for Caroline's tabs."""
+    rec = agent_of_tab(tab_id)
+    return (rec.get("maxModel") or None) if rec else None
+
+
+def min_model_of_turn(text: str) -> str | None:
+    """The lowest rung a turn's text asks for: Caroline taking what agents sent her (BUS_TO_TAB_HEADER) runs on Opus."""
+    return ACCEPTANCE_MIN_MODEL if BUS_TO_TAB_HEADER in (text or "") else None
+
+
+def acceptance_criteria(tab_id: str) -> str:
+    """What an agent's work is accepted by, for the ladder's checker (plan 1e): the purpose, the description, the
+    conditions of work and the owner's corrections. "" for anything that is not an agent's round."""
+    rec = agent_of_tab(tab_id)
+    if rec is None:
+        return ""
+    corrections = "\n".join(f"- {c['text']}" for c in rec.get("corrections", []))
+    parts = [f"PURPOSE: {rec['purpose']}"]
+    if rec.get("description") and rec["description"] != rec["purpose"]:
+        parts.append(f"DESCRIPTION: {rec['description']}")
+    if rec.get("conditions"):
+        parts.append(f"CONDITIONS OF WORK: {rec['conditions']}")
+    if corrections:
+        parts.append(f"THE OWNER'S CORRECTIONS (they stand over the purpose):\n{corrections}")
+    return "\n".join(parts)
 
 
 # ---------------------------------------------------------------- one round
@@ -653,7 +749,8 @@ def _round_prompt(rec: dict[str, Any], reasons: list[str], messages: list[dict[s
         f"YOUR MEMORY (latest):\n{memory}\n\n"
         f"YOUR CALENDAR:\n{calendar}\n\n"
         f"MESSAGES ON THE BUS FOR YOU (new this round):\n{inbox}\n\n"
-        f"HOW YOU RUN NOW: model {rec['mode']}; idle check every {rec['idleS']} s; your fields of work: "
+        f"HOW YOU RUN NOW: model {rec['mode']}" + (f" (never below {rec['minModel']})" if rec.get("minModel") else "") + (f" (never above {rec['maxModel']})" if rec.get("maxModel") else "")
+        + f"; idle check every {rec['idleS']} s; your fields of work: "
         f"{', '.join(rec.get('domains') or []) or '(none)'}. Other agents: {others}.\n\n"
         f"ITEMS OTHERS HOLD (claims; leave them alone):\n{claims}\n\n"
         "RULES\n"
@@ -687,6 +784,8 @@ def _start_round(rec: dict[str, Any], reasons: list[str], resume: bool) -> bool:
             pseudo_tab.kill_activity(agent_id)
             return False
         if not resume:
+            # What reached the round a cancel cut off is read again by the round that follows it.
+            messages = list(rec.pop("carried", None) or []) + messages
             rec["round"] += 1
         rec["progress"]["inRound"] = True
         rec["progress"]["startedAtIso"] = _iso()
@@ -701,6 +800,51 @@ def _start_round(rec: dict[str, Any], reasons: list[str], resume: bool) -> bool:
         _running[agent_id] = time.monotonic()
         log_event("engine", "akinakes_agent_round_started", agent_id=agent_id, round=rec["round"], reasons=reasons, resume=resume)
     return bool(delivered)
+
+
+def _mid_round_prompt(messages: list[dict[str, Any]]) -> str:
+    inbox = "\n".join(f"- [{m.get('kind')}] from {m.get('from')} (chain {m.get('chain')}): {m.get('text')}" for m in messages)
+    return (f"[Agent bus] New messages for you, arrived while you work (they stand over what you were doing):\n{inbox}\n"
+            "Take them into account now: a correction changes the work from this point; a question is answered with agent_send.")
+
+
+def _deliver_to_running_round(rec: dict[str, Any]) -> None:
+    """Messages for an agent whose round is under way go into that round now (plan 1e: the cancel of 29.12 23:27 waited for
+    the next round). A cancel from Caroline (kind CANCEL_KIND) cuts the round off at once: nothing of it
+    is judged or carried on; the next round reads the cancel."""
+    agent_id = rec["id"]
+    uid = uid_of(agent_id)
+    if not agent_bus.pending(uid):
+        return
+    session = pseudo_tab.activity_session(agent_id)
+    if session is None:
+        return       # still starting, or gone: the next tick sees
+    messages = agent_bus.poll(uid)
+    if not messages:
+        return
+    for m in messages:
+        append_journal(agent_id, f"Message from {m.get('from')} (chain {m.get('chain')}) during round {rec['round']}: {m.get('text')}")
+    if any(m.get("kind") == CANCEL_KIND for m in messages):
+        kill_activity(agent_id)
+        with _lock:
+            fresh = load(agent_id)
+            if fresh is not None:
+                fresh["progress"]["inRound"] = False
+                fresh["lastRoundEndIso"] = _iso()
+                fresh["carried"] = list(fresh.get("carried") or []) + messages
+                save(fresh)
+        observe(agent_id, "round", f"round {rec['round']} cancelled by Caroline")
+        append_journal(agent_id, f"Round {rec['round']} was cut off by a cancel from Caroline.")
+        log_event("engine", "akinakes_agent_round_cancelled", agent_id=agent_id, round=rec["round"], count=len(messages))
+        return
+    if session.inject_proactive(_mid_round_prompt(messages), suppress_narration=True):
+        log_event("engine", "akinakes_bus_into_round", agent_id=agent_id, round=rec["round"], count=len(messages))
+    else:
+        with _lock:
+            fresh = load(agent_id)
+            if fresh is not None:
+                fresh["carried"] = list(fresh.get("carried") or []) + messages
+                save(fresh)
 
 
 def on_round_result(activity_id: str, message: dict[str, Any]) -> None:
@@ -742,7 +886,7 @@ def _due(rec: dict[str, Any], now: datetime) -> tuple[list[str], bool] | None:
     if rec["progress"].get("inRound"):
         return ["resumed from the point it was at"], True
     reasons = _due_events(rec, now)
-    if agent_bus.pending(uid_of(agent_id)):
+    if agent_bus.pending(uid_of(agent_id)) or rec.get("carried"):
         reasons.append("messages on the bus")
     if reasons:
         return reasons, False
@@ -772,6 +916,9 @@ async def tick() -> None:
         else:
             _lost_ticks.pop(agent_id, None)
         try:
+            if agent_id in _running:
+                _deliver_to_running_round(rec)
+                continue
             due = _due(rec, now)
             if due:
                 _start_round(rec, *due)
@@ -898,7 +1045,8 @@ def rows() -> dict[str, Any]:
     for a in all_agents():
         spend = ledger.get(a["id"]) or {}
         out.append({
-            "id": a["id"], "name": a["name"], "purpose": a["purpose"], "mode": a["mode"], "idleS": a["idleS"],
+            "id": a["id"], "name": a["name"], "purpose": a["purpose"], "mode": a["mode"], "minModel": a.get("minModel"), "maxModel": a.get("maxModel"),
+            "idleS": a["idleS"],
             "domains": a.get("domains") or [], "tabId": a.get("tabId"), "state": _state(a),
             "lastRoundEnd": a.get("lastRoundEndIso"), "round": a["round"], "step": a["progress"].get("step") or "",
             "bus": agent_bus.pending(uid_of(a["id"])),
@@ -928,7 +1076,8 @@ def overview() -> str:
     if stopped():
         lines.append("STOPPED: nothing runs until the owner says go on (resume_everything).")
     for a in all_agents():
-        lines.append(f"- agent {a['id']} \"{a['name']}\": {_state(a)}; model {a['mode']}; idle check every {a['idleS']} s; "
+        lines.append(f"- agent {a['id']} \"{a['name']}\": {_state(a)}; model {a['mode']}"
+                     + (f" (not below {a['minModel']})" if a.get("minModel") else "") + (f" (not above {a['maxModel']})" if a.get("maxModel") else "") + f"; idle check every {a['idleS']} s; "
                      f"fields: {', '.join(a.get('domains') or []) or '-'}; round {a['round']}; spent {spend(a['id'])}; "
                      f"purpose: {a['purpose'][:160]}")
     for r in _reminders():

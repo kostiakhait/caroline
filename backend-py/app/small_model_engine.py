@@ -1939,7 +1939,7 @@ def _build_verification_prompt(
     can_deescalate: bool = False, can_retry: bool = False, evidence: str = "", claude_attempt: bool = False,
     # edition:end
     #ic| can_deescalate: bool = False, can_retry: bool = False, evidence: str = "",
-    recent_dialogue: str = "",
+    recent_dialogue: str = "", criteria: str = "",
 ) -> str:
     """Verification only (2026-10-03): the verifier has NO tools and must not do
     any work. It checks the candidate against the mechanical facts below.
@@ -2037,6 +2037,28 @@ def _build_verification_prompt(
             "just the mailbox address, the files. (2026-10-22: asked to check a mailbox whose credentials were already "
             "saved, the reply asked which credentials to use, with no tool ever called.)"
         )
+    # edition:cut claude model ladder
+    if claude_attempt:
+        # Plan 1e (the Harrier case, 2026-12-29): the checker pushed an agent twenty times to "wait for ALL-DONE, the
+        # checks, sha256, the report" and never once asked whether the model looked like the aircraft; after the work was
+        # cancelled it pushed it on twice more.
+        parts.append(
+            "Messages that came in while the work was under way are part of the request above (they follow the first "
+            "one); a later message stands over an earlier one. When one of them cancels, stops or replaces the work, the "
+            "cancelled work is NOT unfinished: never ask for it to be continued or completed -- judge only what the latest "
+            "messages ask for."
+        )
+    if criteria:
+        parts.append(
+            "ACCEPTANCE CRITERIA of this work (from its purpose, description, conditions of work and the owner's corrections):\n"
+            + criteria + "\n"
+            "Finished means: each criterion that applies to what was done is checked, and the real tool calls above show "
+            "it was met (for example, a likeness to an original is shown by a comparison that was made and looked at). A "
+            "closed pipeline, a written report, checksums, a passed build or the assistant's own list of defects is NOT by "
+            "itself proof that the criteria are met. When a criterion is not shown met, the work is not finished: name "
+            "that criterion."
+        )
+    # edition:end
     if recent_dialogue:
         parts.append(
             "RECENT DIALOGUE -- the exact record of what the person wrote and was actually shown, oldest first "
@@ -2420,7 +2442,7 @@ CLAUDE_ATTEMPT_VERDICT_TIMEOUT_S = 60.0
 
 async def verify_claude_attempt(
     user_text: str, candidate_text: str, trace: list[str], can_escalate: bool, tab_id: str, recent_dialogue: str = "",
-    model: str | None = None, can_retry: bool = False,
+    model: str | None = None, can_retry: bool = False, criteria: str = "",
 ) -> tuple[str, str]:
     """The same verifier a cascade tier's answer goes through (run_verifier/verify_candidate in
     run_small_model_turn), asked about one attempt of a Claude tab's model ladder
@@ -2431,13 +2453,13 @@ async def verify_claude_attempt(
     falls back to its candidate. The reply is never rewritten here; a correction found by the
     verifier is a reason to escalate, not text to send."""
     action, note, _certain = await verify_claude_attempt_certain(
-        user_text, candidate_text, trace, can_escalate, tab_id, recent_dialogue, model, can_retry)
+        user_text, candidate_text, trace, can_escalate, tab_id, recent_dialogue, model, can_retry, criteria)
     return action, note
 
 
 async def verify_claude_attempt_certain(
     user_text: str, candidate_text: str, trace: list[str], can_escalate: bool, tab_id: str, recent_dialogue: str = "",
-    model: str | None = None, can_retry: bool = False,
+    model: str | None = None, can_retry: bool = False, criteria: str = "",
 ) -> tuple[str, str, bool]:
     """verify_claude_attempt, and whether the verifier itself said the work is finished (True only for its explicit OK:
     no key, no answer, an error, a timeout or an unreadable reply are "done" too, but nobody judged the work done). What
@@ -2454,7 +2476,7 @@ async def verify_claude_attempt_certain(
             {"role": "assistant", "content": candidate_text or "(no answer was produced)"},
             {"role": "user", "content": _build_verification_prompt(
                 tracker, candidate_text, can_escalate, trace, False, can_retry, "", claude_attempt=True,
-                recent_dialogue=recent_dialogue,
+                recent_dialogue=recent_dialogue, criteria=criteria,
             )},
         ]
 

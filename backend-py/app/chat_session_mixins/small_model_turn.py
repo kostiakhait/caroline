@@ -67,7 +67,7 @@ class SmallModelTurnMixin:
             self.last_real_user_question = text
             # Per explicit instruction (2026-10-11): same re-check as the SDK
             # path's own submit() -- see that call site's comment for why.
-            asyncio.ensure_future(self._check_permission_guard())
+            asyncio.ensure_future(self._check_permission_guard(on_user_message=True))
             refresh_language_in_background(self.last_saved_session_id, self.tab_id)
             save_pending_turn(self.workspace_dir, self.tab_id, text, [])
 
@@ -208,7 +208,14 @@ class SmallModelTurnMixin:
                         self._fast_lane_declined_to_engine(text, is_voice)
                         return
 
-                block = lookup.result() if fast_only else await memory_block(text, recent_dialogue_lines[-6:], self.tab_id)
+                if fast_only:
+                    block = lookup.result()
+                else:
+                    remark = self._memory_search_remark()
+                    try:
+                        block = await memory_block(text, recent_dialogue_lines[-6:], self.tab_id, on_search=remark.start)
+                    finally:
+                        await remark.finish()
                 if block:
                     text = f"{text}\n\n{block}"
                 self._queue_split_parts()

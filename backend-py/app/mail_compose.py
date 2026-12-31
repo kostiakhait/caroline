@@ -24,7 +24,7 @@ from fastapi.responses import JSONResponse
 
 from app.email_thread import html_to_text
 from app.logging_setup import log_event
-from app import mail_news
+from app import mail_cache, mail_news
 from app.mail_api import _creds, _fail, _server, _state, router
 from app.plugins import email_plugin
 from app.workspace_dir import WORKSPACE_DIR
@@ -472,6 +472,7 @@ async def _move_in_mailbox(letter: str, to: str) -> str:
         if not target:
             raise ValueError("this mailbox has no such folder")
         await _server("email:moveMessage", creds, folder=folder, uid=number, destFolder=target)
+    mail_cache.drop([letter])
     return account
 
 
@@ -549,6 +550,11 @@ async def bulk(request: Request) -> Any:
                     await _server("email:moveMessage", creds, folder=folder, **target, destFolder=dest)
             else:
                 raise ValueError("unknown action")
+        ids = [str(x) for x in body["letters"]]
+        if action in ("seen", "unseen"):
+            mail_cache.mark(ids, action == "seen")
+        else:
+            mail_cache.drop(ids)
         _refresh_behind(*touched)
     except Exception as exc:  # noqa: BLE001
         return _fail(exc)
@@ -577,6 +583,7 @@ async def transfer(request: Request) -> Any:
             await _server("email:upload", await _creds(account), folder=target, content=base64.b64encode(raw).decode("ascii"))
             number = int(uid) if str(uid).isdigit() else uid
             await _server("email:deleteMessage", await _creds(source), folder=folder, uid=number)
+            mail_cache.drop([body["letter"]])
         _refresh_behind(source, account)
     except Exception as exc:  # noqa: BLE001
         return _fail(exc)

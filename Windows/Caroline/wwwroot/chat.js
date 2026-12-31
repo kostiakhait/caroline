@@ -13,6 +13,46 @@
   // other's chat history.
   const tabId = new URLSearchParams(location.search).get("tab") || "1";
 
+  // Her settings in a browser tab of their own (the owner, 2026-12-30: «отдельную вкладку с настройками Кэролайн, а не поверх
+  // ее панели»): in RoCat the gear opens chat.html?view=settings&tab=settings in a tab, where only the settings are shown and
+  // the backend makes no chat session for it (main.py SETTINGS_TAB_ID). The browser's own parts of her panel (the sign-in
+  // form, the payment window, the global keys) are the panel host's, which this tab has not: the sign-in form is this page's
+  // own, a payment opens here, and a change of the keys goes to her panel over a channel of the origin.
+  const SETTINGS_VIEW = new URLSearchParams(location.search).get("view") === "settings";
+  const IN_ROCAT = location.protocol === "chrome:";
+  const settingsChannel = IN_ROCAT && typeof BroadcastChannel === "function" ? new BroadcastChannel("caroline-settings") : null;
+  if (SETTINGS_VIEW) {
+    const listeners = [];
+    const toPage = (msg) => listeners.slice().forEach((f) => f({ data: msg }));
+    window.chrome = window.chrome || {};
+    window.chrome.webview = {
+      postMessage(m) {
+        if (!m) return;
+        if (m.type === "open_payment" && /^https:\/\//.test(m.checkoutUrl || "")) {
+          window.open(m.checkoutUrl, "_blank", "noopener");
+          window.addEventListener("focus", function once() {
+            window.removeEventListener("focus", once);
+            toPage({ type: "payment_result" });
+          });
+        } else if (m.type === "open_login") {
+          window.carolineSettingsLogin(m, (answer) => toPage({ type: "login_result", requestId: m.requestId, ...answer }));
+        } else if (m.type === "hotkeys_changed" && settingsChannel) {
+          settingsChannel.postMessage({ type: "hotkeys_changed" });
+        }
+        // everything else (the tab strip, lamps, voice, viewers) is a chat window's, not this one's
+      },
+      addEventListener(t, f) { if (t === "message") listeners.push(f); },
+      removeEventListener(t, f) { const i = listeners.indexOf(f); if (i >= 0) listeners.splice(i, 1); },
+    };
+    document.title = "Caroline — Settings";
+    document.body.classList.add("settings-view");
+  } else if (settingsChannel && window.chrome?.webview) {
+    // a chat window of her panel passes what the settings tab changed to the panel host
+    settingsChannel.addEventListener("message", (e) => {
+      if (e.data && e.data.type === "hotkeys_changed") window.chrome.webview.postMessage({ type: "hotkeys_changed" });
+    });
+  }
+
   // Bug fix (2026-09-10): confirmed live -- chat.js's own console.log/error
   // never reached caroline.log at all (browser-console only, invisible
   // without live DevTools access), which made a real Visual Mode failure
@@ -190,9 +230,8 @@
     for (const item of items) {
       const row = document.createElement("div");
       row.style.cssText = "display:flex;gap:8px;align-items:flex-start;margin:4px 0";
-      const text = document.createElement("span");
+      const text = longText(item.text);
       text.style.flex = "1";
-      text.textContent = item.text;
       const remove = document.createElement("button");
       remove.className = "secondary";
       remove.textContent = "Remove";
@@ -200,6 +239,22 @@
       row.append(text, remove);
       list.append(row);
     }
+  }
+  // A long text of the settings (a standing rule, an agent's task) in a text field of a few lines that scrolls, so a long
+  // one does not push everything below it far down (the owner, 2026-12-30); a short one stays plain text.
+  function longText(value) {
+    const text = String(value || "");
+    if (text.length <= 140 && !text.includes("\n")) {
+      const span = document.createElement("span");
+      span.textContent = text;
+      return span;
+    }
+    const box = document.createElement("textarea");
+    box.className = "settings-longtext";
+    box.readOnly = true;
+    box.rows = 3;
+    box.value = text;
+    return box;
   }
   function renderNotificationModes(policy) {
     const box = document.getElementById("notificationModes");
@@ -453,8 +508,26 @@
   }
 
 
+  let stuckToEnd = true;   // the chat stands at its end (see below)
   function scrollToEnd() {
     messagesEl.scrollTop = messagesEl.scrollHeight;
+    stuckToEnd = true;
+  }
+
+  // A tab opened again stands at its end (the owner, 2026-12-30). RoCat's tab strip hides the other tabs' frames (display:none):
+  // a hidden chat has no size, so the scrolls of what came while it was hidden did nothing, and it came back where it was.
+  // A picture or a video that finishes loading after its bubble was scrolled to keeps a chat that stood at its end there.
+  messagesEl.addEventListener("scroll", () => {
+    stuckToEnd = messagesEl.scrollHeight - messagesEl.scrollTop - messagesEl.clientHeight < 40;
+  });
+  let shownHeight = messagesEl.clientHeight;
+  new ResizeObserver(() => {
+    const h = messagesEl.clientHeight;
+    if (h > 0 && shownHeight === 0) scrollToEnd();
+    shownHeight = h;
+  }).observe(messagesEl);
+  for (const kind of ["load", "loadedmetadata"]) {
+    messagesEl.addEventListener(kind, () => { if (stuckToEnd) scrollToEnd(); }, true);
   }
 
   // Persists the *displayed* transcript across app restarts, in this
@@ -633,7 +706,7 @@
   // handler below) -- sendControl needs an open WS, which isn't ready yet
   // at replayTranscript()'s own call time (before connect()), and this
   // also stops a reconnect from re-requesting it every time.
-  let historyRequested = false;
+  let historyRequested = SETTINGS_VIEW;   // the settings tab has no conversation
 
   // Inside a browser (chrome:// or ferret://) the page is made again while Caroline keeps running: saying the conversation was
   // "restored" reads as if she had been restarted. Only her own window says it, where a new page does mean a new start.
@@ -711,6 +784,14 @@
 
   function attrValue(text) {
     return attrEscape(unescapeHtml(text));
+  }
+
+  // "image" or "video" for a file the chat can show by itself, by its extension; "" for any other.
+  function mediaKind(path) {
+    const ext = (String(path).split(/[\\/]/).pop() || "").match(/\.([A-Za-z0-9]{1,5})$/)?.[1]?.toLowerCase() || "";
+    if (["png", "jpg", "jpeg", "gif", "webp", "bmp", "svg", "avif", "ico"].includes(ext)) return "image";
+    if (["mp4", "m4v", "webm", "ogv", "mov", "mkv"].includes(ext)) return "video";
+    return "";
   }
 
   // A malformed %-escape stays as it was written instead of throwing.
@@ -812,7 +893,15 @@
       if (/[\\/]$/.test(raw) || !/\.[A-Za-z0-9]{1,8}$/.test(raw.split(/[\\/]/).pop() || "")) {
         return stash(`<span class="file-ref"><a href="${href}" class="doc-link" data-path="${p}" data-folder="1">📁 ${label}</a></span>`);
       }
-      return stash(`<span class="file-ref"><a href="${href}" class="doc-link" data-path="${p}">📄 ${label}</a> <a href="${href}" class="file-download" data-path="${p}" title="Download">⬇</a></span>`);
+      // A picture or a video is shown in the chat itself, under its link (2026-12-29); where her HTTP is not reachable
+      // (the editor) there is nothing to show it from, the link stays.
+      const kind = mediaKind(raw);
+      const src = kind && !window.carolineDownloadOnly
+        ? attrEscape(`http://127.0.0.1:${port}/api/local-file?path=${encodeURIComponent(raw)}`) : "";
+      const preview = !src ? ""
+        : kind === "image" ? `<img class="chat-photo file-preview" data-path="${p}" alt="${attrValue(label)}" title="${attrValue(label)}" src="${src}" />`
+        : `<video class="chat-photo file-preview" data-path="${p}" controls preload="metadata" src="${src}"></video>`;
+      return stash(`<span class="file-ref"><a href="${href}" class="doc-link" data-path="${p}">${kind === "image" ? "🖼️" : kind === "video" ? "🎬" : "📄"} ${label}</a> <a href="${href}" class="file-download" data-path="${p}" title="Download">⬇</a>${preview}</span>`);
     };
     html = html.replace(/\[([^\]]+)\]\(&lt;file:\/\/\/(.+?)&gt;\)/g, (_, label, path) => fileLink(label, path));
     html = html.replace(/\[([^\]]+)\]\(file:\/\/\/([^\s)"']+)\)/g, (_, label, path) => fileLink(label, path));
@@ -1046,7 +1135,7 @@
       img.alt = a.name;
       img.title = a.name;
       img.src = `data:${mime};base64,${a.dataBase64}`;
-      img.addEventListener("click", () => window.open(img.src, "_blank"));
+      img.addEventListener("click", () => window.open(img.src, "_blank", "noopener"));
       return img;
     }
     if (a.dataBase64 && mime.startsWith("video/")) {
@@ -1776,7 +1865,8 @@
       // state" batch never went out -- see refreshSettingsPanel's own
       // comment. Self-heal on every successful (re)connect instead of
       // requiring the user to notice and manually close/reopen the panel.
-      if (settingsOverlay.classList.contains("open")) refreshSettingsPanel();
+      if (SETTINGS_VIEW) openSettings();
+      else if (settingsOverlay.classList.contains("open")) refreshSettingsPanel();
       // See replayTranscript()/history.ts: an empty localStorage transcript
       // doesn't necessarily mean no history exists -- it might just be a
       // fresh origin (e.g. after the file:// -> https://caroline.local
@@ -2455,7 +2545,31 @@
     }
   }
 
+  // A preview the browser cannot show (a codec it lacks, a file gone) leaves only the link.
+  messagesEl.addEventListener("error", (e) => {
+    if (e.target.classList?.contains("file-preview")) e.target.remove();
+  }, true);
+
   messagesEl.addEventListener("click", (e) => {
+    // In RoCat (chrome://caroline) a picture or a video opens in a tab of the browser itself, not in an app of the
+    // system: a window the page opens becomes a tab of the window the chat stands in.
+    const media = e.target.closest(".doc-link, img.file-preview");
+    if (media && location.protocol === "chrome:" && !e.target.closest(".file-download")
+        && !media.dataset.folder && mediaKind(media.dataset.path || "")) {
+      e.preventDefault();
+      // noopener (2026-12-30): a window opened with its opener is made in the opener's process, and while her Playwright is attached
+      // to the browser a new page waits for it: the whole of chrome://caroline (her panel, her agents, the mail) stood still
+      window.open(`http://127.0.0.1:${port}/api/local-file?path=${encodeURIComponent(media.dataset.path)}`, "_blank", "noopener");
+      return;
+    }
+    if (e.target.closest("video.file-preview")) return;   // its own controls
+    const preview = e.target.closest("img.file-preview");
+    if (preview) {
+      e.preventDefault();
+      if (window.carolineDownloadOnly) downloadBackendFile(preview.dataset.path);
+      else sendControl("open_file", { path: preview.dataset.path });
+      return;
+    }
     const hostLink = e.target.closest(".host-download");
     if (hostLink) {
       e.preventDefault();
@@ -2688,14 +2802,84 @@
     authLoginOutput.style.display = "none";
     // edition:end
     refreshSettingsPanel();
-    // "I have my own Claude / OpenAI account" in the sign-in modal lands on that provider's block.
+    buildSettingsTabs();
+    // "I have my own Claude / OpenAI account" in the sign-in modal lands on that provider's block; the agents chip on the
+    // reminders, a top-up on the billing block.
     if (typeof section === "string" && section) {
-      const want = section.toLowerCase();
+      const want = { agents: "reminders", topup: "account" }[section.toLowerCase()] || section.toLowerCase();
       const heading = Array.from(settingsOverlay.querySelectorAll("h4"))
         .find((h) => h.textContent.trim().toLowerCase().startsWith(want));
+      const place = heading && heading.closest(".settings-section");
+      if (place && place.dataset.tab) showSettingsTab(place.dataset.tab);
       if (heading) heading.scrollIntoView({ block: "start" });
     }
   }
+
+  // The settings are laid out on tabs (the owner, 2026-12-30: «разложить настройки по табам»): every section names its tab
+  // (data-tab in chat.html); a tab with no section in this edition is not shown. The last tab chosen opens next time.
+  const SETTINGS_TABS = [["general", "General"], ["voice", "Voice"], ["rules", "Rules"], ["reminders", "Reminders"],
+    ["accounts", "Accounts"], ["models", "Models"], ["advanced", "Advanced"]];
+  const settingsTabsNav = document.getElementById("settingsTabs");
+  const settingsPanel = settingsOverlay.querySelector(".settings-panel");
+  const settingsSections = () => Array.from(settingsOverlay.querySelectorAll(".settings-section[data-tab]"));
+  function buildSettingsTabs() {
+    if (settingsTabsNav.childElementCount) return;
+    const present = new Set(settingsSections().map((s) => s.dataset.tab));
+    for (const [key, label] of SETTINGS_TABS) {
+      if (!present.has(key)) continue;
+      const b = document.createElement("button");
+      b.type = "button";
+      b.className = "settings-tab";
+      b.dataset.tab = key;
+      b.textContent = label;
+      b.addEventListener("click", () => showSettingsTab(key));
+      settingsTabsNav.append(b);
+    }
+    let kept = "";
+    try { kept = localStorage.getItem("caroline:settings:tab") || ""; } catch { /* no storage: the first tab */ }
+    showSettingsTab(kept);
+  }
+  function showSettingsTab(key) {
+    const sections = settingsSections();
+    if (!sections.some((s) => s.dataset.tab === key)) key = sections.length ? sections[0].dataset.tab : "";
+    for (const s of sections) s.classList.toggle("settings-off", s.dataset.tab !== key);
+    for (const b of settingsTabsNav.children) b.classList.toggle("on", b.dataset.tab === key);
+    try { localStorage.setItem("caroline:settings:tab", key); } catch { /* no storage */ }
+    settingsPanel.scrollTop = 0;
+  }
+
+  // The gear, the agents chip and a top-up: in RoCat the settings tab (one tab, taken again when open), elsewhere the panel.
+  function showSettings(section) {
+    if (IN_ROCAT && !SETTINGS_VIEW) {
+      const q = `view=settings&tab=settings&port=${encodeURIComponent(port)}${typeof section === "string" && section ? `&section=${encodeURIComponent(section)}` : ""}`;
+      window.open(`chat.html?${q}`, "caroline-settings");
+      return;
+    }
+    openSettings(section);
+  }
+
+  // The settings tab's own sign-in form (see SETTINGS_VIEW at the top): the answer goes where the panel host's would.
+  const settingsLoginOverlay = document.getElementById("settingsLoginOverlay");
+  let settingsLoginAnswer = null;
+  window.carolineSettingsLogin = (m, answer) => {
+    settingsLoginAnswer = answer;
+    document.getElementById("settingsLoginError").textContent = m.error || "";
+    settingsLoginOverlay.classList.add("open");
+    document.getElementById("settingsLoginEmail").focus();
+  };
+  function finishSettingsLogin(cancelled) {
+    const answer = settingsLoginAnswer;
+    settingsLoginAnswer = null;
+    settingsLoginOverlay.classList.remove("open");
+    const password = document.getElementById("settingsLoginPassword");
+    if (answer) {
+      answer({ cancelled, email: document.getElementById("settingsLoginEmail").value, password: password.value,
+        isRegister: document.getElementById("settingsLoginRegister").checked });
+    }
+    password.value = "";
+  }
+  document.getElementById("settingsLoginForm").addEventListener("submit", (e) => { e.preventDefault(); finishSettingsLogin(false); });
+  document.getElementById("settingsLoginCancelBtn").addEventListener("click", () => finishSettingsLogin(true));
 
   // Reminders and agents (backend app/akinakes_agents.py): the list with spend; a reminder is deleted here, an agent is
   // handled on its own page (agents.html, Akinakes Agents in Cat Tools); Stop everything.
@@ -2748,7 +2932,9 @@
       box.style.marginLeft = `${(row.depth || 0) * 16}px`;
       const title = document.createElement("div");
       title.className = "agents-title";
-      title.textContent = `${row.kind === "agent" ? "Agent" : "Reminder"}: ${row.title}`;
+      const kind = document.createElement("span");
+      kind.textContent = `${row.kind === "agent" ? "Agent" : "Reminder"}: `;
+      title.append(kind, longText(row.title));
       const meta = document.createElement("div");
       meta.className = "agents-meta";
       meta.textContent = [agentsWhen(row), `spent ${agentsSpend(row.spend)}`, row.step ? `at: ${row.step}` : ""].filter(Boolean).join(" · ");
@@ -2782,14 +2968,14 @@
   }
 
   function openAgentsPage(id) {
-    window.open(`agents.html?port=${encodeURIComponent(port)}${id ? `#${encodeURIComponent(id)}` : ""}`, "_blank");
+    window.open(`agents.html?port=${encodeURIComponent(port)}${id ? `#${encodeURIComponent(id)}` : ""}`, "_blank", "noopener");
   }
   document.getElementById("agentsPageBtn").addEventListener("click", () => openAgentsPage());
   agentsStopAllBtn.addEventListener("click", () => sendControl("stop_everything"));
   agentsResumeBtn.addEventListener("click", () => sendControl("resume_everything"));
   agentsRefreshBtn.addEventListener("click", () => sendControl("agents_get"));
   // A host that does not use her settings panel (the Ferret constructor) shows the list itself.
-  agentsChip.addEventListener("click", () => (window.carolineAgentsHost ? window.carolineAgentsHost() : openSettings("agents")));
+  agentsChip.addEventListener("click", () => (window.carolineAgentsHost ? window.carolineAgentsHost() : showSettings("agents")));
   // The status bar's chip stays current without the panel open.
   setInterval(() => {
     if (ws && ws.readyState === WebSocket.OPEN) sendControl("agents_get");
@@ -2837,7 +3023,11 @@
     });
   }
   function showTopUpForm() {
-    openSettings();
+    if (IN_ROCAT && !SETTINGS_VIEW) {
+      showSettings("topup");
+      return;
+    }
+    openSettings("topup");
     swTopUpForm.style.display = "";
     swTopUpForm.scrollIntoView({ block: "center" });
   }
@@ -2875,14 +3065,30 @@
   });
 
   function closeSettings() {
+    if (SETTINGS_VIEW) {
+      window.close();   // the settings tab: closing it is the way back to her panel
+      return;
+    }
     settingsOverlay.classList.remove("open");
   }
 
-  settingsBtn.addEventListener("click", openSettings);
+  settingsBtn.addEventListener("click", () => showSettings());
   closeSettingsBtn.addEventListener("click", closeSettings);
   settingsOverlay.addEventListener("click", (e) => {
     if (e.target === settingsOverlay) closeSettings();
   });
+  if (SETTINGS_VIEW) {
+    settingsOverlay.classList.add("open");
+    buildSettingsTabs();
+    const asked = new URLSearchParams(location.search).get("section");
+    if (asked) {
+      const want = { agents: "reminders", topup: "account" }[asked.toLowerCase()] || asked.toLowerCase();
+      const heading = Array.from(settingsOverlay.querySelectorAll("h4")).find((h) => h.textContent.trim().toLowerCase().startsWith(want));
+      const place = heading && heading.closest(".settings-section");
+      if (place) showSettingsTab(place.dataset.tab);
+      if (asked.toLowerCase() === "topup") document.getElementById("swTopUpForm").style.display = "";
+    }
+  }
 
   // Bug fix (2026-09-17), per explicit instruction ("подтверждение
   // стилизованной модалкой"): the confirm modal is the ONLY thing that can

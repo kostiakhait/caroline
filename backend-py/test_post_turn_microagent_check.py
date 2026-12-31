@@ -16,6 +16,9 @@ class Tab(WatchdogMixin):
         self._held_user_messages, self.last_real_user_question = [], "task"
         self.injected = []
 
+    def inject_own_note(self, text, *a, **k):   # her own notes (2026-12-29): the same, without the guard
+        return self.inject_proactive(text)
+
     def inject_proactive(self, text, *a, **k):
         self.injected.append(text)
         return True

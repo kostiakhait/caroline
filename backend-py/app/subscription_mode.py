@@ -92,6 +92,34 @@ def get_own_anthropic_api_key(workspace_dir: str) -> str | None:
     return key.strip() if isinstance(key, str) and key.strip() else None
 
 
+def _key_mark(key: str) -> str:
+    import hashlib
+
+    return hashlib.sha256(key.encode("utf-8")).hexdigest()
+
+
+def usable_own_anthropic_api_key(workspace_dir: str) -> str | None:
+    """The pasted key, unless the provider already rejected it (2026-12-30, live: an invalid key, picked whenever the
+    subscription check failed for a moment, was sent again every 90 s all day -- 443 refusals). Saving a key in Settings
+    (set_own_anthropic_api_key) lifts the mark."""
+    settings = _load_settings(workspace_dir)
+    key = get_own_anthropic_api_key(workspace_dir)
+    if key and settings.get("ownAnthropicApiKeyRejected") == _key_mark(key):
+        return None
+    return key
+
+
+def mark_own_anthropic_api_key_rejected(workspace_dir: str, key: str) -> None:
+    """The provider answered authentication_failed to this key: it is not used again until a key is saved anew."""
+    settings = _load_settings(workspace_dir)
+    if settings.get("ownAnthropicApiKey", "").strip() != key or settings.get("ownAnthropicApiKeyRejected") == _key_mark(key):
+        return
+    settings["ownAnthropicApiKeyRejected"] = _key_mark(key)
+    path = _settings_path(workspace_dir)
+    path.write_text(json.dumps(settings, indent=2) + "\n", encoding="utf-8")
+    log_event("engine", "own_anthropic_key_rejected_marked")
+
+
 def set_own_anthropic_api_key(workspace_dir: str, key: str | None) -> None:
     settings = _load_settings(workspace_dir)
     trimmed = key.strip() if key else None
@@ -99,6 +127,7 @@ def set_own_anthropic_api_key(workspace_dir: str, key: str | None) -> None:
         settings["ownAnthropicApiKey"] = trimmed
     else:
         settings.pop("ownAnthropicApiKey", None)
+    settings.pop("ownAnthropicApiKeyRejected", None)  # saved on purpose: tried again
     path = _settings_path(workspace_dir)
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_text(json.dumps(settings, indent=2) + "\n", encoding="utf-8")
@@ -190,13 +219,29 @@ async def _has_own_anthropic_oauth(cwd: str) -> bool:
     machine-wide, one cache serves every caller."""
     try:
         r = await get_claude_auth_status()
-        if r.get("code") != 0:
-            return False
-        status = json.loads(r.get("stdout") or "{}")
-        return status.get("loggedIn") is True
+        if r.get("code") == 0 and json.loads(r.get("stdout") or "{}").get("loggedIn") is True:
+            return True
     except Exception as exc:
         log_event("engine", "has_own_anthropic_oauth_failed", error=str(exc))
+    # A failed or negative `claude auth status` is not the end of the subscription (2026-12-30, live: four times a day
+    # it said "not logged in" while the access token had expired and was about to be refreshed -- 141 sessions went to
+    # a bad pasted key instead). The sign-in stored in her Claude home with its refresh token is the subscription: the
+    # CLI refreshes the token itself on the next request. A sign-out removes it.
+    if _stored_subscription_login(cwd):
+        log_event("engine", "own_anthropic_oauth_from_stored_login")
+        return True
+    return False
+
+
+def _stored_subscription_login(workspace_dir: str) -> bool:
+    from app.claude_home import claude_config_dir
+
+    try:
+        stored = json.loads((claude_config_dir(workspace_dir) / ".credentials.json").read_text(encoding="utf-8"))
+    except (OSError, ValueError):
         return False
+    oauth = stored.get("claudeAiOauth") if isinstance(stored, dict) else None
+    return isinstance(oauth, dict) and bool(oauth.get("refreshToken"))
 
 
 async def chat_mode_eligible(workspace_dir: str, tab_id: str) -> bool:
@@ -226,7 +271,7 @@ async def resolve_mode(workspace_dir: str, tab_id: str) -> ResolvedMode:
     sw_logged_in = load_credentials() is not None
     if await _has_own_anthropic_oauth(workspace_dir):
         return ResolvedMode("own-anthropic-oauth", sw_logged_in)
-    if get_own_anthropic_api_key(workspace_dir):
+    if usable_own_anthropic_api_key(workspace_dir):
         return ResolvedMode("own-anthropic-key", sw_logged_in)
     return ResolvedMode("none", sw_logged_in)
 
@@ -239,7 +284,7 @@ async def build_options_env(workspace_dir: str, mode: ResolvedMode) -> dict[str,
     of this. own-anthropic-oauth needs nothing (the CLI's own stored
     login is used) -> returns None."""
     if mode.chat_source == "own-anthropic-key":
-        key = get_own_anthropic_api_key(workspace_dir)
+        key = usable_own_anthropic_api_key(workspace_dir)
         if not key:
             return None  # race: setting was cleared between resolve_mode() and here
         return {**os.environ, "ANTHROPIC_API_KEY": key}

@@ -17,7 +17,7 @@ from typing import Any
 from fastapi import APIRouter, Request
 from fastapi.responses import JSONResponse
 
-from app import mail_reports
+from app import mail_cache, mail_reports
 from app.logging_setup import log_event
 from app.plugins import contacts_plugin, email_credentials, email_plugin
 from app.workspace_dir import WORKSPACE_DIR
@@ -40,6 +40,20 @@ ACCOUNT_WAIT_S = 25   # how long one mailbox may take to give its folders and co
 
 _state: dict[str, Any] = {"at": 0.0, "version": 0, "accounts": [], "counts": {}, "problems": {}}
 _refreshing: asyncio.Task[None] | None = None
+
+
+def _load_kept() -> None:
+    """The mailboxes as they were last read, from this computer: the page shows them at once after a restart and they are
+    read again behind it. They count as old ("at" a minute and more ago), never as nothing known."""
+    kept = mail_cache.get_state()
+    if kept and kept.get("counts"):
+        _state.update(accounts=list(kept.get("accounts") or []), counts=dict(kept["counts"]),
+                      problems=dict(kept.get("problems") or {}), at=time.monotonic() - FRESH_S - 1)
+        if kept.get("vault"):
+            _state["vault"] = list(kept["vault"])
+
+
+_load_kept()
 
 
 def _hidden_path() -> Path:
@@ -210,6 +224,14 @@ async def _refresh() -> None:
     if (accounts, counts, problems) != (_state["accounts"], _state["counts"], _state["problems"]):
         _state["version"] += 1
     _state.update(accounts=accounts, counts=counts, problems=problems, at=time.monotonic(), loading=None)
+    _keep_state()
+
+
+def _keep_state() -> None:
+    try:
+        mail_cache.put_state(_state)
+    except OSError as exc:
+        log_event("engine", "mail_cache_write_failed", error=str(exc)[:200])
 
 
 def _refresh_in_background() -> asyncio.Task[None]:
@@ -220,8 +242,13 @@ def _refresh_in_background() -> asyncio.Task[None]:
 
 
 async def _fresh() -> None:
-    if not _state["at"] or time.monotonic() - _state["at"] > FRESH_S:
+    """Nothing known (or a mailbox just added or removed): waited for. Only old: answered from what is known, read again behind it
+    (the version grows when something changed, and the page asks for what is new). No mailbox, or only mailboxes with trouble, is
+    known too: the page is not held for a whole refresh at every request."""
+    if not _state["at"]:
         await asyncio.shield(_refresh_in_background())
+    elif time.monotonic() - _state["at"] > FRESH_S:
+        _refresh_in_background()
 
 
 def _inbox_unread(data: dict[str, Any]) -> int:
@@ -278,6 +305,50 @@ async def status() -> Any:
             "unread": sum(_inbox_unread(d) for d in _state["counts"].values()), **mail_compose.outbox_counts()}
 
 
+@router.post("/check")
+async def check(request: Request) -> Any:
+    """{"account"?}: the page's "check the mail now" -- one mailbox or all of them read from their servers now, answered when
+    that is done; the page then asks for the letters that came."""
+    try:
+        raw = await request.body()
+        account = str((json.loads(raw) if raw else {}).get("account") or "").lower()
+        if account:
+            await _check_one(account)
+        else:
+            await asyncio.shield(_refresh_in_background())
+    except Exception as exc:  # noqa: BLE001
+        return _fail(exc)
+    return {"ok": True, "version": _state["version"], "problem": _state["problems"].get(account) if account else None}
+
+
+async def _check_one(address: str) -> None:
+    """One mailbox's folders and counts now, its news told as the whole refresh tells them; its trouble shown beside it."""
+    if address not in _state["accounts"]:
+        raise ValueError("No such mailbox")
+    before = _state["counts"].get(address)
+    try:
+        data = await retrying(lambda: _look_one(address), address)
+    except Exception as exc:  # noqa: BLE001
+        problem = str(exc)[:200] or "The mail server did not answer in time"
+        if _state["problems"].get(address) != problem:
+            _state["problems"][address] = problem
+            _state["version"] += 1
+        raise
+    try:
+        await mail_news.look(address, data, before)
+    except Exception as exc:  # noqa: BLE001 -- notifications never stop the page
+        log_event("engine", "mail_news_failed", address=address, error=str(exc)[:200])
+    if data != before or address in _state["problems"]:
+        _state["counts"][address] = data
+        _state["problems"].pop(address, None)
+        _state["version"] += 1
+    _keep_state()
+
+
+async def _look_one(address: str) -> dict[str, Any]:
+    return await asyncio.wait_for(_server("email:listFolders", await _creds(address), counts=True), ACCOUNT_WAIT_S)
+
+
 @router.get("/accounts")
 async def accounts() -> Any:
     try:
@@ -329,9 +400,14 @@ async def folders() -> Any:
 @router.post("/letters")
 async def letters(request: Request) -> Any:
     """{"query": {account, folder, words, limit, cursor}} -> {"letters", "cursor"}. No account: every inbox together.
-    "cursor" ({account: uid}) is empty on the first page and asks for the next one when sent back."""
+    "cursor" ({account: uid}) is empty on the first page and asks for the next one when sent back.
+    {"cached": true}: the first page as it was last read, from this computer, without asking a server -- {"letters": null}
+    when the view was never read here (or it is a search). Every first page read from the servers is kept for that."""
     query = (await request.json()).get("query") or {}
     cursor = query.get("cursor") or {}
+    if query.get("cached"):
+        return _kept_letters(query)
+    first = not cursor and not str(query.get("words") or "").strip()
     try:
         await _fresh()
         if query.get("account"):
@@ -359,16 +435,20 @@ async def letters(request: Request) -> Any:
             if page.get("nextBeforeUid"):
                 following[account] = page["nextBeforeUid"]
             ledger = mail_reports.load(WORKSPACE_DIR)
+            mine: list[dict[str, Any]] = []
             for m in page.get("messages") or []:
                 flags = m.get("flags") or []
                 entry = ledger.get(mail_reports.key_of(account, folder, m)) or {}
-                found.append({
+                mine.append({
                     "id": _letter_id(account, folder, m.get("uid")), "from": _who(m.get("from")),
                     "subject": m.get("subject") or "", "date": _epoch(m.get("received") or m.get("date")), "snippet": m.get("preview") or "",
                     "seen": "\\Seen" in flags or email_plugin._is_pop3(creds),          # POP3 keeps no read marks
                     "important": bool(entry.get("important") and not entry.get("feedback")),
                     "address": parseaddr(m.get("from") or "")[1].lower(),
                 })
+            found.extend(mine)
+            if first:
+                _keep_list(account, folder, mine, query, page.get("nextBeforeUid"))
 
         await asyncio.gather(*(one(*p) for p in places))
         if errors and not found:
@@ -385,22 +465,65 @@ async def letters(request: Request) -> Any:
     return {"letters": found, "cursor": following}
 
 
+def _keep_list(account: str, folder: str, mine: list[dict[str, Any]], query: dict[str, Any], following: Any) -> None:
+    """A first page read from the server goes to this computer; the letters after the newest one go on top of the kept page."""
+    try:
+        if (query.get("newer") or {}).get(account):
+            mail_cache.add_to_list(account, folder, mine)
+        else:
+            mail_cache.put_list(account, folder, mine, {account: following} if following else {})
+    except OSError as exc:
+        log_event("engine", "mail_cache_write_failed", error=str(exc)[:200])
+
+
+def _kept_letters(query: dict[str, Any]) -> dict[str, Any]:
+    if query.get("cursor") or str(query.get("words") or "").strip():
+        return {"letters": None, "cursor": {}}
+    if query.get("account"):
+        places = [(str(query["account"]).lower(), query.get("folder") or "INBOX")]
+    else:
+        places = [(a, d.get("inbox") or "INBOX") for a, d in _state["counts"].items()]
+    found, following, any_kept = [], {}, False
+    for account, folder in places:
+        kept = mail_cache.get_list(account, folder)
+        if kept is None:
+            continue
+        any_kept = True
+        found.extend(kept["letters"])
+        following.update(kept.get("cursor") or {})
+    if not any_kept:
+        return {"letters": None, "cursor": {}}
+    found.sort(key=lambda m: (m.get("date") or 0, _uid_of(m.get("id") or "")), reverse=True)
+    return {"letters": found, "cursor": following, "cached": True}
+
+
 @router.post("/letter")
 async def letter(request: Request) -> Any:
+    """One letter. A letter read once is kept on this computer and given from there (a letter's text never changes on the
+    server: a uid in a folder is always the same letter)."""
     try:
-        account, folder, uid = json.loads((await request.json())["letter"])
+        letter_id = (await request.json())["letter"]
+        account, folder, uid = json.loads(letter_id)
+        kept = mail_cache.get_body(letter_id)
+        if kept is not None:
+            return kept
         m = await _server("email:getMessage", await _creds(account), folder=folder, uid=int(uid) if uid.isdigit() else uid)
     except Exception as exc:  # noqa: BLE001
         return _fail(exc)
     name, address = parseaddr(m.get("from") or "")
     asyncio.ensure_future(contacts_plugin.upsert_contacts_from_emails(
         getaddresses([m.get("from") or "", m.get("to") or "", m.get("cc") or ""]), exclude={account}))
-    return {
+    answer = {
         "id": _letter_id(account, folder, uid), "from": name or address, "address": address, "to": m.get("to") or "",
         "subject": m.get("subject") or "", "date": _epoch(m.get("date")), "html": m.get("html"), "text": m.get("text"),
         "files": [{"name": a.get("filename"), "type": a.get("contentType"), "size": a.get("size") or 0, "index": a.get("index")}
                   for a in m.get("attachments") or []],
     }
+    try:
+        mail_cache.put_body(letter_id, answer)
+    except OSError as exc:
+        log_event("engine", "mail_cache_write_failed", error=str(exc)[:200])
+    return answer
 
 
 @router.post("/mark")
@@ -412,6 +535,7 @@ async def mark(request: Request) -> Any:
         if not email_plugin._is_pop3(creds):
             await _server("email:markFlag", creds, folder=folder, uid=int(uid),
                           flag={"seen": "\\Seen"}[body["flag"]], set=bool(body["on"]))
+            mail_cache.mark([body["letter"]], bool(body["on"]))
             from app.mail_compose import _refresh_behind
 
             _refresh_behind(account)       # this mailbox's counts only, behind the answer
@@ -550,6 +674,7 @@ async def remove(request: Request) -> Any:
         address = str((await request.json())["id"]).lower()
         _set_hidden(address, True)
         _watch(address, False)
+        mail_cache.forget_account(address)
         _state["at"] = 0.0
         await _fresh()
     except Exception as exc:  # noqa: BLE001
@@ -560,6 +685,7 @@ async def remove(request: Request) -> Any:
 async def _refresh_one(address: str) -> None:
     """Folders and counts of one mailbox again (after its folder changed); the others are not asked."""
     _state["counts"][address] = await _server("email:listFolders", await _creds(address), counts=True)
+    _keep_state()
 
 
 async def _own_folder(body: dict[str, Any]) -> tuple[str, str]:
@@ -580,6 +706,7 @@ async def folder_delete(request: Request) -> Any:
     try:
         address, folder = await _own_folder(await request.json())
         await _server("email:deleteFolder", await _creds(address), path=folder)
+        mail_cache.forget_folder(address, folder)
         await _refresh_one(address)
     except Exception as exc:  # noqa: BLE001
         return _fail(exc)
@@ -596,6 +723,7 @@ async def folder_rename(request: Request) -> Any:
         if not new or new == folder:
             raise ValueError("The new name is empty or the same")
         await _server("email:renameFolder", await _creds(address), path=folder, newPath=new)
+        mail_cache.forget_folder(address, folder)
         await _refresh_one(address)
     except Exception as exc:  # noqa: BLE001
         return _fail(exc)

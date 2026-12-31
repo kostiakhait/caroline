@@ -22,7 +22,7 @@ def _run(monkeypatch, task_type, turn_pending, tab_id="1", main=None, agent_acti
     class Pseudo:
         tab_id = "1-bg-b1"
 
-        def inject_proactive(self, text, suppress_narration=False):
+        def inject_own_note(self, text, suppress_narration=False):   # a report of her own work (2026-12-29)
             got.append("new session")
 
     async def get_or_create(real_tab, activity, getter):
@@ -36,14 +36,14 @@ def _run(monkeypatch, task_type, turn_pending, tab_id="1", main=None, agent_acti
     monkeypatch.setattr(bc, "context_block", lambda *a: "")
     monkeypatch.setattr(sa, "is_agent_activity", lambda activity: agent_activity)
     stub = SimpleNamespace(workspace_dir="ws", tab_id=tab_id, turn_pending=turn_pending, ended=False,
-                           inject_proactive=lambda *a, **k: got.append("self"))
+                           inject_own_note=lambda *a, **k: got.append("self"))
     stub._background_result_home = MethodType(wd.WatchdogMixin._background_result_home, stub)
     asyncio.run(wd.WatchdogMixin._track_background_tasks(stub, _note()))
     return got
 
 
 def _main(got_list):
-    return SimpleNamespace(tab_id="1", ended=False, inject_proactive=lambda *a, **k: got_list.append("main"))
+    return SimpleNamespace(tab_id="1", ended=False, inject_own_note=lambda *a, **k: got_list.append("main"))
 
 
 def test_shell_command_mid_turn_stays_with_the_live_turn(monkeypatch):

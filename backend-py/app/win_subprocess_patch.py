@@ -24,10 +24,16 @@ as long as it keeps calling anyio.open_process the same way. Must be
 applied before app.chat_session (or anything else that imports
 claude_agent_sdk) ever actually spawns a subprocess -- call apply() once,
 as early as possible in main.py/run_server.py.
+
+2026-12-30 (plan 1d, owner: "anything may load the machine; the backend's dispatcher must have the higher priority"):
+every engine process (claude.exe, codex) starts below normal priority, processor and disk. Everything it runs inherits
+that: the tools of a turn, background executors, an agent's Blender, builds and renders. On Windows a child inherits the
+below-normal class; on macOS and Linux the nice value.
 """
 
 from __future__ import annotations
 
+import os
 import subprocess
 import sys
 from typing import Any
@@ -37,6 +43,8 @@ import anyio
 from app import session_context
 
 _NO_WINDOW = getattr(subprocess, "CREATE_NO_WINDOW", 0)
+_BELOW_NORMAL = getattr(subprocess, "BELOW_NORMAL_PRIORITY_CLASS", 0)
+_NICE_BELOW_NORMAL = 10
 _real_open_process = anyio.open_process
 _applied = False
 
@@ -44,6 +52,8 @@ _applied = False
 async def _patched_open_process(*args: Any, **kwargs: Any) -> Any:
     if _NO_WINDOW and "creationflags" not in kwargs:
         kwargs["creationflags"] = _NO_WINDOW
+    if _BELOW_NORMAL:
+        kwargs["creationflags"] = kwargs.get("creationflags", 0) | _BELOW_NORMAL
     # Linux port (2026-10-05): makes the spawned claude/codex CLI process the
     # leader of its own new process group, so _force_kill_underlying_cli_
     # process's POSIX branch (chat_session.py) can os.killpg the whole tree
@@ -61,14 +71,29 @@ async def _patched_open_process(*args: Any, **kwargs: Any) -> Any:
     # Best-effort: a missing sink or pid (context var unset, or this
     # process object not actually exposing one) is not fatal here, Stop's
     # own fallback chain still has other legs.
-    sink = session_context.get_cli_pid_sink()
     pid = getattr(process, "pid", None)
+    if pid:
+        lower_priority(pid)
+    sink = session_context.get_cli_pid_sink()
     if sink is not None and pid:
         try:
             sink(pid)
         except Exception:
             pass
     return process
+
+
+def lower_priority(pid: int) -> None:
+    """Below normal for the disk too (Windows), and the nice value elsewhere; best effort, never a condition."""
+    try:
+        if sys.platform == "win32":
+            import psutil
+
+            psutil.Process(pid).ionice(psutil.IOPRIO_LOW)
+        else:
+            os.setpriority(os.PRIO_PROCESS, pid, _NICE_BELOW_NORMAL)
+    except Exception:  # noqa: BLE001
+        pass
 
 
 def apply() -> None:

@@ -6,6 +6,30 @@ from app import action_ledger, product_role, skills, tab_profile
 from app.foreground_wait_guard import hook as _foreground_wait_hook
 
 
+# The remark the chat shows while the memory search runs (English like every visible line: translated on the way out).
+MEMORY_SEARCH_REMARK = "Searching my memory…"
+
+
+class _SearchRemark:
+    """Sends the search remark once, when the search begins, and lets the turn wait for it to be out before it goes on,
+    so the remark always comes before the answer."""
+
+    def __init__(self, send: Any, tab_id: str | None) -> None:
+        self._send, self._tab_id, self._task = send, tab_id, None
+
+    def start(self) -> None:
+        if self._task is None:
+            self._task = asyncio.ensure_future(self._send(MEMORY_SEARCH_REMARK))
+            log_event("engine", "memory_search_remark", tab_id=self._tab_id)
+
+    async def finish(self) -> None:
+        if self._task is not None:
+            try:
+                await self._task
+            except Exception as exc:  # noqa: BLE001 -- the remark is a courtesy; the turn goes on
+                log_event("engine", "memory_search_remark_failed", tab_id=self._tab_id, error=str(exc)[:200])
+
+
 class EngineLifecycleMixin:
     async def start(self) -> None:
         # Bug fix (2026-09-10): confirmed live -- _watchdog_loop's task
@@ -563,6 +587,9 @@ class EngineLifecycleMixin:
         if block:
             item["message"]["message"]["content"].append({"type": "text", "text": _SYNTHETIC_TURN_MARKER + block})
 
+    def _memory_search_remark(self) -> _SearchRemark:
+        return _SearchRemark(self._send_ladder_note, self.tab_id)
+
     async def _glue_memory_advice(self, item: dict[str, Any]) -> None:
         """The memory advisor (app/memory_advisor.py) for a real user message of the Claude/Codex engines: the
         block goes in as one more text block of the message. Never raises -- the message goes on unchanged."""
@@ -574,21 +601,19 @@ class EngineLifecycleMixin:
                 _read_recent_dialogue_lines, self.last_saved_session_id, self.tab_id, self.workspace_dir, 6,
             )
             dialogue_ms = round((time.monotonic() - started) * 1000)
-            question = self.last_real_user_question
             # What was saved of earlier tasks like this one is found at once, on this machine (app/recipes.py); the remote search
             # below takes 20+ seconds, long after the model has begun finding the way out by itself.
             from app import recipes
 
             if local_recipes := recipes.block(self.workspace_dir, item["memory_advice_for"]):
                 item["message"]["message"]["content"].append({"type": "text", "text": _SYNTHETIC_TURN_MARKER + local_recipes})
-            lookup = asyncio.ensure_future(memory_block(item["memory_advice_for"], dialogue, self.tab_id))
-            done, _ = await asyncio.wait({lookup}, timeout=MEMORY_ADVICE_HOLD_S)
-            if not done:
-                # The message goes on now; what the look-up finds follows into the same turn, if it is still running.
-                log_event("engine", "memory_advisor_late", tab_id=self.tab_id, dialogue_read_ms=dialogue_ms)
-                lookup.add_done_callback(lambda task: self._deliver_late_memory(task, question))
-                return
-            block = lookup.result()
+            # The turn waits for the search (owner, 2026-12-29: "начинать ход с комментарием «поиск идет» и потом
+            # продолжать с учетом поиска"): the owner sees the remark at once, the model gets the message with what was found.
+            remark = self._memory_search_remark()
+            try:
+                block = await memory_block(item["memory_advice_for"], dialogue, self.tab_id, on_search=remark.start)
+            finally:
+                await remark.finish()
             self._queue_split_parts()
             log_event("engine", "memory_advisor_glue_timing", tab_id=self.tab_id, dialogue_read_ms=dialogue_ms,
                       total_ms=round((time.monotonic() - started) * 1000), block_chars=len(block))
@@ -596,30 +621,6 @@ class EngineLifecycleMixin:
                 item["message"]["message"]["content"].append({"type": "text", "text": _SYNTHETIC_TURN_MARKER + block})
         except Exception as exc:  # noqa: BLE001
             log_event("engine", "memory_advisor_glue_failed", tab_id=self.tab_id, error=str(exc)[:200])
-
-    def _deliver_late_memory(self, task: Any, question: str | None) -> None:
-        """A memory look-up that outlived the hold: handed to the turn still working on that very message. A turn that
-        has ended is not reopened for it (each reopening re-reads the whole context and tends to repeat the reply)."""
-        if task.cancelled() or task.exception() is not None:
-            return
-        self._queue_split_parts()
-        block = task.result()
-        if not block or self.ended:
-            log_event("engine", "memory_advisor_late_dropped", tab_id=self.tab_id, block_chars=len(block or ""))
-            return
-        if not self.turn_pending or self.last_real_user_question != question or self._late_note_must_wait():
-            # Its reply is out (or a newer message waits): handing it over now would open a second answer to an old
-            # message (2026-11-30). It goes with the next message instead.
-            from app.memory_advisor import keep_for_next
-
-            keep_for_next(self.tab_id, block)
-            log_event("engine", "memory_advisor_late_kept", tab_id=self.tab_id, block_chars=len(block))
-            return
-        self.inject_proactive(
-            "[The memory look-up for the user's latest message finished after you got it. Use it in the reply you are "
-            "working on; never answer it separately. If that reply has already gone out and this changes nothing in it, "
-            "answer with exactly [[NO_UPDATE]].]\n" + block
-        )
 
     async def _glue_library_advice(self, item: dict[str, Any]) -> None:
         """The library advisor (app/library_advisor.py), constructor deployment only: candidate library cards for the
@@ -791,6 +792,8 @@ class EngineLifecycleMixin:
                     anthropic_env = await build_options_env(self.workspace_dir, mode)
                 except Exception as exc:
                     log_event("engine", "build_options_env_failed", tab_id=self.tab_id, error=str(exc))
+                # the pasted key this process runs on, if any: the one to mark if the provider rejects it
+                self.process_api_key = (anthropic_env or {}).get("ANTHROPIC_API_KEY")
 
                 resume_session_id = self._resolve_resume_session_id()
                 if resume_session_id:
@@ -1122,6 +1125,17 @@ class EngineLifecycleMixin:
                         log_event("engine", "engine_error_suppressed", tab_id=self.tab_id, error_kind=message.error, text=raw_error_text[:500])
                         if message.error == "authentication_failed":
                             self._set_conn_state("auth_failed", "The AI provider rejected the credentials -- check the login/API key in Settings.", arm_ignore_next_result=True)
+                            # Owner's task 2026-12-30 (live: a bad pasted key, taken while the subscription check failed for a
+                            # moment, was retried in the same process with the same env every 90 s all day): the rejected key is
+                            # never used again by itself, and the process is made anew on the mode resolved then, as soon as
+                            # this turn's result is in (below, at turn_pending = False): the retry after it goes to the new one.
+                            from app.subscription_mode import invalidate_claude_auth_status, mark_own_anthropic_api_key_rejected
+                            invalidate_claude_auth_status()
+                            rejected_key = getattr(self, "process_api_key", None)
+                            if rejected_key:
+                                mark_own_anthropic_api_key_rejected(self.workspace_dir, rejected_key)
+                                self.process_api_key = None
+                            self.fresh_process_after_turn = True
                         else:
                             self._set_conn_state("engine_error", "The AI provider returned an error. Try again in a moment.", arm_ignore_next_result=True)
                         # The trailing ResultMessage is a REAL completion (clears turn_pending) but must
@@ -1258,7 +1272,7 @@ class EngineLifecycleMixin:
                         still_running = agent_registry.running(self.workspace_dir, self.tab_id)
                         if still_running:
                             listing = "; ".join(f"agentId {i}: {e.get('description') or '?'}" for i, e in still_running.items())
-                            self.inject_proactive(
+                            self.inject_own_note(
                                 "[Your context was just compacted. Agents/background tasks you launched that are STILL "
                                 f"RUNNING and will report back on their own: {listing}. Do not re-launch them and do not "
                                 "assume they are done; the full, current list is in the file named in your instructions. "
@@ -1378,6 +1392,11 @@ class EngineLifecycleMixin:
                             was_task_turn = self._check_turn_as_task
                             self._check_turn_as_task = False
                             self.turn_pending = False
+                            if getattr(self, "fresh_process_after_turn", False):
+                                # credentials refused in this turn: a new process, with the mode and env resolved anew
+                                self.fresh_process_after_turn = False
+                                log_event("engine", "auth_failed_fresh_process", tab_id=self.tab_id)
+                                self.force_restart()
                             # Reverted (2026-10-20), per explicit instruction, after a
                             # confirmed live incident: the 2026-10-19 hard-cancel here (see
                             # git history for its own full reasoning) killed a
@@ -1468,7 +1487,7 @@ class EngineLifecycleMixin:
                                     self.resumed_answer_nudges += 1
                                     resumed_nudged = True
                                     log_event("engine", "resumed_question_silent_reply_renudged", tab_id=self.tab_id, attempt=self.resumed_answer_nudges)
-                                    self.inject_proactive(
+                                    self.inject_own_note(
                                         "[The user's message below was interrupted by a restart and you have NOT yet shown them any "
                                         "visible answer to it -- they are waiting and currently see nothing. A reply of [[NO_UPDATE]] "
                                         "is not allowed here. Answer it now, in "

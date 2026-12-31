@@ -123,6 +123,9 @@ def _remove(path: Path) -> None:
             shutil.rmtree(path)
         else:
             path.unlink(missing_ok=True)
+            from app import file_mirror
+
+            file_mirror.note_removed(path)
     except Exception as exc:  # noqa: BLE001
         log_event("engine", "closed_tab_remove_failed", path=str(path), error=str(exc)[:200])
 

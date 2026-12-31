@@ -8,6 +8,7 @@ never copied: it is in no mirror and no backup (settings_mirror.py, vault_backup
 from __future__ import annotations
 
 import json
+import os
 import socket
 import uuid
 from pathlib import Path
@@ -39,7 +40,11 @@ def machine_id(workspace_dir: str) -> str:
 
 
 def host(workspace_dir: str) -> str:
-    """The machine's name as the owner sees it on other devices (its computer name)."""
+    """The machine's name as the owner sees it on other devices (its computer name). On a phone RoCat gives the name the
+    owner set (CAROLINE_DEVICE_NAME), current at every start: Android has no host name of its own ("localhost")."""
+    device = os.environ.get("CAROLINE_DEVICE_NAME", "").strip()
+    if device:
+        return device
     machine_id(workspace_dir)
     try:
         name = str(json.loads((Path(workspace_dir) / FILE).read_text(encoding="utf-8")).get("host") or "")

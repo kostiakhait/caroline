@@ -10,7 +10,8 @@ from __future__ import annotations
 
 ON = True
 
-NANO = "z-ai/glm-5.3-flash"                    # microagents of class nano, the narrator, the memory search, ai:resolve "SMALL"
+NANO = "deepseek/deepseek-v4.1-flash-1214"     # microagents of class nano (2026-12-29: GLM 5.3 Flash was dearer than gpt-5-nano)
+NARRATOR = "z-ai/glm-5.3-flash"                # the narrator, the memory search, ai:resolve "SMALL" (the owner's choice, 2026-12-18)
 MINI = "deepseek/deepseek-v4.1-flash-1017"     # microagents of class mini, the verifiers, ai:resolve without a model
 
 
@@ -24,7 +25,7 @@ def verifier() -> str | None:
 
 
 def narrator() -> str | None:
-    return NANO if ON else None
+    return NARRATOR if ON else None
 
 
 def resolve_default() -> str | None:

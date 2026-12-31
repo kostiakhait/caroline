@@ -14,8 +14,11 @@ to the credentials file, or to "not logged in", and the usual login window opens
 from __future__ import annotations
 
 import asyncio
+import json
 import os
 import tempfile
+import urllib.error
+import urllib.request
 from pathlib import Path
 
 from app.logging_setup import log_event
@@ -32,6 +35,10 @@ _LEFT_MARKER = Path(private_temp_dir()) / "caroline-external-session-left"
 _user: str | None = None
 _session: str | None = None
 _active = False
+# The session came from the RoCat that hosts her (its account), not from the environment: a refused one is asked for anew.
+_from_rocat = False
+_acquiring = False
+_refreshing = False
 
 
 def _load_from_env() -> None:
@@ -97,6 +104,9 @@ async def refresh_once() -> bool:
     if envelope.get(".status") == "ok":
         return True
     if _is_rejection(envelope):
+        if _from_rocat:
+            # RoCat's account is still signed in there: its daemon signs in again and hands over a new session
+            return await acquire_from_rocat(fresh=True)
         leave(str(envelope.get(".reason")))
         return False
     log_event("engine", "external_session_refresh_error", reason=str(envelope.get(".reason"))[:200])
@@ -104,19 +114,105 @@ async def refresh_once() -> bool:
 
 
 async def run_refresh_forever() -> None:
-    """Started once at backend startup: checks the session right away, then keeps it alive."""
-    if not _active:
+    """Started at backend startup (and when RoCat's account is taken later): checks the session right away, then keeps it
+    alive. Hosted by RoCat with no sign-in of her own, she first takes the session of RoCat's account."""
+    global _refreshing
+    if _refreshing:
         return
-    delay = 0.0
-    while _active:
-        await asyncio.sleep(delay)
-        if not _active:
-            break
-        ok = await refresh_once()
-        if not ok:
-            break
-        delay = REFRESH_INTERVAL_S
+    if not _active and not await acquire_from_rocat():
+        return
+    _refreshing = True
+    try:
+        delay = 0.0
+        while _active:
+            await asyncio.sleep(delay)
+            if not _active:
+                break
+            ok = await refresh_once()
+            if not ok:
+                break
+            delay = REFRESH_INTERVAL_S
+    finally:
+        _refreshing = False
     log_event("engine", "external_session_refresh_stopped")
+
+
+# --- RoCat: one sign-in for the browser and for her ---------------------------------------------------------------------
+# Hosted by RoCat (CAROLINE_ROCAT_CONTROL, _TOKEN) she has no login window of her own to need: rocatd gives the session of
+# the account RoCat is signed in with (GET /caroline/account, ?fresh=1 when the server refused the one given before). Taken
+# only when she has no sign-in of her own (no credentials file: sw_api.load_credentials calls want_rocat_account) and the
+# person did not sign her out.
+
+
+def _rocat_control() -> tuple[str, str] | None:
+    control, token = os.environ.get("CAROLINE_ROCAT_CONTROL"), os.environ.get("CAROLINE_ROCAT_CONTROL_TOKEN")
+    return (control, token) if control and token else None
+
+
+def _signed_out_here() -> bool:
+    try:
+        return _LEFT_MARKER.read_text(encoding="utf-8").startswith("signed out")
+    except OSError:
+        return False
+
+
+def _ask_rocat(control: str, token: str, fresh: bool) -> tuple[int, dict]:
+    url = f"http://{control}/caroline/account" + ("?fresh=1" if fresh else "")
+    opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))  # loopback: never through her proxy
+    try:
+        with opener.open(urllib.request.Request(url, headers={"X-RoCat-Token": token})) as resp:
+            return resp.status, json.loads(resp.read() or b"{}")
+    except urllib.error.HTTPError as exc:
+        return exc.code, {}
+
+
+async def acquire_from_rocat(fresh: bool = False) -> bool:
+    """Signs her in with the session of RoCat's account. False when she is not hosted, the person signed her out, RoCat is
+    not signed in or its daemon could not be asked."""
+    global _user, _session, _active, _from_rocat
+    ctl = _rocat_control()
+    if not ctl or _signed_out_here():
+        return False
+    from app.plugins.sw_api import CREDENTIALS_PATH
+    if not _from_rocat and CREDENTIALS_PATH.exists():
+        return False  # her own sign-in stays hers
+    try:
+        code, data = await asyncio.to_thread(_ask_rocat, ctl[0], ctl[1], fresh)
+    except Exception as exc:  # noqa: BLE001 -- the daemon is restarting; asked again at the next need
+        log_event("engine", "external_session_rocat_unreachable", error=str(exc)[:200])
+        return False
+    email = str(data.get("email") or "").strip().lower()
+    session = str(data.get("session") or "").strip()
+    if code != 200 or not email or not session:
+        if _from_rocat:
+            _active = False
+        log_event("engine", "external_session_rocat_none", status=code)
+        return False
+    _user, _session, _active, _from_rocat = email, session, True, True
+    log_event("engine", "external_session_from_rocat", email=email, fresh=fresh)
+    return True
+
+
+def want_rocat_account() -> None:
+    """She found no sign-in: take RoCat's account in the background (the next look finds her signed in)."""
+    global _acquiring
+    if _active or _acquiring or not _rocat_control() or _signed_out_here():
+        return
+    try:
+        loop = asyncio.get_running_loop()
+    except RuntimeError:
+        return
+    _acquiring = True
+
+    async def take() -> None:
+        global _acquiring
+        try:
+            if await acquire_from_rocat():
+                loop.create_task(run_refresh_forever())
+        finally:
+            _acquiring = False
+
+    loop.create_task(take())
 
 
 def on_session_error(session_token: str | None) -> None:

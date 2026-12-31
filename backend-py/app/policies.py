@@ -50,6 +50,8 @@ import os
 import sys
 from pathlib import Path
 
+from app.phone import phone_instruction
+
 
 def _secretary_only(instruction):
     """A rule about mail and sending: empty for the Ferret programmer, who has neither."""
@@ -1305,6 +1307,7 @@ ALWAYS_ON_INSTRUCTIONS = (
     sending_account_instruction,
     pending_question_instruction,
     state_only_what_is_known_instruction,
+    phone_instruction,
 )
 
 

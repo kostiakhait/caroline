@@ -14,7 +14,7 @@
     name: "Имя", description: "Описание", mode: "Модель", save: "Сохранить", suspend: "Приостановить", resume: "Запустить",
     delete: "Удалить", rename: "Переименовать", cancel: "Отмена", journal: "Журнал", newAgent: "Новый агент", saved: "Сохранено",
     working: "работает", waiting: "ждёт", suspended: "приостановлен", never: "ещё не работал", last: "последний раз",
-    ok: "Готово", menu: "Меню", nothing: "Пока пусто.",
+    ok: "Готово", menu: "Меню", nothing: "Пока пусто.", minModel: "Модель не ниже", maxModel: "Модель не выше", anyModel: "любая",
     confirmDelete: (n) => `Удалить агента «${n}» со всей его памятью, календарём, папкой и журналом?`,
     renameText: "Новое имя агента", unreachable: "Не удаётся связаться с Кэролайн. Она запущена?",
   };
@@ -24,6 +24,7 @@
     confirmDelete: (n) => `Delete the agent "${n}" with all its memory, calendar, folder and journal?`,
     renameText: "New name of the agent", unreachable: "Cannot reach Caroline. Is she running?",
     suspend: "Suspend", resume: "Start", delete: "Delete", rename: "Rename", mode: "Model", menu: "Menu",
+    minModel: "Model not below", maxModel: "Model not above", anyModel: "any",
   };
   // The page speaks the browser's language, Russian or English; ?lang=ru|en overrides it.
   const ru = (params.get("lang") || navigator.language || "").toLowerCase().startsWith("ru");
@@ -34,6 +35,9 @@
   }
 
   const MODES = [["claude", "Claude"], ["sw", "SW"], ["openai", "OpenAI"]];
+  // The lowest rung of the model ladder the agent's turns run on (plan 1e); "" lets the ladder start anywhere.
+  const MIN_MODELS = [["", null], ["haiku", "Haiku"], ["sonnet", "Sonnet"], ["opus", "Opus"]];
+  const modelLabel = (row) => row.mode + (row.minModel ? ` ≥ ${row.minModel}` : "") + (row.maxModel ? ` ≤ ${row.maxModel}` : "");
   const $ = (id) => document.getElementById(id);
   const cards = $("cards"), overlay = $("overlay"), panel = $("panel"), menu = $("menu");
   let openId = null, rowsCache = [], lastDetailKey = "", descDirty = false, openAgent = null;
@@ -96,6 +100,23 @@
     for (const [value, label] of MODES) {
       const item = el("button", `menu-item${row.mode === value ? " on" : ""}`, `${row.mode === value ? "✓ " : ""}${label}`);
       item.addEventListener("click", async () => { closeMenu(); await act(() => call("akinakes_update", { id, mode: value }), id); });
+      menu.append(item);
+    }
+    menu.append(el("div", "menu-sep"));
+    menu.append(el("div", "menu-title", T("minModel")));
+    for (const [value, label] of MIN_MODELS) {
+      const on = (row.minModel || "") === value;
+      const item = el("button", `menu-item${on ? " on" : ""}`, `${on ? "✓ " : ""}${label || T("anyModel")}`);
+      item.addEventListener("click", async () => { closeMenu(); await act(() => call("akinakes_update", { id, minModel: value }), id); });
+      menu.append(item);
+    }
+    // The highest rung (2026-12-30): Caroline sets both by how hard the work is; here the owner sees and may change them.
+    menu.append(el("div", "menu-sep"));
+    menu.append(el("div", "menu-title", T("maxModel")));
+    for (const [value, label] of MIN_MODELS) {
+      const on = (row.maxModel || "") === value;
+      const item = el("button", `menu-item${on ? " on" : ""}`, `${on ? "✓ " : ""}${label || T("anyModel")}`);
+      item.addEventListener("click", async () => { closeMenu(); await act(() => call("akinakes_update", { id, maxModel: value }), id); });
       menu.append(item);
     }
     menu.append(el("div", "menu-sep"));
@@ -167,7 +188,7 @@
       const burger = el("button", "icon menu-btn", "☰");
       burger.title = T("menu");
       burger.addEventListener("click", (e) => { e.stopPropagation(); openMenu(burger, row.id); });
-      head.append(el("span", `lamp ${row.state}`), el("span", "card-name", row.name), el("span", "badge", row.mode), burger);
+      head.append(el("span", `lamp ${row.state}`), el("span", "card-name", row.name), el("span", "badge", modelLabel(row)), burger);
       const meta = el("div", "card-meta");
       meta.append(el("span", "", T(row.state)), el("span", "", when(row.lastRoundEnd)),
         el("span", "", `${Math.round(row.spend.pia)} PIA`));
@@ -218,7 +239,7 @@
     $("pTitle").textContent = a.name;
     $("pLamp").className = `lamp ${state}`;
     panel.style.setProperty("--agent", colourOf(a.id));
-    $("pMeta").textContent = [T(state), a.mode, row ? when(row.lastRoundEnd) : "", row ? `${Math.round(row.spend.pia)} PIA` : ""].filter(Boolean).join(" · ");
+    $("pMeta").textContent = [T(state), modelLabel(a), row ? when(row.lastRoundEnd) : "", row ? `${Math.round(row.spend.pia)} PIA` : ""].filter(Boolean).join(" · ");
     const key = `${d.monologue.length}:${(d.monologue.at(-1) || {}).at}:${d.bus.length}:${(d.bus.at(-1) || {}).at}`;
     if (key === lastDetailKey) return;
     lastDetailKey = key;
@@ -280,7 +301,7 @@
     try {
       const rec = await call("akinakes_create", {
         name: createForm.elements.name.value.trim(), purpose: purposeOf(description), description,
-        mode: createForm.elements.mode.value,
+        mode: createForm.elements.mode.value, minModel: createForm.elements.minModel.value, maxModel: createForm.elements.maxModel.value,
       });
       $("createOverlay").hidden = true;
       await refresh();

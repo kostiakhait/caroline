@@ -30,3 +30,19 @@ def test_record_detector():
     assert _is_cli_command_record([{"type": "text", "text": "<local-command-stdout>x</local-command-stdout>"}])
     assert not _is_cli_command_record("Привет <command-name>")
     assert not _is_cli_command_record([{"type": "text", "text": "<local-command-stdout>x"}, {"type": "image", "source": {}}])
+
+
+def test_cli_own_messages_are_not_dialogue():
+    """The CLI's <synthetic> messages ("Invalid API key · Fix external API key") never come back as her replies (2026-12-30)."""
+    def said(text, model, **extra):
+        return json.dumps({"type": "assistant", "message": {"role": "assistant", "model": model, "content": [{"type": "text", "text": text}]},
+                           "timestamp": "2026-12-30T17:06:01.456Z", **extra})
+    raw = "\n".join([
+        line("user", "Привет"),
+        said("Invalid API key · Fix external API key", "<synthetic>"),
+        said("Something new the CLI says about itself", "claude-sonnet-5-5", isApiErrorMessage=True),
+        said("Здравствуйте!", "claude-sonnet-5-5"),
+    ])
+    texts = [e.get("text") for e in _extract_entries_from_jsonl(raw, "t")]
+    assert any("Здравствуйте" in (t or "") for t in texts)
+    assert not any("Invalid API key" in (t or "") or "CLI says" in (t or "") for t in texts), texts

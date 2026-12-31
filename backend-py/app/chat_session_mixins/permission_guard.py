@@ -119,10 +119,10 @@ class PermissionGuardMixin:
                 if stopping_sw_turn is not None and not stopping_sw_turn.done():
                     def _explain_after_stop(_task: asyncio.Task[None]) -> None:
                         if not self.ended:
-                            self.inject_proactive(note)
+                            self.inject_own_note(note)
                     stopping_sw_turn.add_done_callback(_explain_after_stop)
                 else:
-                    self.inject_proactive(note)
+                    self.inject_own_note(note)
 
             asyncio.get_event_loop().call_soon(_stop_and_explain)
         return reason
@@ -168,8 +168,39 @@ class PermissionGuardMixin:
         note = " ".join(extra_context.split())
         return f"{dialogue}\n[Event just received, not yet acted on: {note}]" if dialogue else f"[Event just received, not yet acted on: {note}]"
 
+    def _permission_guard_due(self, on_user_message: bool, extra_context: str | None) -> bool:
+        """Whether the dialogue guard runs now (2026-12-29, the owner's order: only when the preliminary assessment of
+        the turn says it may act in the user's name or with the user's money -- turn.rung.advice's may_act_for_user,
+        app/rung_advice.py). A block already armed is always looked at again, so that the user's yes can clear it.
+        - a real user's message: a new turn, not assessed yet; the guard runs only to clear an armed block;
+        - an event from outside (extra_context, inject_proactive): always -- the event itself may say whose name a reply
+          would go out under;
+        - a message going out: when the turn may act, or is not assessed (no advice, or it failed).
+        Every send and every payment is checked anyway when it is made (_check_action_before_send)."""
+        from app import pseudo_tab, rung_advice
+
+        armed = bool(self.pending_unapproved_action)
+        if pseudo_tab.is_pseudo_tab_id(self.tab_id) and not armed:
+            # A background tab (an Akinakes agent's rounds, a reminder's or a task's chore) has no dialogue with the user to
+            # read and is never assessed, so the guard ran on its every message and every round: 162 of its 237 runs on
+            # 2026-12-30, ~11 thousand tokens each. What it sends or pays is checked when it is made (2026-12-30).
+            log_event("engine", "permission_guard_skipped", tab_id=self.tab_id, why="background_tab")
+            return False
+        if on_user_message:
+            rung_advice.note_may_act(self.tab_id, None)
+            due = armed
+        elif extra_context is not None:
+            due = True
+        else:
+            due = armed or rung_advice.may_act(self.tab_id) is not False
+        if not due:
+            log_event("engine", "permission_guard_skipped", tab_id=self.tab_id,
+                      why="user_message" if on_user_message else "turn_may_not_act")
+        return due
+
     async def _check_permission_guard(
         self, extra_context: str | None = None, facts: dict[str, Any] | None = None, action_id: str | None = None,
+        on_user_message: bool = False,
     ) -> None:
         """Per explicit instruction (2026-10-11): re-evaluates
         self.pending_unapproved_action from the recent dialogue, via the
@@ -240,6 +271,8 @@ class PermissionGuardMixin:
         permission_guard runs identify itself, same as always."""
         from app.plugins.voice_api import check_permission_guard
 
+        if facts is None and not self._permission_guard_due(on_user_message, extra_context):
+            return
         dialogue = self._dialogue_with_note(extra_context)
         try:
             result = await check_permission_guard(

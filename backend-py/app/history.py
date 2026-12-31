@@ -209,6 +209,12 @@ def _extract_entries_from_lines(lines: Iterable[str], source_label: str) -> list
             # not another wording pattern to keep chasing.
             if obj.get("isMeta"):
                 continue
+            # Owner's rule (2026-12-30, live: "Invalid API key · Fix external API key" came back as her replies every time the
+            # panel reloaded the tab): what the CLI writes itself is a status, never the dialogue. The live stream drops it by
+            # model "<synthetic>" (cli_own_text); this replay dropped only a few known wordings, so every other one leaked.
+            # The same structural test here, in the one parser every reader of a transcript uses.
+            if obj.get("type") == "assistant" and (obj.get("isApiErrorMessage") or (obj.get("message") or {}).get("model") == "<synthetic>"):
+                continue
             # Bug fix (2026-11-01), confirmed live: a background Monitor/task
             # finishing makes the CLI inject a "<task-notification>" as a
             # "user"-role entry WITHOUT isMeta -- the only tells are

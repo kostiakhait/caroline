@@ -16,7 +16,7 @@ from __future__ import annotations
 
 import asyncio
 import time
-from typing import Any
+from typing import Any, Callable
 
 from app.logging_setup import log_event
 
@@ -126,8 +126,10 @@ async def _search(query: str, tab_id: str | None = None) -> str | None:
     return str(reply.get("text") or "")
 
 
-async def memory_block(message: str, dialogue: list[str] | None = None, tab_id: str | None = None) -> str:
-    """The text block to glue to a real user message, or "" when memory is not needed or unavailable."""
+async def memory_block(message: str, dialogue: list[str] | None = None, tab_id: str | None = None,
+                       on_search: Callable[[], None] | None = None) -> str:
+    """The text block to glue to a real user message, or "" when memory is not needed or unavailable. on_search is
+    called once, when the search itself begins (the decision said memory is needed), so the chat can say so."""
     from app.login_api import is_logged_in
 
     message = (message or "").strip()
@@ -135,7 +137,7 @@ async def memory_block(message: str, dialogue: list[str] | None = None, tab_id: 
         return ""
     started = time.monotonic()
     try:
-        return await asyncio.wait_for(_block(message, dialogue or [], tab_id), TOTAL_TIMEOUT_S)
+        return await asyncio.wait_for(_block(message, dialogue or [], tab_id, on_search), TOTAL_TIMEOUT_S)
     except Exception as exc:  # noqa: BLE001 -- fail-open, message goes on unchanged
         log_event("engine", "memory_advisor_failed", tab_id=tab_id, error=str(exc)[:200], error_type=type(exc).__name__,
                   ms=int((time.monotonic() - started) * 1000))
@@ -298,16 +300,17 @@ async def route_block(message: str, dialogue: list[str], tab_id: str | None) -> 
         return ""
 
 
-async def _block(message: str, dialogue: list[str], tab_id: str | None) -> str:
+async def _block(message: str, dialogue: list[str], tab_id: str | None, on_search: Callable[[], None] | None = None) -> str:
     route_task = asyncio.ensure_future(route_block(message, dialogue, tab_id))
     try:
-        text = await _block_memory(message, labeled_dialogue(tab_id, dialogue, 6), tab_id)
+        text = await _block_memory(message, labeled_dialogue(tab_id, dialogue, 6), tab_id, on_search)
     finally:
         route = await route_task
     return "\n".join(part for part in (route, text) if part)
 
 
-async def _block_memory(message: str, dialogue: list[str], tab_id: str | None) -> str:
+async def _block_memory(message: str, dialogue: list[str], tab_id: str | None,
+                        on_search: Callable[[], None] | None = None) -> str:
     started = time.monotonic()
     decided = await _decide(message, dialogue, tab_id)
     needed, queries, why = decided[:3]
@@ -319,6 +322,11 @@ async def _block_memory(message: str, dialogue: list[str], tab_id: str | None) -
     if not needed:
         log_event("engine", "memory_advisor_not_needed", tab_id=tab_id, why=why, ms=int((time.monotonic() - started) * 1000))
         return kind_text
+    if on_search is not None:
+        try:
+            on_search()
+        except Exception as exc:  # noqa: BLE001 -- the remark is a courtesy; the search goes on
+            log_event("engine", "memory_advisor_on_search_failed", tab_id=tab_id, error=str(exc)[:200])
     search_started = time.monotonic()
     replies = await asyncio.gather(*(_search(q, tab_id) for q in queries))
     found = [(q, r) for q, r in zip(queries, replies) if r]

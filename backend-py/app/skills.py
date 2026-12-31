@@ -23,7 +23,9 @@ wins; a later one of the same name is left out and logged."""
 
 from __future__ import annotations
 
+import asyncio
 import os
+import threading
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Callable, Iterable
@@ -35,6 +37,13 @@ MAX_DESCRIPTION_CHARS = 300
 MAX_FILE_CHARS = 60_000
 
 _sources: dict[str, Callable[[], Iterable[str | Path]]] = {}
+
+# The catalog reads the SKILL.md of every skill. In the event loop (2026-12-30, plan 1d: on 29.12 these reads held the loop
+# for seconds under load) the last catalog built for the same roots is given at once and a thread builds it again from
+# the disk; the first catalog of a set of roots is built where it is asked for.
+_catalogs: dict[tuple[tuple[str, str], ...], list["Skill"]] = {}
+_rebuilding: set[tuple[tuple[str, str], ...]] = set()
+_catalog_lock = threading.Lock()
 
 
 @dataclass(frozen=True)
@@ -124,10 +133,49 @@ def _roots(workspace_dir: str) -> list[tuple[Path, str]]:
     return roots
 
 
-def catalog(workspace_dir: str) -> list[Skill]:
+def _on_loop_thread() -> bool:
+    try:
+        asyncio.get_running_loop()
+    except RuntimeError:
+        return False
+    return True
+
+
+def catalog(workspace_dir: str, fresh: bool = False) -> list[Skill]:
+    roots = _roots(workspace_dir)
+    key = tuple((str(r), src) for r, src in roots)
+    if not fresh and _on_loop_thread():
+        with _catalog_lock:
+            kept = _catalogs.get(key)
+            start = kept is not None and key not in _rebuilding
+            if start:
+                _rebuilding.add(key)
+        if kept is not None:
+            if start:
+                threading.Thread(target=_rebuild, args=(roots, key), name="skills-catalog", daemon=True).start()
+            return list(kept)
+    skills = _build(roots)
+    with _catalog_lock:
+        _catalogs[key] = skills
+    return list(skills)
+
+
+def _rebuild(roots: list[tuple[Path, str]], key: tuple[tuple[str, str], ...]) -> None:
+    try:
+        skills = _build(roots)
+        with _catalog_lock:
+            _catalogs[key] = skills
+    except Exception as exc:  # noqa: BLE001 -- the last catalog stays
+        log_event("engine", "skills_catalog_rebuild_failed", error=f"{type(exc).__name__}: {exc}")
+    finally:
+        with _catalog_lock:
+            _rebuilding.discard(key)
+
+
+def _build(roots: list[tuple[Path, str]]) -> list[Skill]:
     skills: list[Skill] = []
     seen: dict[str, Skill] = {}
-    for root, source in _roots(workspace_dir):
+    for root, source in roots:
         if not root.is_dir():
             continue
         for folder in _skill_folders(root):
@@ -145,7 +193,10 @@ def catalog(workspace_dir: str) -> list[Skill]:
 
 def find(workspace_dir: str, name: str) -> Skill | None:
     wanted = (name or "").strip().lower()
-    return next((s for s in catalog(workspace_dir) if s.name.lower() == wanted), None)
+    hit = next((s for s in catalog(workspace_dir) if s.name.lower() == wanted), None)
+    if hit is None:   # a skill made a moment ago is not in the last catalog yet: build it from the disk now
+        hit = next((s for s in catalog(workspace_dir, fresh=True) if s.name.lower() == wanted), None)
+    return hit
 
 
 def _short(text: str) -> str:
