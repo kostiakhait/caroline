@@ -55,6 +55,17 @@ def test_junk_quotes_confirm_nothing():
     assert unconfirmed_reason({"question": "ваш или мой?", "user_answer": "для моего"}, text, DIALOGUE) is None   # a real answer still counts
 
 
+def test_her_own_entry_is_hers_to_its_last_line():
+    """2026-12-31: her entry ran over several lines and only its first had the prefix; a user's line "Caroline, ..." is the user's."""
+    text = "Нашла два аккаунта.\nКакой из них подключить?"
+    asked = "User: подключи фейсбук\nCaroline: Нашла два аккаунта:\n1. Личный\n2. Рабочий\nКакой из них подключить?\nUser: подожди"
+    claimed = {"question": "Какой из них подключить?", "user_answer": "Какой из них подключить?"}
+    assert unconfirmed_reason(claimed, text, asked) == "quoted answer is not in the dialogue"
+    assert unconfirmed_reason({**claimed, "user_answer": "2. Рабочий"}, text, asked) == "quoted answer is not in the dialogue"
+    answered = asked + "\nUser: Caroline, рабочий подключи"
+    assert unconfirmed_reason({**claimed, "user_answer": "Caroline, рабочий подключи"}, text, answered) is None
+
+
 def test_an_unconfirmed_match_is_turned_into_no_match(monkeypatch):
     async def fake_run(name, module, agent_input):
         return {"status": "ok", "output": {"already_answered": True, "answer": "Вы уже просили проверить почту.",

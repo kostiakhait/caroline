@@ -99,7 +99,11 @@ def unconfirmed_reason(output: dict, final_text: str, recent_dialogue: str) -> O
     2026-11-23: a "question" of "?" alone was in every question, and the "answer" was looked for in the whole
     dialogue -- Caroline's own lines too, her earlier asking of the same question among them: a quote of her own
     words confirmed a match, and a question still open was hidden from the user. The question now needs two
-    words, the answer a word, and the answer is looked for outside Caroline's own lines."""
+    words, the answer a word, and the answer is looked for outside Caroline's own lines.
+
+    2026-12-31: "her own lines" are her whole entries. An entry is "User: ..." or "Caroline: ..." and its text often runs
+    over several lines (a list, then the question): the lines after her first one have no prefix, and were taken as not
+    hers. And a line of the user's own that begins "Caroline, ..." is the user's."""
     if output.get("kind") == "approval":
         return "it asks for approval, which only the user's own reply to it gives"
     question = _norm(output.get("question") or "")
@@ -108,13 +112,26 @@ def unconfirmed_reason(output: dict, final_text: str, recent_dialogue: str) -> O
         return "no question quoted"
     if question not in _norm(final_text):
         return "quoted question is not in the message"
-    not_hers = "\n".join(line for line in (recent_dialogue or "").splitlines() if not _CAROLINE_LINE.match(line))
+    not_hers = _not_carolines(recent_dialogue)
     if not re.search(r"\w", user_answer) or user_answer not in _norm(not_hers):
         return "quoted answer is not in the dialogue"
     return None
 
 
-_CAROLINE_LINE = re.compile(r"^\s*(?:\[[^\]]*\]\s*)?Caroline\b", re.IGNORECASE)
+# where an entry of the dialogue begins: "User: ..." or "Caroline: ..." (_usable_dialogue_lines), perhaps after a [stamp]
+_ENTRY_START = re.compile(r"^\s*(?:\[[^\]]*\]\s*)?(User|Caroline)\s*:", re.IGNORECASE)
+
+
+def _not_carolines(recent_dialogue: str) -> str:
+    """The dialogue without Caroline's own entries, each to its last line. Text before the first prefix is not hers."""
+    out, hers = [], False
+    for line in (recent_dialogue or "").splitlines():
+        m = _ENTRY_START.match(line)
+        if m:
+            hers = m.group(1).casefold() == "caroline"
+        if not hers:
+            out.append(line)
+    return "\n".join(out)
 
 
 def verify_already_answered(input: Any, output: Any) -> Optional[str]:
