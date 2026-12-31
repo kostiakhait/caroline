@@ -408,3 +408,11 @@ def test_an_edit_without_a_new_password_keeps_the_saved_one_and_the_role(page, m
     signed = [p for c, p in made if c == "email:listFolders" and p.get("imapServer") == "imap2.x.org"]
     assert signed and signed[0]["password"] == "p" and signed[0]["imapPort"] == 143 and signed[0]["smtpServer"] == "smtp2.x.org"
     assert touched == []
+
+def test_not_signed_in_is_told_in_plain_words_never_a_tools_text():
+    from app import mail_api
+    from app.plugins.notes_api import NotesApiError
+    r = mail_api._fail(NotesApiError("Not logged in yet. Call ensure_squirrelwisdom_login first (notes_login is disabled)."))
+    assert r.status_code == 401
+    body = r.body.decode()
+    assert '"code":"signin"' in body and "ensure_squirrelwisdom_login" not in body
