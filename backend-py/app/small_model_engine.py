@@ -2305,6 +2305,19 @@ _OBJECTION_MARKERS = re.compile(
 )
 
 
+async def _await_cancelling(awaitable: Any, tasks: "list[asyncio.Future | None]") -> Any:
+    """An await of the turn's setup. The early calls (rung advice, tier advice, the complexity call) are started at
+    once and awaited much later; a turn cancelled (Stop) or failed in between used to leave them running, and billed,
+    with nobody to read them. Any of `tasks` still running is cancelled then."""
+    try:
+        return await awaitable
+    except BaseException:
+        for task in tasks:
+            if task is not None and not task.done():
+                task.cancel()
+        raise
+
+
 def _objection_action(text: str, can_escalate: bool, can_retry: bool) -> str | None:
     """What a corrected reply that is the verifier's objection (_OBJECTION_MARKERS) leads to: "up", or "retry",
     while either is possible -- the objection is then the note of what is missing; else "ask": the verifier is asked
@@ -3696,6 +3709,7 @@ async def run_small_model_turn(
     # request, yet waited for the request spec and ran after it (2026-11-23: 3.5 s median, 7.3 s p90 between
     # small_model_resolved and small_model_complexity over 569 own calls, Oct-Nov) -- now alongside it.
     start_tier_task = asyncio.ensure_future(_start_tier_index(ai, cfg, request)) if start_tier is None else None
+    early_tasks = [rung_advice_task, tier_advice_task, start_tier_task]     # cancelled if the turn ends before reading them
 
     registry = build_tool_registry(tab_id)
     system = "\n\n".join([
@@ -3723,7 +3737,7 @@ async def run_small_model_turn(
     from app.chat_session import _format_timestamp_for_model
     from datetime import datetime, timezone
     sent_line = f"[Sent: {_format_timestamp_for_model(datetime.now(timezone.utc).astimezone())}]"
-    request_spec = await request_spec_task if request_spec_task is not None else None
+    request_spec = await _await_cancelling(request_spec_task, early_tasks) if request_spec_task is not None else None
     if request_spec:
         messages.append({"role": "user", "content": (
             f"{sent_line}\n[The task, formalized from the user's request -- this is the work to do. Every value "
@@ -3987,7 +4001,7 @@ async def run_small_model_turn(
         start_index = start_tier  # already decided by the fast lane's decline
         log_event("engine", "small_model_complexity", start_tier=start_index, source="fast_lane")
     else:
-        start_index = await start_tier_task
+        start_index = await _await_cancelling(start_tier_task, early_tasks)
         if tracker.looks_multi_target:
             # "check every mailbox" is a fan-out task, not necessarily a
             # COMPLEX dependent chain in _COMPLEXITY_PROMPT's own sense -- see
@@ -4000,12 +4014,12 @@ async def run_small_model_turn(
     # these tags -- see app/sw_tier_stats.py. Real user requests only.
     task_tags: list[str] = []
     if tier_advice_task is not None:
-        task_tags, advised = await tier_advice_task
+        task_tags, advised = await _await_cancelling(tier_advice_task, early_tasks)
         if advised is not None and advised > start_index:
             log_event("engine", "small_model_start_tier_raised", tab_id=tab_id, from_tier=start_index, to_tier=advised)
             start_index = advised
     if rung_advice_task is not None:
-        start_index = _raised_by_rung_advice(start_index, (await rung_advice_task)[0], tab_id)
+        start_index = _raised_by_rung_advice(start_index, (await _await_cancelling(rung_advice_task, early_tasks))[0], tab_id)
     escalation_notes: list[str] = []
     tiers_ran: list[int] = []
     closed_on: int | None = None
