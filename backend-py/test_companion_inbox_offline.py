@@ -56,6 +56,16 @@ def test_an_http_error_still_reads_every_tab_and_syncs(tick):
     assert reads == [_inbox("1"), _inbox("2"), _inbox("3")] and len(syncs) == 2
 
 
+def test_a_server_that_cannot_be_connected_to_in_time_is_unreachable_too(tick):
+    reads, syncs = tick(httpx.ConnectTimeout("timed out"))
+    assert reads == [_inbox("1")] and syncs == []
+
+
+def test_a_read_that_times_out_once_connected_still_reads_the_other_tabs_and_syncs(tick):
+    reads, syncs = tick(httpx.ReadTimeout("The read operation timed out"))
+    assert reads == [_inbox("1"), _inbox("2"), _inbox("3")] and len(syncs) == 2
+
+
 def test_online_nothing_changes(tick):
     reads, syncs = tick(None)
     assert len(reads) == 3 and len(syncs) == 2

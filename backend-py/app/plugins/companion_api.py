@@ -1243,10 +1243,11 @@ async def _drain_inbox(workspace_dir: str, inject_to_tab: InjectToTab, tab_ids: 
         inbox_path = remote_tabs.tab_key(me, tab_id, "inbox")
         try:
             inbox = await get_all_mine(inbox_path)
-        except httpx.TransportError as exc:
+        except (httpx.ConnectError, httpx.ConnectTimeout) as exc:
             # No connection at all (2026-11-20..22 live, "getaddrinfo failed" while offline): every tab's
             # read and then every sync of the tick failed the same way, each after its 3 attempts -- 252
-            # inbox_read_failed in two days, up to 21 a minute. An HTTP error (502/504) still goes per tab.
+            # inbox_read_failed in two days, up to 21 a minute. An HTTP error (502/504) still goes per tab,
+            # and so does a read that timed out once connected (a big inbox): the server is there.
             log_event("plugin:companion", "inbox_read_failed", tab_id=tab_id, error=str(exc) or type(exc).__name__,
                       server_unreachable=True, skipped_tabs=len(tab_ids) - index - 1)
             return False
