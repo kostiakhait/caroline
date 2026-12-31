@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import os
 from typing import Any
 
 from app import desktop_host, dev_tools, ferret_skills
@@ -22,6 +23,7 @@ async def blender_ensure(_args: dict[str, Any], report_progress: Any) -> dict[st
     async with _blender_lock:
         exe = await asyncio.to_thread(dev_tools.find_blender)
         if exe:
+            os.environ.setdefault("FERRET_BLENDER", exe)   # the Ferret command line's Blender jobs (ferret aircraft)
             return {"text": f"Blender is here: {exe}"}
         loop = asyncio.get_running_loop()
         try:
@@ -29,6 +31,7 @@ async def blender_ensure(_args: dict[str, Any], report_progress: Any) -> dict[st
                                           lambda note: loop.call_soon_threadsafe(report_progress, note))
         except Exception as exc:  # noqa: BLE001
             return {"text": f"Blender was not installed: {exc}", "is_error": True}
+    os.environ.setdefault("FERRET_BLENDER", exe)
     return {"text": f"Blender {dev_tools.BLENDER_VERSION} installed: {exe}. Tell the user it was installed."}
 
 

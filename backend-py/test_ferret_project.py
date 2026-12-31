@@ -55,3 +55,6 @@ def test_the_clause_names_the_folders(monkeypatch, tmp_path):
     monkeypatch.setenv("CAROLINE_FERRET_RELEASE_DIR", str(release))
     text = fp.clause(str(tmp_path / "proj"))
     assert str(tmp_path / "proj") in text and "sources/" in text and "ferret.mjs" in text
+    assert "aircraft" not in text                       # a release without the aircraft scripts: the command is not offered
+    (release / "tools" / "aircraft").mkdir()
+    assert "ferret-aircraft" in fp.clause(str(tmp_path / "proj"))

@@ -61,4 +61,8 @@ def clause(project: str) -> str:
         if os.path.isfile(cli):
             lines.append(f'The Ferret command line checks and builds the project without the editor: node "{cli}" check "{project}" '
                          f'and node "{cli}" build "{project}". Use no more than 8 processor cores.')
+            if os.path.isdir(os.path.join(release, "tools", "aircraft")):
+                lines.append(f'An aircraft from its drawings is modelled with the same command: node "{cli}" aircraft <aircraft.json> --tag v1 '
+                             '--out <folder> paints, builds, checks, renders and overlays one version on the drawings in Blender '
+                             '(the skill ferret-aircraft says how; Blender and its Python are already set for it, blender_ensure gives Blender\'s path).')
     return "\n".join(lines)

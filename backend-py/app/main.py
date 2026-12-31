@@ -390,6 +390,11 @@ async def _prune_redundant_archives_in_background() -> None:
 
 @app.on_event("startup")
 async def _start_background_loops() -> None:
+    try:   # the Ferret command line's Blender and Python jobs (ferret aircraft): her interpreter and the computer's Blender
+        from app import dev_tools as _dev_tools
+        await asyncio.to_thread(_dev_tools.export_ferret_tool_env)
+    except Exception as exc:  # noqa: BLE001 -- the tools' variables never stop the start
+        log_event("engine", "ferret_tool_env_failed", error=str(exc)[:200])
     # Needs a running event loop (asyncio.create_task inside both) -- can't
     # be started from the synchronous __main__ block below, which is why
     # this lives as a FastAPI startup hook instead (uvicorn.run() only

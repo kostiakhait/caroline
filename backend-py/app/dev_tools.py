@@ -46,6 +46,22 @@ def _version_key(path: Path) -> list[int]:
     return [int(n) for n in digits.split()]
 
 
+def export_ferret_tool_env() -> dict[str, str]:
+    """The Ferret command line's Blender and Python jobs (ferret aircraft) in her own processes: FERRET_PYTHON is her interpreter (it has
+    numpy and Pillow), FERRET_BLENDER the Blender found on the computer (CAROLINE_BLENDER first: RoCat's); what is set already stays."""
+    done: dict[str, str] = {}
+    if not os.environ.get("FERRET_PYTHON"):
+        exe = Path(sys.executable)
+        if exe.name.lower() == "pythonw.exe" and exe.with_name("python.exe").is_file():   # a console interpreter: its output is read
+            exe = exe.with_name("python.exe")
+        os.environ["FERRET_PYTHON"] = done["FERRET_PYTHON"] = str(exe)
+    if not os.environ.get("FERRET_BLENDER"):
+        found = find_blender()
+        if found:
+            os.environ["FERRET_BLENDER"] = done["FERRET_BLENDER"] = found
+    return done
+
+
 def find_blender() -> str | None:
     """CAROLINE_BLENDER, Caroline's own copy, then the computer's installs (newest first), then PATH."""
     given = os.environ.get("CAROLINE_BLENDER")
