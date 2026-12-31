@@ -39,6 +39,8 @@ def test_judge_says_what_is_missing():
 def test_cited_labels_reads_every_mark_form():
     assert wa.cited_labels("A [2]. B [3][1]. C [2, 3]. D [12]") == ["2", "3", "1", "12"]
     assert wa.cited_labels("no marks [a] [] here") == []
+    # a year in brackets is text, not a mark (2026-12-31: such an answer was refused as citing fact 2024)
+    assert wa.cited_labels("the 2024 report [2024] says so [3]") == ["3"]
 
 
 def test_answer_may_not_cite_a_fact_that_does_not_exist():

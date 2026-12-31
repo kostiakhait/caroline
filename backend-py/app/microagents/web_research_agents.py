@@ -210,7 +210,9 @@ def prompt_answer(input: Any, context: Any) -> str:
                                  question=input["question"], incomplete=incomplete, facts=_listing(rows))
 
 
-_CITATION = re.compile(r"\[(\d+(?:\s*,\s*\d+)*)\]")
+# A fact's number is counted from 1 (web_research.py); a year in brackets ("[2024]") or a page's own long footnote number is
+# text, not a mark of ours: an answer with one was refused as citing a fact that does not exist (2026-12-31).
+_CITATION = re.compile(r"\[(\d{1,3}(?:\s*,\s*\d{1,3})*)\]")
 
 
 def cited_labels(answer: str) -> List[str]:
