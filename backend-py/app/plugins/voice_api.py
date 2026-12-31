@@ -1332,10 +1332,14 @@ _REFUSAL_GARBAGE_PATTERNS = [
     re.compile(r"\bизвини(?:те)?[,.\s].{0,40}\bне могу\b", re.IGNORECASE),
     re.compile(r"\bкак (?:ИИ|языковая модель)\b", re.IGNORECASE),
 ]
-# A source that apologises or refuses on its own, in any of the languages the replies come in.
-_SOURCE_APOLOGY_OR_REFUSAL = re.compile(
-    r"\b(?:sorry|apologi[sz]e|unable to|can(?:'t|not)|won'?t|could(?:n'?t| not)|as an? (?:ai|language model)"
-    r"|извин|прост(?:и|ите)\b|не мог(?:у|ла|ли)?\b|не удалось|не получ|вибач|не можу)", re.IGNORECASE)
+# A source that apologises on its own, in any of the languages the replies come in. Not a bare "can't" or "не удалось"
+# (2026-12-31): "You can't go wrong with this one!" then excused the translator's "I'm sorry, I cannot help with that."
+# A source that refuses on its own is matched by the refusal tells themselves (_source_refuses).
+_SOURCE_APOLOGY = re.compile(r"\b(?:sorry|apologi[sz]e|извин|прост(?:и|ите)\b|вибач)", re.IGNORECASE)
+
+
+def _source_apologises_or_refuses(source: str) -> bool:
+    return bool(_SOURCE_APOLOGY.search(source)) or any(p.search(source) for p in _REFUSAL_GARBAGE_PATTERNS)
 _GENERAL_GARBAGE_PATTERNS = [
     *_REFUSAL_GARBAGE_PATTERNS,
     re.compile(r"\bmatching entry\b", re.IGNORECASE),
@@ -1490,7 +1494,7 @@ def _looks_like_narration_garbage(
             return False
         if p in _REFUSAL_GARBAGE_PATTERNS:
             # the translator's own refusal is short; a translation of an apologising reply is about as long as the reply
-            return len(text) >= 0.5 * len(source) and bool(_SOURCE_APOLOGY_OR_REFUSAL.search(source))
+            return len(text) >= 0.5 * len(source) and _source_apologises_or_refuses(source)
         return bool(p.search(source))
 
     return any(p.search(text) and not inherited(p) for p in patterns)

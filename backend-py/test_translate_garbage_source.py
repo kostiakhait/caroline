@@ -21,6 +21,19 @@ def test_the_translators_own_refusal_is_still_garbage():
     assert garbage("Извините, не могу помочь с этим запросом.", RU, max_chars=1000, source=src)
 
 
+def test_a_bare_cant_in_a_short_source_excuses_no_refusal():
+    """2026-12-31: "can't" said in passing is no apology; the translator's refusal of about the same length is still garbage."""
+    assert garbage("I'm sorry, I cannot help with that.", "English", max_chars=1000, source="Ты не прогадаешь с этим, не удалось бы лучше!")
+    assert garbage("I'm sorry, I cannot help with that.", "English", max_chars=1000, source="You can't go wrong with this one!")
+
+
+def test_a_source_that_refuses_or_apologises_in_its_own_words_keeps_its_translation():
+    src = "Не могу помочь с налогами, но вот список бухгалтеров рядом с вами."
+    assert not garbage("I can't help with taxes, but here is a list of accountants near you.", "English", max_chars=1000, source=src)
+    src = "Вибачте, не можу відкрити цей сайт: він не відповідає."
+    assert not garbage("Sorry, I can't help with opening this site: it does not answer.", "English", max_chars=1000, source=src)
+
+
 def test_brackets_and_ukrainian_names_from_the_source_are_kept():
     assert not garbage("[1] Первый пункт: билеты.", RU, max_chars=1000, source="[1] First item: the tickets.")
     assert garbage('{"text": "Готово"}', RU, max_chars=1000, source="Done.")
