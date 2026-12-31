@@ -8,6 +8,8 @@ request) or Settings' "Log in" button open it after that.
 
 from __future__ import annotations
 
+import asyncio
+
 from dataclasses import dataclass
 from typing import Any, Awaitable, Callable
 
@@ -53,6 +55,11 @@ class SwGateResult:
 
 async def require_sw_or_prompt(send: SendFn, no_ai_at_all: bool = False) -> SwGateResult:
     if is_logged_in():
+        return SwGateResult(True)
+    # hosted by RoCat: its account signs her in before any login window is shown (one sign-in for the browser and for her)
+    from app import external_session
+    if await external_session.acquire_from_rocat():
+        asyncio.get_running_loop().create_task(external_session.run_refresh_forever())
         return SwGateResult(True)
 
     if not has_auto_prompted_sw_login():
