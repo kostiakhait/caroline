@@ -2289,14 +2289,16 @@ def _looks_like_verdict(text: str) -> bool:
 _OBJECTION_MARKERS = re.compile(
     # "Wrong" only of "the reply" opening the text: "Your answer to question 3 is incorrect" is a homework check.
     r"^\W*(the|this) (reply|response)\b.{0,40}?\b(is|was) (incorrect|wrong|inaccurate|not (correct|accurate))\b|"
-    r"\b(the|this) (reply|response|answer)\b.{0,40}?\b(is|was) (incomplete|not (complete|finished))\b|"
+    # "Incomplete" likewise only of "the reply" opening the text: "This answer is incomplete: check step 3" is a homework check.
+    r"^\W*(the|this) (reply|response)\b.{0,40}?\b(is|was) (incomplete|not (complete|finished))\b|"
     r"\bthe assistant (did not|didn't|has not|hasn't|never|made no|failed to)\b|"
-    r"\byou (still )?need to (review|perform|run|call|check|confirm|verify|retrieve|do)\b.{0,80}?\b(note|tool|backup|vault|reply|step)|"
+    # what is left to do with the program's own things; "you still need to check step 3" / "...your notes" is said to a person
+    r"\byou (still )?need to (review|perform|run|call|check|confirm|verify|retrieve|do)\b.{0,80}?\b(tool|backup|vault)|"
     r"\bno tool calls? (was|were) made\b|\bno tools were (called|used|run)\b|"
     r"\bno [a-z]+_[a-z_]+ call\b|\bthe [a-z]+_[a-z_]+ calls? (repeatedly )?(failed|errored|returned)\b|"
     r"\b(none of the|no) (plan |parallel )?steps? (was |were )?(executed|performed|done|completed|marked)\b|"
     r"\bsteps?\b[^.]{0,160}?\b(declared|recorded)\b[^.]{0,40}?\b(but|yet) (never|not)\b|"
-    r"\bответ\w* (ещё |еще )?(не завершён|не завершен|не полный|неполн\w*)|"  # not "неверный": a homework check
+    r"^\W*ответ\w* (ещё |еще )?(не завершён|не завершен)|"  # opening the text; not "неверный" or "неполный": a homework check
     r"\bни один (из )?шаг\w* (плана )?не (был )?(выполнен|отмечен|сделан)|"
     r"\bпомощни(к|ца) не (выполнил|сделал|вызвал|проверил)",
     re.IGNORECASE | re.DOTALL,

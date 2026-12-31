@@ -38,6 +38,12 @@ REPLIES = [
     "Ответ неверный: семью восемь — пятьдесят шесть, а не пятьдесят четыре.",
     "I checked your essay: the answer to the second question is wrong, the war ended in 1945.",
     "Чтобы получить визу, вам нужно подать документы до пятницы; шаги такие: анкета, фото, оплата.",
+    # 2026-12-31: a check of a student's work, in the words of the program's bookkeeping
+    "This answer is incomplete: you still need to check step 3 and give the units.",
+    "Your reply to the landlord is not complete yet: you still need to confirm the dates in the reply.",
+    "Твой ответ неполный: нужно ещё проверить шаг 3.",
+    "Ответ неполный: во втором шаге не хватает единиц измерения.",
+    "You still need to review your notes before the test on Friday.",
 ]
 
 
