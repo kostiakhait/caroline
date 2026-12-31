@@ -251,11 +251,12 @@ class LadderMixin:
                 return              # Codex without rungs (app/codex_rungs.py): one model, no ladder
             text = (claude_ladder.user_text_of(item["message"]) or item.get("memory_advice_for")
                     or claude_ladder.internal_text_of(item["message"]) or "")
-            rung, why = await self._rung_advice_result(item)
+            advised, why = await self._rung_advice_result(item)
             real_user = bool(item.get("memory_advice_for"))
             floor = self._ladder_floor(text, rungs)
-            rung = min(max(rung or 0, self._refusal_floor, floor), len(rungs) - 1)
             current = claude_ladder.rung_index(self._ladder_model, rungs)
+            simple = advised is not None and rung_advice.clearly_simple(self.tab_id) is True
+            rung = claude_ladder.start_rung(advised, simple, current, max(self._refusal_floor, floor), len(rungs))
             if current is not None and rung < current:
                 last = self._ladder_last_result_at
                 cold = last is None or time.monotonic() - last > claude_ladder.CACHE_TTL_S
@@ -268,7 +269,8 @@ class LadderMixin:
             if await self._ladder_set_turn_model(turn):
                 self._ladder = turn
                 log_event("engine", "claude_ladder_turn_started", tab_id=self.tab_id, model=turn.model,
-                          advised_rung=rung, floor=rungs[floor] if floor else None, why=why[:300])
+                          advised_rung=advised, clearly_simple=simple, kept=current is not None and rung == current,
+                          floor=rungs[floor] if floor else None, why=why[:300])
         except Exception as exc:  # noqa: BLE001
             self._ladder = None
             log_event("engine", "claude_ladder_start_failed", tab_id=self.tab_id, error=str(exc)[:200])

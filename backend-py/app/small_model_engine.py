@@ -223,6 +223,8 @@ DEESCALATION_SENTINEL = "[[CAN_DEESCALATE]]"
 # B) cannot loop indefinitely -- same spirit as REPEATED_CALL_LIMIT below, just
 # for cross-tier bouncing instead of same-tier tool-call repetition.
 MAX_DEESCALATIONS = 2
+# Off since 2026-12-31 (the owner: the ladder goes down only by the start-rung advice on a clearly simple message).
+DEESCALATION_ALLOWED = False
 
 # Per explicit instruction (2026-10-15), a real incident: a sw-mode turn asked
 # to check every mailbox called request_info once and answered as if done --
@@ -3008,6 +3010,39 @@ def _raised_by_rung_advice(start_index: int, advised_rung: int | None, tab_id: s
     return advised_rung
 
 
+def _on_bottom_tier(workspace_dir: str, tab_id: str | None) -> bool:
+    """Whether the tab's last SW turn ended on the bottom tier (or it has none): only then may the fast lane answer."""
+    try:
+        last = next((h.get("end_rung") for h in reversed(rung_advice.recent(workspace_dir, tab_id or "")) if h.get("engine") == "sw"), None)
+    except Exception:  # noqa: BLE001
+        return True
+    return not isinstance(last, int) or last <= 0
+
+
+def _kept_tier(start_index: int, advised_rung: int | None, workspace_dir: str, tab_id: str | None, count: int) -> int:
+    """The cascade keeps the tier the tab's last SW turn ended on (2026-12-31, the owner: «убрать ВЕЗДЕ автопереключение
+    основной лестницы на слабую модель и переключать только принудительно микроагентом при заведомо простых задачах; в
+    целом оставлять текущую модель»): the start goes below it only when the start-rung advice judged this message clearly
+    simple. An Akinakes agent's turns never start below its lowest model (counted from the bottom, claude_ladder.floor_rung)."""
+    start = start_index
+    try:
+        if tab_id:
+            simple = advised_rung is not None and rung_advice.clearly_simple(tab_id) is True
+            last = next((h.get("end_rung") for h in reversed(rung_advice.recent(workspace_dir, tab_id)) if h.get("engine") == "sw"), None)
+            if isinstance(last, int) and not simple and last > start:
+                start = last
+            from app import akinakes_agents, claude_ladder
+            floor = claude_ladder.floor_rung([akinakes_agents.min_model_of_tab(tab_id)], tuple(range(count)))
+            start = max(start, floor)
+    except Exception as exc:  # noqa: BLE001 -- the start the turn already had
+        log_event("engine", "small_model_kept_tier_failed", tab_id=tab_id, error=str(exc)[:200])
+        return start_index
+    start = min(start, count - 1)
+    if start != start_index:
+        log_event("engine", "small_model_start_tier_kept", tab_id=tab_id, from_tier=start_index, to_tier=start)
+    return start
+
+
 async def _tool_advice(task: str, gap: str, calls: list[str], registry: "ToolRegistry", tried_groups: list[str],
                        tab_id: str | None) -> str | None:
     """The tool advisor for a retry (2026-10-22, explicit instruction: the checker that
@@ -3390,6 +3425,11 @@ async def try_fast_answer(
     multi-step tasks (find an email, summarize it, reply) to the weakest tier, which
     failed them. The fast model was benchmarked best at exactly this decision."""
     if not FAST_LANE_ENABLED or not product_role.fast_lane_applies(tab_id) or camerlengo_ai is None:
+        return None, None, None
+    if not _on_bottom_tier(workspace_dir, tab_id):
+        # The tab works on a higher tier: the fast model would take it down without the advice's word (2026-12-31,
+        # the owner: the ladder keeps the model it is on; _kept_tier).
+        log_event("engine", "small_model_fast_lane_skipped", tab_id=tab_id, why="tab above the bottom tier")
         return None, None, None
     started = time.monotonic()
     try:
@@ -3901,8 +3941,11 @@ async def run_small_model_turn(
         if advised is not None and advised > start_index:
             log_event("engine", "small_model_start_tier_raised", tab_id=tab_id, from_tier=start_index, to_tier=advised)
             start_index = advised
+    advised_rung = None
     if rung_advice_task is not None:
-        start_index = _raised_by_rung_advice(start_index, (await rung_advice_task)[0], tab_id)
+        advised_rung = (await rung_advice_task)[0]
+        start_index = _raised_by_rung_advice(start_index, advised_rung, tab_id)
+    start_index = _kept_tier(start_index, advised_rung, workspace_dir, tab_id, len(tiers))
     escalation_notes: list[str] = []
     tiers_ran: list[int] = []
     closed_on: int | None = None
@@ -3983,7 +4026,9 @@ async def run_small_model_turn(
                 except Exception as exc:  # noqa: BLE001 -- a head start must never cost the turn
                     log_event("engine", "small_model_on_candidate_failed", tab_id=tab_id, error=str(exc)[:300], error_type=type(exc).__name__)
             can_escalate = index < len(tiers) - 1
-            can_deescalate = index > 0 and deescalations_used < MAX_DEESCALATIONS
+            # The checker never takes a turn down (2026-12-31, the owner: «убрать ВЕЗДЕ автопереключение основной лестницы
+            # на слабую модель»): only the start-rung advice may, and only before a turn, for a clearly simple message.
+            can_deescalate = DEESCALATION_ALLOWED and index > 0 and deescalations_used < MAX_DEESCALATIONS
             try:
                 verified_text, action = await verify_candidate(candidate, can_escalate, can_deescalate, tier_trace, True)
             except _FundsExhaustedGivingUp as exc:

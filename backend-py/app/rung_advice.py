@@ -47,6 +47,19 @@ def note_may_act(tab_id: str, value: bool | None) -> None:
 def may_act(tab_id: str) -> bool | None:
     return _may_act.get(tab_id)
 
+
+# Whether the advice judged the tab's current message clearly simple (2026-12-31, the owner: the ladder keeps the model it is
+# on and goes down only when the microagent says the task is clearly simple). Per tab; None: no judgement (no advice).
+_clearly_simple: dict[str, bool | None] = {}
+
+
+def note_clearly_simple(tab_id: str, value: bool | None) -> None:
+    _clearly_simple[tab_id] = value
+
+
+def clearly_simple(tab_id: str) -> bool | None:
+    return _clearly_simple.get(tab_id)
+
 # (model, what it is good for), cheapest first -- what the microagent is shown.
 CLAUDE_LADDER: tuple[tuple[str, str], ...] = (
     ("haiku", "fast and cheap; small talk, lookups, simple errands and routine tool work"),
@@ -171,9 +184,12 @@ async def advise(engine: str, ladder: list[tuple[str, str]] | tuple, request: st
         log_event("engine", "turn_rung_advice", tab_id=tab_id, engine=engine, start_rung=None, failed=True,
                   error=str(exc)[:200] or type(exc).__name__, ms=int((time.monotonic() - started) * 1000))
         note_may_act(tab_id, None)
+        note_clearly_simple(tab_id, None)
         return None, ""
     acts = (output or {}).get("may_act_for_user")
     note_may_act(tab_id, acts if isinstance(acts, bool) else None)
+    simple = (output or {}).get("clearly_simple")
+    note_clearly_simple(tab_id, simple if isinstance(simple, bool) else None)
     rung = (output or {}).get("start_rung")
     why = str((output or {}).get("why") or "")
     if isinstance(rung, int) and not isinstance(rung, bool) and rung == len(shown) < len(ladder):
@@ -182,5 +198,6 @@ async def advise(engine: str, ladder: list[tuple[str, str]] | tuple, request: st
         rung = None
     log_event("engine", "turn_rung_advice", tab_id=tab_id, engine=engine, start_rung=rung,
               model=ladder[rung][0] if rung is not None else None, why=why[:300], may_act_for_user=may_act(tab_id),
+              clearly_simple=clearly_simple(tab_id),
               reaction=(output or {}).get("reaction"), ms=int((time.monotonic() - started) * 1000))
     return rung, why

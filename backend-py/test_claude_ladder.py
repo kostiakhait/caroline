@@ -88,6 +88,34 @@ def run(coro):
     return asyncio.run(coro)
 
 
+def simple_item(text="do it", rung=0):
+    """A real message the start-rung advice judged clearly simple and put on `rung`: the only way a turn goes below the
+    model it is on (2026-12-31)."""
+    from app import rung_advice
+
+    item = user_item(text)
+
+    async def advice():
+        rung_advice.note_clearly_simple("t", True)
+        return rung, "small talk"
+
+    item["rung_advice_task"] = advice()
+    return item
+
+
+def advised_item(text="do it", rung=0, simple=False):
+    from app import rung_advice
+
+    item = user_item(text)
+
+    async def advice():
+        rung_advice.note_clearly_simple("t", simple)
+        return rung, "advice"
+
+    item["rung_advice_task"] = advice()
+    return item
+
+
 # --- pure parts ---------------------------------------------------------------
 
 def test_user_text_skips_sent_line_and_markers():
@@ -134,13 +162,13 @@ def test_read_verdict():
 
 # --- the wiring ---------------------------------------------------------------
 
-def test_turn_starts_on_haiku_and_done_flushes_held(monkeypatch):
+def test_a_new_session_starts_on_the_main_rung_and_done_flushes_held(monkeypatch):
     s = Session()
     verdicts(monkeypatch, ("done", ""))
 
     async def go():
         await s._ladder_before_yield(user_item())
-        assert s.client.models == ["haiku"]
+        assert s.client.models == ["sonnet"]
         s._ladder_observe(text_wire("draft"))
         assert s._ladder_hold(text_wire("draft"))
         assert not s._ladder_hold(tool_wire())
@@ -158,7 +186,7 @@ def test_up_swallows_result_switches_model_and_queues_continuation(monkeypatch):
     calls = verdicts(monkeypatch, ("up", "file missing"), ("up", "still missing"), ("done", ""))
 
     async def go():
-        await s._ladder_before_yield(user_item())
+        await s._ladder_before_yield(simple_item())
         s._ladder_hold(text_wire("haiku draft"))
         assert await s._ladder_on_result(result_msg("haiku draft")) is True
         assert s.client.models == ["haiku", "sonnet"] and s.sent == [] and s._ladder.held == []
@@ -250,13 +278,13 @@ def test_reset_clears_state():
 
 def test_pinning_a_model_moves_a_client_the_ladder_had_switched(monkeypatch):
     s = Session()
-    run(s._ladder_before_yield(user_item()))              # Auto: the ladder puts the client on haiku
-    assert s.client.models == ["haiku"]
+    run(s._ladder_before_yield(user_item()))              # Auto: the ladder puts a new session on the main rung
+    assert s.client.models == ["sonnet"]
     monkeypatch.setattr("app.chat_session_mixins.ladder.get_model_override", lambda ws, p: "opus")
     run(s._ladder_before_yield(user_item()))              # the user picked Opus in Settings
-    assert s._ladder is None and s.client.models == ["haiku", "opus"]
+    assert s._ladder is None and s.client.models == ["sonnet", "opus"]
     run(s._ladder_before_yield(user_item()))              # and it stays there, no repeated switch
-    assert s.client.models == ["haiku", "opus"]
+    assert s.client.models == ["sonnet", "opus"]
 
 
 def test_message_during_a_judged_turn_joins_it_and_keeps_held_replies(monkeypatch):
@@ -313,24 +341,58 @@ def test_internal_note_on_hot_cache_keeps_raised_model():
     assert s.client.models == [] and s._ladder.model == "sonnet"
 
 
-def test_internal_note_on_cold_cache_goes_down():
+def test_internal_note_keeps_the_model_even_on_a_cold_cache():
+    # 2026-12-31, the owner: the ladder never goes down by itself; an internal note has no advice, so it keeps the model.
     s = Session()
     s._ladder_model, s._ladder_last_result_at = "opus", None
     run(s._ladder_before_yield(internal_item()))
+    assert s.client.models == [] and s._ladder.model == "opus"
+
+
+def test_a_real_message_keeps_the_model_unless_the_advice_says_clearly_simple():
+    s = Session()
+    s._ladder_model, s._ladder_last_result_at = "opus", None
+    run(s._ladder_before_yield(user_item()))                         # no advice
+    assert s.client.models == [] and s._ladder.model == "opus"
+    s._ladder = None
+    run(s._ladder_before_yield(advised_item(rung=0, simple=False)))  # advice lower, but not clearly simple
+    assert s.client.models == [] and s._ladder.model == "opus"
+    s._ladder = None
+    run(s._ladder_before_yield(advised_item(rung=1, simple=False)))  # never mind which rung it names
+    assert s.client.models == []
+    s._ladder = None
+    run(s._ladder_before_yield(simple_item()))                       # clearly simple: down
     assert s.client.models == ["haiku"]
 
 
-def test_real_message_descends_only_after_raised_work(monkeypatch):
+def test_the_advice_may_raise_the_model_without_clearly_simple():
+    s = Session()
+    s._ladder_model, s._ladder_last_result_at = "haiku", None
+    run(s._ladder_before_yield(advised_item(rung=1)))
+    assert s.client.models == ["sonnet"]
+
+
+def test_a_clearly_simple_message_descends_on_a_hot_cache_only_after_raised_work(monkeypatch):
     import time
 
     s = Session()
     s._ladder_model, s._ladder_last_result_at, s._ladder_raised_calls = "sonnet", time.monotonic(), 2
-    run(s._ladder_before_yield(user_item()))
+    run(s._ladder_before_yield(simple_item()))
     assert s.client.models == []
     s._ladder = None
     s._ladder_raised_calls = 8
-    run(s._ladder_before_yield(user_item()))
+    run(s._ladder_before_yield(simple_item()))
     assert s.client.models == ["haiku"] and s._ladder_raised_calls == 0
+
+
+def test_start_rung_rule():
+    assert cl.start_rung(None, False, None, 0, 3) == 1          # a new session: the main rung
+    assert cl.start_rung(None, False, 2, 0, 3) == 2             # no advice: kept
+    assert cl.start_rung(0, False, 2, 0, 3) == 2                # lower advice without clearly simple: kept
+    assert cl.start_rung(0, True, 2, 0, 3) == 0                 # clearly simple: down
+    assert cl.start_rung(0, True, 2, 2, 3) == 2                 # never below the floor
+    assert cl.start_rung(2, False, 0, 0, 3) == 2                # up: allowed
+    assert cl.start_rung(None, False, None, 0, 1) == 0
 
 
 # --- the stall guard: a turn going round in circles is raised to the top rung in the middle of it ------------------
@@ -406,7 +468,7 @@ def test_stall_not_on_the_top_rung_or_twice():
 
 def test_stall_check_raises_the_session_one_rung():
     session = Session()
-    run(session._ladder_before_yield(user_item()))
+    run(session._ladder_before_yield(simple_item()))
     turn = session._ladder
     assert turn is not None and turn.model == "haiku"
     turn.failures = 5
@@ -422,7 +484,7 @@ def test_stall_check_raises_the_session_one_rung():
 
 def test_stall_check_leaves_the_turn_if_the_switch_fails():
     session = Session(FakeClient())
-    run(session._ladder_before_yield(user_item()))
+    run(session._ladder_before_yield(simple_item()))
     session.client.fail = True
     session._ladder.failures = 5
     run(session._ladder_stall_check())
@@ -435,7 +497,7 @@ def test_a_turn_raised_in_its_middle_sends_what_the_lower_rung_said_before_the_a
     # that line as its result -- the report was lost.
     verdicts(monkeypatch)
     session = Session()
-    run(session._ladder_before_yield(user_item()))
+    run(session._ladder_before_yield(simple_item()))
     assert session._ladder_hold(text_wire("I will check the mail now."))
     session._ladder.failures = 5
     run(session._ladder_stall_check())

@@ -69,12 +69,13 @@ def test_an_agents_turn_never_starts_below_its_lowest_model():
     assert s.client.models == ["sonnet"] and s._ladder.model == "sonnet"
 
 
-def test_an_agent_without_a_lowest_model_starts_at_the_bottom():
+def test_an_agent_without_a_lowest_model_starts_on_the_main_rung_never_the_bottom():
+    # 2026-12-31: a round is a new session with no model of its own and no advice: the main rung, not the cheapest.
     rec = _agent()
     s = Session()
     s.tab_id = pseudo_tab.pseudo_tab_id("4", rec["id"])
     asyncio.run(s._ladder_before_yield(internal_item("Akinakes agent round 3: idle check")))
-    assert s.client.models == ["haiku"]
+    assert s.client.models == ["sonnet"]
 
 
 # --- the highest model (2026-12-30: Caroline sets both by how hard the work is) ---------
@@ -143,7 +144,7 @@ def test_the_owners_own_message_is_not_raised():
     s = Session()
     s.tab_id = "4"
     asyncio.run(s._ladder_before_yield(user_item("какая погода")))
-    assert s.client.models == ["haiku"]
+    assert s.client.models == ["sonnet"]          # a new session's main rung, not the acceptance's Opus
 
 
 def test_floor_on_a_shorter_ladder_stops_at_its_top():
