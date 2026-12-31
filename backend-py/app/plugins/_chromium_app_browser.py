@@ -88,9 +88,26 @@ _playwright_instance: Any = None
 _playwright_lock = asyncio.Lock()
 
 
+def _driver_dead(pw: Any) -> bool:
+    """Playwright's driver process is gone: every call on it and on what it opened fails with "Connection closed while
+    reading from the driver"."""
+    try:
+        return pw._impl_obj._connection._closed_error is not None  # noqa: SLF001 -- no public sign of it
+    except AttributeError:
+        return False
+
+
 async def _get_playwright() -> Any:
     global _playwright_instance
     async with _playwright_lock:
+        if _playwright_instance is not None and _driver_dead(_playwright_instance):
+            # 2026-12-31 live: the driver died while she opened her WhatsApp, and every later call of hers failed the
+            # same way, every 5 s, until RoCat was restarted. A new driver, and nothing kept of the dead one's.
+            log_event("plugin:appbrowser", "playwright_driver_restarted", windows=len(_windows))
+            _playwright_instance = None
+            _windows.clear()
+            cdp._cache.clear()  # noqa: SLF001 -- its pages are the dead driver's too
+            rocat.forget()
         if _playwright_instance is None:
             _playwright_instance = await async_playwright().start()
         return _playwright_instance
@@ -185,6 +202,8 @@ async def _close_window_process(window: _Window) -> None:
 async def _open_window(label: str, url: str | None, headless: bool | None = None,
                        on_screen: bool | None = None) -> _Window:
     want = _modes.get(label, False) if headless is None else headless
+    if _playwright_instance is not None and _driver_dead(_playwright_instance):
+        await _get_playwright()   # its windows are dropped: they are opened again below
     existing = _windows.get(label)
     if existing is not None and existing.page.is_closed():
         _windows.pop(label, None)
