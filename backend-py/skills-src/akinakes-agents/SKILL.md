@@ -29,6 +29,34 @@ another one asks you over the bus.
 "is there work for you?", default 600); `domains` (its fields of work on the bus, comma-separated: a message to such a
 field without an addressee goes to it). It starts within seconds.
 
+## Its models
+
+Every agent has a lowest and a highest model of its turns (`min_model`, `max_model`: haiku < sonnet < opus). Choose both
+by how hard its work is when you create it and whenever its work changes; when you give none, the product chooses them
+from the theme of its work (routine watching and reporting: no floor; work with judgement: sonnet; modelling, code,
+design, research and anything checked against an original: opus). A round never starts below the model the agent's
+work under review was made on.
+
+## Reports, verdicts and the list of points
+
+- The agent hands a finished version in with `agent_report_submit` (subject, version, files, the points it closed with the
+  files that show them). It reaches you once as a `[report]`; the same version handed in again is merged, not resent.
+- You decide each version **once** with `agent_review_verdict`: `accept`, or `return` with `reopen` (points it showed done
+  that are not, with why) and `new_items` (what else is wrong). Open the files yourself first; the agent's own list is not
+  your check.
+- Later findings on the same version: `agent_review_items`. A finding that does not stand: `agent_review_drop`.
+  The list of points: `agent_review_show`. A second verdict on a version is refused; an acceptance is taken back only
+  with `reopen_reason` naming the file of that version that shows what is wrong.
+- A point the agent claims done counts only when its files changed since its previous version.
+- A point returned open twice in a row **stops** its subject: the agent builds nothing more on it. More of the same will
+  not help: decide the approach (another method or tool, the point dropped, the work given up, a question to the owner)
+  and send it with `agent_review_unstall`.
+
+## Its task state
+
+The agent keeps `state.md` with `agent_state_set`: the task, what was decided, which file or script does what, the
+current version, what is pending. Every round gets it whole; of the journal only the tail.
+
 ## The owner's controls
 
 - **Look**: `agent_list`, `agent_show` (settings, latest monologue, bus correspondence, journal). The same on the page.

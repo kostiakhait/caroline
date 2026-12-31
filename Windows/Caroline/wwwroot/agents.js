@@ -13,13 +13,13 @@
     stoppedNote: "Всё остановлено", empty: "Агентов пока нет. Их заводит Кэролайн по вашей просьбе, или создайте агента здесь.",
     name: "Имя", description: "Описание", mode: "Модель", save: "Сохранить", suspend: "Приостановить", resume: "Запустить",
     delete: "Удалить", rename: "Переименовать", cancel: "Отмена", journal: "Журнал", newAgent: "Новый агент", saved: "Сохранено",
-    working: "работает", waiting: "ждёт", suspended: "приостановлен", never: "ещё не работал", last: "последний раз",
+    working: "работает", waiting: "ждёт", suspended: "приостановлен", interrupted: "прерван, продолжит при запуске", never: "ещё не работал", last: "последний раз",
     ok: "Готово", menu: "Меню", nothing: "Пока пусто.", minModel: "Модель не ниже", maxModel: "Модель не выше", anyModel: "любая",
     confirmDelete: (n) => `Удалить агента «${n}» со всей его памятью, календарём, папкой и журналом?`,
     renameText: "Новое имя агента", unreachable: "Не удаётся связаться с Кэролайн. Она запущена?",
   };
   const EN = {
-    newAgent: "New agent", saved: "Saved", working: "working", waiting: "waiting", suspended: "suspended", never: "not run yet",
+    newAgent: "New agent", saved: "Saved", working: "working", waiting: "waiting", suspended: "suspended", interrupted: "interrupted, goes on at start", never: "not run yet",
     last: "last run", ok: "OK", nothing: "Nothing yet.",
     confirmDelete: (n) => `Delete the agent "${n}" with all its memory, calendar, folder and journal?`,
     renameText: "New name of the agent", unreachable: "Cannot reach Caroline. Is she running?",
