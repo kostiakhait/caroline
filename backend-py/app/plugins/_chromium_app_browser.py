@@ -91,10 +91,16 @@ _playwright_lock = asyncio.Lock()
 def _driver_dead(pw: Any) -> bool:
     """Playwright's driver process is gone: every call on it and on what it opened fails with "Connection closed while
     reading from the driver"."""
+    # 2027-01-01 live: the driver died at 17:55 and this said "alive" for 45 minutes. When the driver's pipe ends,
+    # Playwright puts the error on the transport's on_error_future; _closed_error is set only by a deliberate stop.
     try:
-        return pw._impl_obj._connection._closed_error is not None  # noqa: SLF001 -- no public sign of it
+        connection = pw._impl_obj._connection  # noqa: SLF001 -- no public sign of it
     except AttributeError:
         return False
+    if getattr(connection, "_closed_error", None) is not None:
+        return True
+    failed = getattr(getattr(connection, "_transport", None), "on_error_future", None)
+    return failed is not None and failed.done()
 
 
 async def _get_playwright() -> Any:
@@ -560,7 +566,7 @@ async def forget_profile(label: str) -> dict[str, Any]:
         if not url:
             return {"label": label, "deleted": False, "reason": "no such tab"}
         connected = await rocat.browser(await _get_playwright())
-        await rocat.forget(connected.contexts[0], url)
+        await rocat.sign_out(connected.contexts[0], url)
         await close_window(label)
         rocat._remember(label, None)
         return {"label": label, "deleted": True, "note": "the site is signed out in RoCat, for the person too: the profile is shared"}

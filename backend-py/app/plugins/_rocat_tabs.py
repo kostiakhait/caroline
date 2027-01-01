@@ -645,7 +645,7 @@ async def download(page: Page, click: Any, folder: Path) -> tuple[Path, str]:
     return files[0], names[0] if names else files[0].name
 
 
-async def forget(context: Any, url: str) -> None:
+async def sign_out(context: Any, url: str) -> None:
     """Sign the label's site out: its cookies and stored data leave the profile."""
     parts = urllib.parse.urlsplit(url)
     if parts.scheme not in ("http", "https"):
