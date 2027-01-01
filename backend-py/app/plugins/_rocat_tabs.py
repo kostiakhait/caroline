@@ -330,9 +330,12 @@ async def browser(playwright: Any) -> Any:
                     _waiting_until = 0.0
             # no_defaults: nothing of Playwright's (downloads, emulation) is put on the person's own tabs.
             async def attach() -> Any:
+                from app.plugins import _cdp_relay  # noqa: PLC0415 -- by way of the relay: no page of the person's is stopped
+
+                headers = _devtools()[1]
                 return await playwright.chromium.connect_over_cdp(
-                    _devtools_url(),
-                    headers={"x-rocat-token": os.environ["CAROLINE_ROCAT_CDP_TOKEN"]}, no_defaults=True, timeout=await connect_timeout_ms())
+                    await _cdp_relay.endpoint(_devtools_url, headers),
+                    headers=headers, no_defaults=True, timeout=await connect_timeout_ms())
 
             await _wake_all()
             try:
