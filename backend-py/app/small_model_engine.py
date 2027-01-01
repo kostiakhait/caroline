@@ -177,7 +177,9 @@ _DISALLOWED_TOOL_NAMES = {"notes_login"}
 # note), then a dev-tree sibling-repo checkout as a fallback for a repo
 # checkout that hasn't been packaged yet.
 _SHIPPED_CAMERLENGO_DIR = Path(__file__).resolve().parent.parent / "camerlengo"
-_DEV_TREE_CAMERLENGO_DIR = Path(__file__).resolve().parents[3] / "reforce"
+# A repo checkout uses the same vendored files the build ships (reforce@caroline), never a sibling reforce checkout: that is
+# the server's code, whose Linux paths (/mnt/remote/...) land in the root of a Windows drive. Caroline stays inside its own folder.
+_DEV_TREE_CAMERLENGO_DIR = Path(__file__).resolve().parent.parent / "camerlengo-vendor-stubs"
 
 
 def _resolve_camerlengo_dir() -> Path | None:
