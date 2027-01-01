@@ -12,7 +12,9 @@ LOGIN_PROBE_EVERY_S = 30.0   # while a tab waits for the Claude login: how often
 class RetryReconnectMixin:
     # --- held while the login is gone (PLAN-AKINAKES-AGENTS section 1a) ----------------------------------------------
     def _login_blocked(self) -> bool:
-        return self.conn_state.get("kind") == "not_logged_in" and getattr(self, "engine_kind", "claude") == "claude"
+        # the Claude login, or the SquirrelWisdom sign-in an SW tab on Codex needs for its model key
+        return self.conn_state.get("kind") == "not_logged_in" and (
+            getattr(self, "engine_kind", "claude") == "claude" or bool(getattr(self, "engine_sw", False)))
 
     def _hold_for_login(self, item: dict[str, Any]) -> None:
         if not item.get("text") and not item.get("attachments"):
@@ -42,17 +44,22 @@ class RetryReconnectMixin:
         self._login_probe_at = now
         self._login_probe_running = True
         try:
-            from app.subscription_mode import invalidate_claude_auth_status, resolve_mode
-            invalidate_claude_auth_status()        # a login done anywhere (Settings, a terminal) is seen, not a cached "no"
-            mode = await resolve_mode(self.workspace_dir, self.tab_id)
+            if getattr(self, "engine_sw", False):
+                # an SW tab on Codex waits for its model key (a SquirrelWisdom session), not for a Claude login
+                from app.model_key_provisioning import get_model_provider_key
+                source = "sw" if await get_model_provider_key() else "none"
+            else:
+                from app.subscription_mode import invalidate_claude_auth_status, resolve_mode
+                invalidate_claude_auth_status()    # a login done anywhere (Settings, a terminal) is seen, not a cached "no"
+                source = (await resolve_mode(self.workspace_dir, self.tab_id)).chat_source
         except Exception as exc:  # noqa: BLE001 -- a probe that fails is tried again next time
             log_event("engine", "login_probe_failed", tab_id=self.tab_id, error=str(exc))
             return False
         finally:
             self._login_probe_running = False
-        if mode.chat_source == "none" or not self._login_blocked():
+        if source == "none" or not self._login_blocked():
             return False
-        await self._resume_after_login(mode.chat_source)
+        await self._resume_after_login(source)
         return True
 
     async def _resume_after_login(self, chat_source: str) -> None:

@@ -90,3 +90,41 @@ def test_signed_in_with_nothing_held_the_tab_is_simply_connected(session, monkey
 def test_another_engine_is_never_held(session):
     session.engine_kind = "openai"
     assert session._login_blocked() is False
+
+
+# An SW tab on Codex without its model key (2027-01-01, the owner's phone: Codex went to OpenAI's own API with no credential
+# and answered "401 Unauthorized" every minute): it waits signed out like a Claude tab, and goes on once the key comes.
+def sw_key(monkeypatch, key):
+    from app import model_key_provisioning
+
+    async def get():
+        return key
+
+    monkeypatch.setattr(model_key_provisioning, "get_model_provider_key", get)
+
+
+def test_an_sw_tab_without_its_key_holds_the_messages(session, monkeypatch):
+    session.engine_kind, session.engine_sw = "openai", True
+    sw_key(monkeypatch, None)
+    assert session._login_blocked() is True
+
+    async def go():
+        session.submit("hello", [], True, False)
+        await asyncio.sleep(0)
+
+    asyncio.run(go())
+    assert [h["text"] for h in session.login_blocked_queued_turns] == ["hello"]
+    assert not session.queue
+
+
+def test_an_sw_tab_goes_on_once_its_key_comes(session, monkeypatch):
+    session.engine_kind, session.engine_sw = "openai", True
+    session.login_blocked_queued_turns = [{"text": "hello", "attachments": [], "is_real_user": True, "is_voice": False}]
+    resubmitted = []
+    session.submit = lambda text, attachments, is_real_user, is_voice, pending_text=None: resubmitted.append(text)
+    sw_key(monkeypatch, None)
+    assert asyncio.run(session._check_login_restored(force=True)) is False
+    assert resubmitted == []
+    sw_key(monkeypatch, "key.session")
+    assert asyncio.run(session._check_login_restored(force=True)) is True
+    assert resubmitted == ["hello"] and session.conn_state["kind"] == "restarting"

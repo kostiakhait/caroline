@@ -1011,6 +1011,20 @@ class EngineLifecycleMixin:
                         if not sw_key:
                             gate = await require_sw_or_prompt(self.send, True)
                             log_event("engine", "sw_codex_no_key", tab_id=self.tab_id, gate_ok=gate.ok)
+                            # Without the key Codex is not started at all (2027-01-01, the owner's phone: it went to OpenAI's
+                            # own API with no credential, "401 Unauthorized" every minute, and she looked broken instead of
+                            # signed out). The tab waits signed out; the queued messages stay queued, new ones are held, and
+                            # the key is asked again by the watchdog and at every new message (_check_login_restored).
+                            self.client = None
+                            await self._apply_conn_state(    # at once: the wait below reads it
+                                "not_logged_in",
+                                "Caroline is not signed in to SquirrelWisdom -- sign in to continue.",
+                            )
+                            self.connecting_since = None       # waiting signed out is no connection attempt for _check_hang
+                            while not self.ended and self._login_blocked():
+                                self.last_activity = time.monotonic()
+                                await asyncio.sleep(2.0)
+                            continue
                     self.client = CodexEngine(build_codex_options(self.workspace_dir, system_prompt_append, mcp_servers,
                                                                   resume_session_id, self.tab_id, sw_key=sw_key if self.engine_sw else None))
                 else:

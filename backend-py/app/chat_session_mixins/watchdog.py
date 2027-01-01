@@ -434,6 +434,8 @@ class WatchdogMixin:
             # completely separate stall detection for this turn -- _TurnStalled/
             # STALL_TIMEOUT_S). Skip entirely; nothing here applies to this mode.
             return
+        if self.client is None and self._login_blocked():
+            return      # no engine runs while the tab waits signed out (an SW tab without its model key): nothing can hang
         # Bug fix (2026-09-15), per explicit instruction: "Это должно быть
         # 90-секунд отсчитываемых, когда ничего не происходит: процессы не
         # потребляют процессор и не меняется загрузка памяти. Это не
