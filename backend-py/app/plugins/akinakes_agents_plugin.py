@@ -400,7 +400,7 @@ _USAGE = "\n\n".join((
     "Google Play publisher, the keeper of a Facebook channel, a representative in the correspondence with a given person "
     "or on a given theme, a coordinator of other agents on a theme. It has its own memory, calendar and working folder, "
     "all of Caroline's tools, and runs on Claude, SW or OpenAI. It has no dialogue with the owner: he sees its work on "
-    "the Akinakes Agents page in Cat Tools. A one-off job is a worker, a single later check is a reminder: no agent for those.",
+    "the Akinakes Agents page in Cat Tools. A one-off job is a task (task_start), a single later check is a reminder: no agent for those.",
     "Only you create agents: when the owner asks, or on your own when a line of work calls for one. An agent asks you over "
     "the bus when it needs another one.",
     "The owner's controls: agent_list and agent_show to look; agent_update to change purpose, description, conditions, "

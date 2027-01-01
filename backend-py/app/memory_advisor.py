@@ -133,6 +133,7 @@ async def memory_block(message: str, dialogue: list[str] | None = None, tab_id: 
     from app.login_api import is_logged_in
 
     message = (message or "").strip()
+    _last_route.pop(tab_id or "1", None)
     if not message or not is_logged_in():
         return ""
     started = time.monotonic()
@@ -161,6 +162,13 @@ DIALOGUE_LINES = 8
 _split_parts: dict[str, list[dict[str, Any]]] = {}
 # A part queued as its own turn is not routed again: its matter is already known.
 _route_hints: dict[tuple[str, str], dict[str, Any]] = {}
+# What the last message routed in a tab is about, for app/task_router.py: matter, importance, and, of a message with several
+# tasks, the text and the files of the one this turn is for.
+_last_route: dict[str, dict[str, Any]] = {}
+
+
+def take_route(tab_id: str | None) -> dict[str, Any]:
+    return _last_route.pop(tab_id or "1", {})
 
 
 def take_split_parts(tab_id: str | None) -> list[dict[str, Any]]:
@@ -268,6 +276,8 @@ async def route_block(message: str, dialogue: list[str], tab_id: str | None) -> 
                 ti.pending_new[tab_id] = importance
             what = "a NEW matter (no open track covers it; save_info will open one)"
         level = ti.detail_level(importance)
+        _last_route[tab_id or "1"] = {"matter": matter, "importance": importance, "text": part.get("text") if parts[1:] else "",
+                                      "attachments": part.get("attachments") or []}
         rest = parts[1:]
         if rest:
             _split_parts[tab_id or "1"] = [

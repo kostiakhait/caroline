@@ -743,6 +743,7 @@ class DialogueTranscriptMixin:
             "message": {"type": "user", "message": {"role": "user", "content": content}, "parent_tool_use_id": None},
             "is_voice": is_voice,
             "memory_advice_for": memory_advice_for,
+            "attachments": list(attachments or []) if memory_advice_for is not None else [],
         })
         self._queue_event.set()
     def _schedule_recent_24h_dialogue_refresh(self) -> None:

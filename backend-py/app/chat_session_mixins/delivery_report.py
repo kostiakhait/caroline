@@ -93,8 +93,8 @@ class DeliveryReportMixin:
     def _dr_finish(self, message: Any) -> None:
         """A real turn has ended and its answer stands. Starts the check in the background."""
         record, self._dr = self._dr, None
-        if record is None:
-            return
+        if record is None or getattr(self, "_turn_handed", False):
+            return  # the work is an executor's: its result is checked when it is handed in (app/task_executors.py)
         if getattr(message, "is_error", False) or not record.has_work:
             return  # an error is handled by the retry machinery; with no work done there is nothing to report on
         asyncio.create_task(self._dr_remember_method(record))

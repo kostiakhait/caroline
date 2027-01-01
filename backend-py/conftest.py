@@ -4,7 +4,20 @@ app/sw_reach.py keeps whether squirrelwisdom.com answered last in module state. 
 and fail (a network without it) would leave it set, and every later test that submits a turn would find the turn queued. Each
 test starts with the server taken as reachable; a test about reachability sets it itself."""
 
+import os
+import tempfile
+
 import pytest
+
+
+def pytest_configure(config):
+    """No test ever writes into the workspace of the Caroline installed on this machine: before any module of hers is
+    imported, the workspace is a folder of the run's own (beside --basetemp, when one is given). 2027-01-01: a made-up letter
+    of a test stood in the owner's own record of what was sent."""
+    base = config.option.basetemp
+    folder = f"{base}-workspace" if base else tempfile.mkdtemp(prefix="caroline-test-workspace-")
+    os.makedirs(folder, exist_ok=True)
+    os.environ["CAROLINE_WORKSPACE_DIR"] = str(folder)
 
 
 @pytest.fixture(autouse=True)

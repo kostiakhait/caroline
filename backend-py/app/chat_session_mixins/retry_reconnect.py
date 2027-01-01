@@ -2,8 +2,14 @@ from __future__ import annotations
 
 import time
 
-from app import product_role
+from app import limit_pauses, product_role
 from app.chat_session_shared import *  # noqa: F401,F403 -- see that module's own header
+
+
+def _is_pseudo(tab_id: str) -> bool:
+    from app import pseudo_tab   # late: pseudo_tab imports the session lazily too
+
+    return pseudo_tab.is_pseudo_tab_id(tab_id)
 
 
 LOGIN_PROBE_EVERY_S = 30.0   # while a tab waits for the Claude login: how often `claude auth status` is read afresh
@@ -93,6 +99,27 @@ class RetryReconnectMixin:
         if clear_persisted:
             clear_pending_api_retry(self.workspace_dir, self.tab_id)
     # edition:cut claude-session code no longer reached
+    def _wait_for_limit(self, reason: str, fire: Any) -> Any:
+        """The end of a limit is one pause for everybody on the same account (app/limit_pauses.py): this session waits in its
+        queue and does not ask by itself. A task's or an agent's session does not wait at all: its card does. Returns what
+        stands in the retry timer's place, or None when the session keeps its own timer (another failure; no loop here)."""
+        if not limit_pauses.active() or not limit_pauses.is_limit(reason):
+            return None
+        from app import task_model
+
+        if not task_model.enabled(self.tab_id):
+            return None
+        mode = limit_pauses.mode_of(self)
+        if limit_pauses.hit(mode, self.tab_id, reason):
+            from app import task_executors
+
+            task_executors.tell_of_limit(self.tab_id, mode, str(self.conn_state.get("reason") or ""))
+        if task_model.card_of_tab(self.tab_id) is not None:
+            from app import task_executors
+
+            task_executors.on_limit(self.tab_id)
+        return limit_pauses.LimitWait(mode, self.tab_id, fire, dialogue=not _is_pseudo(self.tab_id))
+
     def _redo_turn_after_image_removed(self) -> None:
         """The API dropped an image of the conversation and the CLI answered with that instead of a reply: the turn is done again
         right away (the image is no longer there). Once per ten minutes, so a turn that keeps failing cannot loop."""
@@ -148,8 +175,7 @@ class RetryReconnectMixin:
                 is_voice,
             )
 
-        loop = asyncio.get_event_loop()
-        self.api_retry_timer = loop.call_later(API_RETRY_INTERVAL_MS / 1000, _fire)
+        self.api_retry_timer = self._wait_for_limit(reason, _fire) or asyncio.get_event_loop().call_later(API_RETRY_INTERVAL_MS / 1000, _fire)
     # edition:end
     # edition:cut claude-session code no longer reached
     def _schedule_one_shot_followup_check(self, reason: str, is_voice: bool) -> None:
@@ -224,8 +250,7 @@ class RetryReconnectMixin:
             # cc_cli_limit_message handler and calls this method fresh. That
             # IS the retry loop now, same shape as every other flat retry.
 
-        loop = asyncio.get_event_loop()
-        self.one_shot_followup_timer = loop.call_later(ONE_SHOT_FOLLOWUP_CHECK_DELAY_MS / 1000, _fire)
+        self.one_shot_followup_timer = self._wait_for_limit(reason, _fire) or asyncio.get_event_loop().call_later(ONE_SHOT_FOLLOWUP_CHECK_DELAY_MS / 1000, _fire)
     # edition:end
     def _clear_one_shot_followup_timer(self, clear_persisted: bool = True) -> None:
         """Same `clear_persisted=False`-only-from-dispose() reasoning as

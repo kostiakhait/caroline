@@ -683,6 +683,19 @@ def running_agents_pointer_instruction(file_path: str | None) -> str:
     )
 
 
+def tasks_instruction(applies: bool) -> str:
+    """The dialogue hands work out and does none of it (the owner, 2027-01-01; app/task_router.py, app/task_executors.py)."""
+    if not applies:
+        return ""
+    return (
+        "This conversation is where you and the user talk; the work itself is done apart from it, each task by one worker of yours or "
+        "by the agent whose line of work it is. You understand what is wanted, hand it out (most messages are already handed out before "
+        "they reach you, and a note says so), pass the user's further words on, check each result yourself, and report. Keep your turns "
+        "here short: a task of several steps is never carried out in this conversation, hand it over with task_start. To the user all "
+        "of it is you: you say \"I\", and never speak of workers, hand-overs, cards or internal numbers."
+    )
+
+
 def pseudo_tab_pointer_instruction(applies: bool) -> str:
     """Per explicit instruction (2026-10-15, reshaped 2026-10-19): "основная
     модель вообще не должна заниматься фоновыми задачами, только знать об их

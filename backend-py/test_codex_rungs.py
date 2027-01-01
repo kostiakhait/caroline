@@ -131,6 +131,7 @@ class FakeCodex:
 def codex(monkeypatch, tmp_path):
     monkeypatch.setattr("app.chat_session_mixins.ladder.get_model_override", lambda ws, provider: None)
     monkeypatch.delenv("CAROLINE_NO_LADDER", raising=False)
+    monkeypatch.setattr("app.task_model.enabled", lambda tab_id: False)      # a held model: test_task_model.py
 
     async def assign(catalog, previous):
         return ("m-fast", "m-sol", "m-astra"), "descriptions"

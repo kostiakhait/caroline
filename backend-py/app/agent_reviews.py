@@ -360,6 +360,15 @@ def prompt_text(agent_dir: Path) -> str:
     return "\n".join(out)
 
 
+def unfinished(agent_dir: Path) -> bool:
+    """Something the agent handed in is not accepted yet, or has open points."""
+    for sub in load(agent_dir)["subjects"].values():
+        last = _last_version(sub)
+        if _open_items(sub) or (last is not None and last["status"] != "accepted"):
+            return True
+    return False
+
+
 def summary_rows(agent_dir: Path) -> list[dict[str, Any]]:
     """For the card and agent_show: per subject its last version, state, open points and whether it is stopped."""
     data = load(agent_dir)

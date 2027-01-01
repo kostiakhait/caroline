@@ -153,7 +153,7 @@ from app import pseudo_tab
 from app.agent_definitions import caroline_agents
 from app.policies import (
     ALWAYS_ON_INSTRUCTIONS, continuity_pointer_instruction, language_hint_instruction, recent_dialogue_history_instruction,
-    running_agents_pointer_instruction, pseudo_tab_pointer_instruction,
+    running_agents_pointer_instruction, pseudo_tab_pointer_instruction, tasks_instruction,
 )
 from app.operations import REGISTRY
 from app.pdf_pages import extract_pdf_page_texts
@@ -2009,6 +2009,7 @@ __all__ = [
     'recent_dialogue_history_instruction',
     'running_agents_pointer_instruction',
     'pseudo_tab_pointer_instruction',
+    'tasks_instruction',
     'REGISTRY',
     'extract_pdf_page_texts',
     'ProcessActivityMonitor',

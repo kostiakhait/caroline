@@ -348,7 +348,7 @@
   let carolineStatusReason = "";
   // "working" only because her executors (sub-agents, background tasks) work after her turn is over (backend kind
   // "executors", PLAN-AKINAKES-AGENTS section 1): the lamp blinks and the status bar says who, but there is no turn
-  // of hers to time, self-heal or Stop.
+  // of hers to time or self-heal. Stop is shown: it stops what they do.
   let carolineExecutorsOnly = false;
   let carolineExecutors = 0;   // how many executors of this tab run now (backend agent_registry), for the counter
 
@@ -1792,7 +1792,8 @@
   // toggleVoiceRecording/stopVoiceSession) -- OR'd together, not just the
   // first one.
   function updateStopBtnVisibility() {
-    const busy = (carolineStatus === "working" && !carolineExecutorsOnly) || carolineStatus === "recovering";
+    // Her tasks run apart from her turn (2027-01-01): Stop stops them too, so it is there while only they work.
+    const busy = carolineStatus === "working" || carolineStatus === "recovering";
     // Also while a reply is being read aloud (2026-10-12): the turn is over by then, so
     // the chat had no Stop at all for the voice -- seen live, the only Stop left was the
     // one on the talking-head window.

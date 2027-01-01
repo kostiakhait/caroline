@@ -83,7 +83,9 @@ completion:
 * **Account and platform:** `login_plugin`, `sw_api` (the shared SquirrelWisdom v2 client:
   `call_v2`, credentials in `~/.mcp-notes/credentials.json`), `consult_plugin`, `anvar_plugin`,
   `calendar_plugin`, `scheduler_plugin` (reminders), `akinakes_agents_plugin` (Akinakes agents: create,
-  change, suspend, delete, the agent bus, the claims, Stop everything; see app/akinakes_agents.py), `shell_plugin`, `skills_plugin`
+  change, suspend, delete, the agent bus, the claims, Stop everything; see app/akinakes_agents.py),
+  `tasks_plugin` (the tasks of a tab: start, message, cancel, accept, return, move; step, ask and result for who does them;
+  see app/task_executors.py), `shell_plugin`, `skills_plugin`
   (`use_skill`, `read_skill_file`), `time_plugin`.
 
 ## Adding a tool

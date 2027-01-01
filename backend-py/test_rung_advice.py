@@ -18,6 +18,7 @@ from test_claude_ladder import Session, result_msg, run, text_wire, user_item, v
 def isolated(monkeypatch, tmp_path):
     monkeypatch.setattr("app.chat_session_mixins.ladder.get_model_override", lambda ws, provider: None)
     monkeypatch.delenv("CAROLINE_NO_LADDER", raising=False)
+    monkeypatch.setattr("app.task_model.enabled", lambda tab_id: False)      # a held model: test_task_model.py
     ra._memory.clear()
     return tmp_path
 

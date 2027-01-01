@@ -252,16 +252,19 @@ def test_a_cancel_cuts_the_round_off_and_the_next_round_reads_it(monkeypatch):
     class Fresh:
         tab_id = pseudo_tab.pseudo_tab_id("4", rec["id"])
 
-        def inject_proactive(self, text, **_kw):
+        def inject_proactive(self, text, *_a, **_kw):
             rounds.append(text)
             return True
 
-    monkeypatch.setattr(pseudo_tab, "get_or_create_pseudo_session_sync", lambda *a, **k: Fresh())
+    async def fresh(*_a, **_k):
+        return Fresh()
+
+    monkeypatch.setattr(pseudo_tab, "get_or_create_pseudo_session", fresh)
     monkeypatch.setattr(pseudo_tab, "set_pseudo_turn_task", lambda *a, **k: None)
     monkeypatch.setattr("app.memory_turns.start_service_turn", lambda *a, **k: None)
     aa._get_target = lambda tab: None
     try:
-        assert aa._start_round(aa.load(rec["id"]), *due)
+        assert asyncio.run(aa._start_round(aa.load(rec["id"]), *due))
     finally:
         aa._get_target = None
     assert "Харрикейн" in rounds[0] and "carried" not in aa.load(rec["id"])

@@ -79,7 +79,7 @@ Handled by `handle_control_request` in `main.py` (op → purpose):
 (constants and helpers), `chat_session_mixins/*` (one subsystem per file), `engines/*`,
 `small_model_engine.py` (SW cascade), `claude_ladder.py`, `rung_advice.py`, `failure_classification.py`,
 `loop_watchdog.py`, `process_activity.py`, `process_kill.py`, `task_supervisor.py`, `durability.py`,
-`pseudo_tab.py`. See [CHAT_SESSION.md](CHAT_SESSION.md) and [ENGINES.md](ENGINES.md).
+`pseudo_tab.py`. Tasks: `task_cards.py`, `task_router.py`, `task_executors.py`, `task_model.py`, `limit_pauses.py`. See [CHAT_SESSION.md](CHAT_SESSION.md) and [ENGINES.md](ENGINES.md).
 
 **Prompts and policy** — `policies.py` (always-on instructions, calibrated wording),
 `persona.py`, `owner_profile.py`, `instruction_memory.py`, `language_hint.py`,

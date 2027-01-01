@@ -2700,6 +2700,9 @@ async def _handle_control_request_inner(
         closed_tabs.clear_tab_files(WORKSPACE_DIR, tab_id)
         _resumed_unfinished_turn_for_tab.discard(tab_id)
         memory_nudge.forget(tab_id)
+        from app import task_executors
+
+        task_executors.tab_closed(tab_id)      # the tasks under way go on as the first tab's
         if flush_tab:
             asyncio.create_task(_run_closing_flush(flush_tab))
         log_event("engine", "close_tab", tab_id=tab_id, archive=(meta or {}).get("id"), flush=flush_tab)

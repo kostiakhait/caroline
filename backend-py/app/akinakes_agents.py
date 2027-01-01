@@ -11,7 +11,12 @@ Delete removes the whole folder (memory, workspace, calendar, journal, monologue
 cuts off the round that runs; a deleted agent is kept in akinakes_agents/_deleted.json so no copy can bring it back.
 Suspend cuts off the running round but keeps where it was: resume goes on from there. "Stop everything" stops every round
 of every agent and every reminder until the owner's word; this module installs the one gate every background activity
-passes (it replaces the standing agents', section 6). What an agent or a reminder spends is in app/activity_spend.py."""
+passes (it replaces the standing agents', section 6). What an agent or a reminder spends is in app/activity_spend.py.
+
+One matter, one session, one model (the owner, 2027-01-01). Every round works on one card (app/task_cards.py): a task of the
+owner's the dialogue gave this agent, a line of work it opened itself, what came over the bus, or a regular duty. The card
+keeps the matter's session, so the next round of it goes on there with a short word of what is new; another matter gets a new
+session, which starts from the agent's record, state and journal. rec["task"] is the card of the round that runs."""
 
 from __future__ import annotations
 
@@ -26,7 +31,7 @@ from datetime import datetime, timedelta
 from pathlib import Path
 from typing import Any, Callable
 
-from app import activity_spend, agent_bus, agent_claims, agent_reviews, pseudo_tab
+from app import activity_spend, agent_bus, agent_claims, agent_reviews, limit_pauses, pseudo_tab, task_cards, task_executors, task_model
 from app import workspace_dir as _ws
 from app.logging_setup import log_event
 from app.task_supervisor import supervise
@@ -227,7 +232,7 @@ def create(name: str, purpose: str, *, description: str = "", conditions: str = 
         "conditions": (conditions or "").strip(), "mode": mode, "idleS": max(MIN_IDLE_S, int(idle_s)),
         "domains": _clean_domains(domains), "tabId": str(tab_id), "minModel": floor, "maxModel": ceiling, "state": "active",
         "modelChoice": None,
-        "createdAtIso": _iso(), "lastRoundEndIso": None, "round": 0, "progress": {"inRound": False, "step": "", "startedAtIso": None},
+        "createdAtIso": _iso(), "lastRoundEndIso": None, "round": 0, "progress": {"inRound": False, "step": "", "startedAtIso": None}, "task": None,
         "corrections": [], "asked": [], "calendar": [],
     }
     if min_model is not None or max_model is not None:
@@ -289,6 +294,10 @@ def suspend(agent_id: str) -> bool:
         rec["state"] = "suspended"
         save(rec)
     kill_activity(agent_id)
+    card = task_cards.load(rec.get("task") or "")
+    if card is not None and card["state"] == task_cards.WORKING:
+        task_cards.set_state(card["id"], task_cards.QUEUED, task_executors.AGENT_SUSPENDED)
+        task_executors.hide(card)
     log_event("engine", "akinakes_agent_suspended", agent_id=agent_id)
     return True
 
@@ -300,6 +309,9 @@ def resume(agent_id: str) -> bool:
             return False
         rec["state"] = "active"
         save(rec)
+    for card in task_cards.open_of_agent(agent_id):       # a task given while it was suspended starts now
+        if card["state"] == task_cards.WAITING_OWNER and card.get("stateWhy") == task_executors.AGENT_SUSPENDED:
+            task_cards.set_state(card["id"], task_cards.QUEUED)
     log_event("engine", "akinakes_agent_resumed", agent_id=agent_id)
     return True
 
@@ -548,6 +560,8 @@ def observe(agent_id: str, kind: str, text: str) -> None:
     text = (text or "").strip()
     if not text:
         return
+    if kind in ("text", "tool") and (task := (load(agent_id) or {}).get("task")):
+        task_executors.observe(task, kind, text)
     row = json.dumps({"at": _iso(), "kind": kind, "text": text[:4000]}, ensure_ascii=False)
     with _lock:
         path = _monologue_path(agent_id)
@@ -718,6 +732,8 @@ def blocked(activity_id: str) -> bool:
     """True when this activity must not run now. Installed as pseudo_tab's gate, so it covers every start and every late
     event: an agent that is deleted, suspended or stopped; a cancelled reminder; any reminder while everything is
     stopped. Other background activities (a sub-agent's report, the shutdown backup) are not its concern."""
+    if task_cards.is_task_activity(activity_id):
+        return stopped() or task_executors.blocked(activity_id)
     if is_agent_activity(activity_id):
         if stopped():
             return True
@@ -745,6 +761,13 @@ def delete(agent_id: str) -> bool:
         gone[agent_id] = {"atIso": _iso(), "name": rec.get("name")}
         _atomic_write(_deleted_path(), json.dumps(gone, indent=2, ensure_ascii=False) + "\n")
     kill_activity(agent_id)
+    for card in task_cards.open_of_agent(agent_id):
+        task_executors.hide(card)
+        if card["kind"] == task_cards.TASK:      # the owner's task does not go with the agent: a worker of its own takes it up
+            state = task_cards.QUEUED if card["state"] == task_cards.WORKING else card["state"]
+            task_cards.set_state(card["id"], state, agent=None, sessions={}, account=None)
+        else:
+            task_cards.set_state(card["id"], task_cards.CANCELLED, "its agent was deleted")
     agent_claims.release_all(agent_id)
     agent_bus.unregister(uid_of(agent_id))
     _lost_ticks.pop(agent_id, None)
@@ -757,7 +780,7 @@ def stop_everything() -> dict[str, int]:
     """Every running agent round and reminder run is cut off now and nothing starts until resume_everything. Nothing is
     deleted: an agent keeps where it was, an interrupted reminder is marked to run once more when everything goes on."""
     _set_stopped(True)
-    killed = {"agents": 0, "reminders": 0}
+    killed = {"agents": 0, "reminders": 0, "tasks": task_executors.stop_everything()}
     for activity_id in pseudo_tab.live_activity_ids():
         if is_agent_activity(activity_id):
             kill_activity(activity_id)
@@ -778,6 +801,7 @@ def stop_everything() -> dict[str, int]:
 def resume_everything() -> None:
     _set_stopped(False)
     log_event("engine", "akinakes_resume_everything")
+    task_executors.kick()
 
 
 # ---------------------------------------------------------------- the bus: agents and the owner's tabs
@@ -939,6 +963,10 @@ def min_model_of_turn(text: str) -> str | None:
 def acceptance_criteria(tab_id: str) -> str:
     """What an agent's work is accepted by, for the ladder's checker (plan 1e): the purpose, the description, the
     conditions of work and the owner's corrections. "" for anything that is not an agent's round."""
+    card = task_model.card_of_tab(tab_id)
+    if card is not None and card["kind"] in (task_cards.TASK, task_cards.OWN):
+        return (f"THE TASK, in the user's own words (later words stand over earlier ones):\n{task_cards.words_text(card['words'])}\n"
+                f"IT IS ACCEPTED WHEN: {card['criteria'] or '(what the words ask for is done and checked)'}")
     rec = agent_of_tab(tab_id)
     if rec is None:
         return ""
@@ -1018,41 +1046,227 @@ def _round_prompt(rec: dict[str, Any], reasons: list[str], messages: list[dict[s
         "- A subject marked STOPPED gets no new version: write Caroline (agent_send to owner) what you think blocks its points "
         "and wait for her decision.\n"
         "- Finish what you can in this round; do not stop at a plan or a list of questions you could answer yourself.\n"
+        "- Work that is not finished when the round ends: say what comes next with task_step (next=); the next round goes on with it in "
+        "this same session. Nothing left to do but wait: leave next empty. A new large line of work of your own (a model, a "
+        "campaign): open it with task_open; it gets a session of its own.\n"
         "- When there is nothing for you to do, reply exactly [[NO_UPDATE]]."
     )
 
 
-def _start_round(rec: dict[str, Any], reasons: list[str], resume: bool) -> bool:
+# ---------------------------------------------------------------- the matter of a round
+
+TASK_REASON = "a task is waiting for you"
+TAKEN_UP_REASON = "a round of yours was broken off; it is taken up again"
+
+
+def _line_card(cards: list[dict[str, Any]]) -> dict[str, Any] | None:
+    """The agent's own matter that is not finished (work it goes on with, work under review), the latest."""
+    own = [c for c in cards if c["kind"] in (task_cards.MESSAGE, task_cards.DUTY)]
+    return max(own, key=lambda c: c["createdAt"]) if own else None
+
+
+def _broken_card(cards: list[dict[str, Any]]) -> dict[str, Any] | None:
+    """A matter of the agent's own whose round a limit or a failure broke off."""
+    return next((c for c in cards if c["kind"] in (task_cards.MESSAGE, task_cards.DUTY) and task_executors.runnable(c)
+                 and (c["state"] == task_cards.WAITING_LIMIT or c.get("errors"))), None)
+
+
+def _task_card(cards: list[dict[str, Any]]) -> dict[str, Any] | None:
+    """The next task in the agent's queue: the urgent one, the more important, the older."""
+    return next((c for c in cards if c["kind"] in (task_cards.TASK, task_cards.OWN) and task_executors.runnable(c)), None)
+
+
+def _may_start(rec: dict[str, Any], card: dict[str, Any] | None) -> bool:
+    """Its AI mode is not paused (or it is this one's turn to ask, app/task_executors.py gate)."""
+    return task_executors.gate(rec["mode"], card is not None and card["state"] == task_cards.WAITING_LIMIT, look=True)
+
+
+def _pick_card(rec: dict[str, Any], reasons: list[str], resume: bool) -> dict[str, Any]:
+    """The card of the round these reasons start."""
+    cards = task_cards.open_of_agent(rec["id"])
+    card = None
+    if resume:
+        card = task_cards.load(rec.get("task") or "")
+    elif reasons == [TASK_REASON]:
+        card = _task_card(cards)
+    elif reasons == [TAKEN_UP_REASON]:
+        card = _broken_card(cards)
+    elif any(r.startswith("messages on the bus") for r in reasons):
+        card = _line_card(cards)
+    elif reasons[0].startswith("idle check"):
+        line = _line_card(cards)
+        card = line if line is not None and line.get("next") else None
+    if card is not None:
+        return card
+    kind = task_cards.MESSAGE if "messages on the bus" in reasons else task_cards.DUTY
+    return task_cards.create(rec["tabId"], "; ".join(reasons), "; ".join(reasons), mode=rec["mode"], agent=rec["id"], kind=kind)
+
+
+def _keep_session(rec: dict[str, Any]) -> None:
+    """The session of the round that ends stays with its card."""
+    from app.durability import load_tab_session_id
+
+    card = task_cards.load(rec.get("task") or "")
+    if card is None or card["state"] not in task_cards.OPEN_STATES:
+        return
+    session_id = load_tab_session_id(str(_ws.WORKSPACE_DIR), pseudo_tab.pseudo_tab_id(rec["tabId"], rec["id"]), engine=card["mode"])
+    if session_id:
+        task_cards.change(card["id"], sessions={card["mode"]: session_id})
+
+
+def _put_session(rec: dict[str, Any], card: dict[str, Any]) -> bool:
+    """The card's session becomes the one the agent's next turn goes on in. False: it has none (or it is another account's)
+    and a new one begins."""
+    from app.durability import clear_tab_session_id, load_tab_session_id, save_tab_session_id
+
+    folder, tab, mode = str(_ws.WORKSPACE_DIR), pseudo_tab.pseudo_tab_id(rec["tabId"], rec["id"]), card["mode"]
+    under_way = rec["progress"].get("inRound") and rec.get("task") == card["id"]
+    session_id = None
+    if not task_executors.other_account(card):
+        session_id = (load_tab_session_id(folder, tab, engine=mode) if under_way else None) or (card.get("sessions") or {}).get(mode)
+    clear_tab_session_id(folder, tab, engine=None)
+    if session_id:
+        save_tab_session_id(folder, tab, session_id, engine=mode)
+    return bool(session_id)
+
+
+def _continue_prompt(rec: dict[str, Any], card: dict[str, Any], reasons: list[str], messages: list[dict[str, Any]],
+                     words: list[dict[str, Any]], resume: bool) -> str:
+    """A round that goes on in its matter's own session: only what is new since its last one."""
+    head = f"[Akinakes agent \"{rec['name']}\", round {rec['round']}: " + "; ".join(reasons) + ". You go on in this session from where you were; what you were told here stands.]"
+    parts = [head]
+    if resume:
+        parts.append(f"Your previous round was broken off. Your journal's last step: {rec['progress'].get('step') or '(none recorded)'}. "
+                     "Look at what is really there before you repeat anything.")
+    if card["kind"] in (task_cards.TASK, task_cards.OWN):
+        parts.append(task_executors.resume_prompt(card, words))
+    elif card.get("next"):
+        parts.append(f"The next step you had written: {card['next']}")
+    since = card.get("lastRoundAt") or card["createdAt"]
+    corrections = "\n".join(f"- {c['atIso']}: {c['text']}" for c in rec.get("corrections", []) if c["atIso"] >= since)
+    if corrections:
+        parts.append(f"THE OWNER'S NEW CORRECTIONS (they stand over the purpose):\n{corrections}")
+    if messages:
+        parts.append("NEW MESSAGES ON THE BUS FOR YOU:\n" + "\n".join(
+            f"- [{m.get('kind')}] from {m.get('from')} (chain {m.get('chain')}): {m.get('text')}" for m in messages))
+    if card["kind"] not in (task_cards.TASK, task_cards.OWN):
+        reviews = agent_reviews.prompt_text(reviews_dir(rec["id"]))
+        if reviews:
+            parts.append(f"YOUR WORK UNDER REVIEW (the open points are your work list):\n{reviews}")
+        parts.append(f"ITEMS OTHERS HOLD (claims; leave them alone):\n{agent_claims.claims_text(exclude_owner=rec['id']) or '(none)'}")
+        parts.append("Keep your journal (agent_note) and your state (agent_state_set). Nothing to do: reply exactly [[NO_UPDATE]].")
+    return "\n\n".join(parts)
+
+
+async def _start_round(rec: dict[str, Any], reasons: list[str], resume: bool) -> bool:
     from app import memory_turns
     agent_id = rec["id"]
-    if _get_target is None:
+    if _get_target is None or pseudo_tab.has_activity_session(agent_id):
         return False
-    pseudo = pseudo_tab.get_or_create_pseudo_session_sync(rec["tabId"], agent_id, _get_target, fresh=not resume)
-    if pseudo is None:
-        return False  # still starting; the next tick tries again
-    messages = agent_bus.poll(uid_of(agent_id)) if not resume else []
+    legacy = resume and not rec.get("task")        # a round begun before rounds had cards: its session goes on
+    card = _pick_card(rec, reasons, resume)
+    if not task_executors.gate(rec["mode"], card["state"] == task_cards.WAITING_LIMIT):
+        return False
+    card_id = card["id"]
+    if card["mode"] != rec["mode"]:
+        card = task_cards.change(card_id, mode=rec["mode"], sessions={}, account=None) or card
+    if not card.get("level"):
+        from app.task_router import choose_level
+
+        card = await choose_level(card)
+        if not task_executors.runnable(card) or blocked(agent_id):
+            return False
+    goes_on = legacy or _put_session(rec, card)
+    words = task_cards.ungiven(card)
+    before = card
+    card = task_cards.set_state(card_id, task_cards.WORKING, account=limit_pauses.account_of(card["mode"]) or card.get("account"),
+                                starts=int(card.get("starts") or 0) + 1, retryAfter=None, question=None, returnedNow=None, told=None,
+                                lastRoundAt=task_cards.now_iso())
     with _lock:
         rec = load(agent_id)
         if rec is None:
-            pseudo_tab.kill_activity(agent_id)
             return False
         if not resume:
-            # What reached the round a cancel cut off is read again by the round that follows it.
-            messages = list(rec.pop("carried", None) or []) + messages
             rec["round"] += 1
+        rec["task"] = card_id
         rec["progress"]["inRound"] = True
         rec["progress"]["startedAtIso"] = _iso()
         save(rec)
-    for m in messages:
-        append_journal(agent_id, f"Message from {m.get('from')} (chain {m.get('chain')}): {m.get('text')}")
-    observe(agent_id, "round", f"round {rec['round']}: " + "; ".join(reasons))
-    memory_turns.start_service_turn(pseudo.tab_id)
-    pseudo_tab.set_pseudo_turn_task(pseudo.tab_id, f"Akinakes agent \"{rec['name']}\": {rec['purpose'][:300]}")
-    delivered = pseudo.inject_proactive(_round_prompt(rec, reasons, messages, resume), suppress_narration=True)
-    if delivered:
-        _running[agent_id] = time.monotonic()
-        log_event("engine", "akinakes_agent_round_started", agent_id=agent_id, round=rec["round"], reasons=reasons, resume=resume)
-    return bool(delivered)
+    _running[agent_id] = time.monotonic()
+    messages: list[dict[str, Any]] = []
+    try:
+        pseudo = await pseudo_tab.get_or_create_pseudo_session(rec["tabId"], agent_id, _get_target)
+        now = load(agent_id)
+        if blocked(agent_id) or now is None or now.get("task") != card_id or agent_id not in _running:
+            pseudo_tab.kill_activity(agent_id)      # suspended, deleted, stopped, or its task taken away while it was starting
+            _running.pop(agent_id, None)
+            return False
+        if card["kind"] not in (task_cards.TASK, task_cards.OWN):
+            # What a cut off round had read is read again by the round that follows it.
+            with _lock:
+                rec = load(agent_id) or rec
+                messages = list(rec.pop("carried", None) or []) + agent_bus.poll(uid_of(agent_id))
+                save(rec)
+            if messages:
+                card = task_cards.change(card_id, title=str(messages[0].get("text") or "")[:200]) or card
+        for m in messages:
+            append_journal(agent_id, f"Message from {m.get('from')} (chain {m.get('chain')}): {m.get('text')}")
+        observe(agent_id, "round", f"round {rec['round']}: " + "; ".join(reasons))
+        memory_turns.start_service_turn(pseudo.tab_id)
+        pseudo_tab.set_pseudo_turn_task(pseudo.tab_id, f"Akinakes agent \"{rec['name']}\": "
+                                        + (card["title"] if card["kind"] == task_cards.TASK else rec["purpose"][:300]))
+        task_executors.turn_begins(card_id)
+        attachments: list[Any] = []
+        if goes_on and not legacy:
+            prompt = _continue_prompt(rec, before, reasons, messages, words, resume)
+        else:
+            prompt = _round_prompt(rec, reasons, messages, resume)
+            if card["kind"] in (task_cards.TASK, task_cards.OWN):
+                prompt += f"\n\n{task_cards.full_text(before)}\n\n{task_executors.agent_rules(card)}"
+                attachments = task_cards.attachments_of(card)
+        delivered = bool(pseudo.inject_proactive(prompt, attachments, suppress_narration=True))
+    except Exception as exc:  # noqa: BLE001 -- the matter stays on its card; it is tried again
+        log_event("engine", "akinakes_agent_round_not_started", agent_id=agent_id, error=str(exc)[:300], error_type=type(exc).__name__)
+        delivered = False
+    if not delivered:
+        kill_activity(agent_id)
+        with _lock:
+            fresh = load(agent_id)
+            if fresh is not None:
+                fresh["progress"]["inRound"] = False
+                fresh["task"] = None
+                if messages:
+                    fresh["carried"] = list(fresh.get("carried") or []) + messages
+                save(fresh)
+        task_cards.set_state(card_id, task_cards.QUEUED, retryAfter=task_executors.retry_time(), errors=int(before.get("errors") or 0) + 1,
+                             returnedNow=before.get("returnedNow"))
+        return False
+    task_cards.mark_given(card_id, words)
+    if card["kind"] == task_cards.TASK:
+        task_executors.show(card)
+    log_event("engine", "akinakes_agent_round_started", agent_id=agent_id, round=rec["round"], reasons=reasons, resume=resume,
+              task=card_id, kind=card["kind"], goes_on=goes_on)
+    return True
+
+
+def works_on(card_id: str) -> bool:
+    return any((load(agent_id) or {}).get("task") == card_id for agent_id in list(_running))
+
+
+def cut_off_task(agent_id: str, card_id: str) -> None:
+    """The round that works on this card stops now; what the card is after that its caller has said."""
+    with _lock:
+        rec = load(agent_id)
+        if rec is None or rec.get("task") != card_id:
+            return
+        kill_activity(agent_id)
+        _keep_session(rec)
+        rec["progress"]["inRound"] = False
+        rec["task"] = None
+        rec["lastRoundEndIso"] = _iso()
+        save(rec)
+    observe(agent_id, "round", f"round {rec['round']} stopped")
+    log_event("engine", "akinakes_agent_round_cut_off", agent_id=agent_id, round=rec["round"], task=card_id)
 
 
 def _mid_round_prompt(messages: list[dict[str, Any]]) -> str:
@@ -1079,10 +1293,15 @@ def _deliver_to_running_round(rec: dict[str, Any]) -> None:
         append_journal(agent_id, f"Message from {m.get('from')} (chain {m.get('chain')}) during round {rec['round']}: {m.get('text')}")
     if any(m.get("kind") == CANCEL_KIND for m in messages):
         kill_activity(agent_id)
+        card = task_cards.load(rec.get("task") or "")
+        if card is not None:
+            task_cards.set_state(card["id"], task_cards.CANCELLED, "Caroline called the work off")
+            task_executors.hide(card)
         with _lock:
             fresh = load(agent_id)
             if fresh is not None:
                 fresh["progress"]["inRound"] = False
+                fresh["task"] = None
                 fresh["lastRoundEndIso"] = _iso()
                 fresh["carried"] = list(fresh.get("carried") or []) + messages
                 save(fresh)
@@ -1106,6 +1325,8 @@ def on_round_result(activity_id: str, message: dict[str, Any]) -> None:
     if not is_agent_activity(activity_id):
         if activity_spend.is_reminder(activity_id):
             activity_spend.note_round(activity_id, message.get("total_cost_usd"))
+        elif task_cards.is_task_activity(activity_id):
+            task_executors.on_result(activity_id, message)
         return
     activity_spend.note_round(activity_id, message.get("total_cost_usd"))
     _running.pop(activity_id, None)
@@ -1113,13 +1334,41 @@ def on_round_result(activity_id: str, message: dict[str, Any]) -> None:
         rec = load(activity_id)
         if rec is None:
             return
+        _keep_session(rec)
+        card = task_cards.load(rec.get("task") or "")
         rec["progress"]["inRound"] = False
+        rec["task"] = None
         rec["lastRoundEndIso"] = _iso()
         save(rec)
     observe(activity_id, "round", f"round {rec['round']} ended" + (" with an error" if message.get("is_error") else ""))
     if message.get("is_error"):
         log_event("engine", "akinakes_agent_round_failed", agent_id=activity_id, subtype=message.get("subtype"))
         append_journal(activity_id, f"Round {rec['round']} failed ({message.get('subtype') or 'error'}); it runs again at its next check.")
+    if card is not None:
+        _settle_card(rec, card, message)
+
+
+def _settle_card(rec: dict[str, Any], card: dict[str, Any], message: dict[str, Any]) -> None:
+    """What the matter of a round is after it. A task goes its own way (app/task_executors.py settle); the agent's own matter
+    is closed, unless it wrote what comes next or something it handed in is not accepted yet."""
+    text = task_executors.turn_ended(card["id"])
+    if card["kind"] in (task_cards.TASK, task_cards.OWN):
+        task_executors.hide(card)
+        task_executors.settle(card, message, text)
+        task_executors.kick()
+        return
+    if card["state"] != task_cards.WORKING:
+        return
+    errors = int(card.get("errors") or 0) + 1
+    if not message.get("is_error"):
+        goes_on = bool(card.get("next")) or agent_reviews.unfinished(reviews_dir(rec["id"]))
+        task_cards.set_state(card["id"], task_cards.QUEUED if goes_on else task_cards.DONE, errors=0)
+    elif limit_pauses.held(card["mode"]):
+        task_cards.set_state(card["id"], task_cards.WAITING_LIMIT)
+    elif errors < task_executors.ERRORS_BEFORE_WORD:
+        task_cards.set_state(card["id"], task_cards.QUEUED, retryAfter=task_executors.retry_time(), errors=errors)
+    else:
+        task_cards.set_state(card["id"], task_cards.CANCELLED, "its rounds fail")
 
 
 def engine_of(activity_id: str) -> str | None:
@@ -1137,25 +1386,64 @@ def _due(rec: dict[str, Any], now: datetime) -> tuple[list[str], bool] | None:
     if rec.get("state") == "suspended" or agent_id in _running:
         return None
     if rec["progress"].get("inRound"):
-        return ["resumed from the point it was at"], True
+        card = task_cards.load(rec.get("task") or "")
+        return (["resumed from the point it was at"], True) if _may_start(rec, card) else None
+    cards = task_cards.open_of_agent(agent_id)
+    task, broken = _task_card(cards), _broken_card(cards)
+    if task is not None and task.get("urgent") and _may_start(rec, task):
+        return [TASK_REASON], False
+    if broken is not None and _may_start(rec, broken):
+        return [TAKEN_UP_REASON], False
+    if not _may_start(rec, None):
+        return None
     reasons = _due_events(rec, now)
     if agent_bus.pending(uid_of(agent_id)) or rec.get("carried"):
         reasons.append("messages on the bus")
     if reasons:
         return reasons, False
+    if task is not None:
+        return ([TASK_REASON], False) if _may_start(rec, task) else None
     last = rec.get("lastRoundEndIso")
     if last is None or (now - _parse_iso(last)).total_seconds() >= rec["idleS"]:
         return ["idle check: is there work for you?"], False
     return None
 
 
+def _settle_loose_ends(rec: dict[str, Any]) -> dict[str, Any]:
+    """Cards and the record say the same before a round is chosen: a round whose card is closed is over, a card no round
+    works on is in the queue, and the owner's tasks that wait for a limit say so."""
+    agent_id = rec["id"]
+    if agent_id in _running:
+        return rec
+    current = rec.get("task")
+    if current and (task_cards.load(current) or {}).get("state") not in task_cards.OPEN_STATES:
+        with _lock:
+            rec = load(agent_id) or rec
+            rec["progress"]["inRound"] = False
+            rec["task"] = current = None
+            save(rec)
+    held = limit_pauses.held(rec["mode"])
+    for card in task_cards.open_of_agent(agent_id):
+        if card["state"] == task_cards.WORKING and not (card["id"] == current and rec["progress"].get("inRound")):
+            task_cards.set_state(card["id"], task_cards.QUEUED)
+            task_executors.hide(card)
+        elif held and card["state"] == task_cards.QUEUED and card["kind"] == task_cards.TASK and rec.get("state") != "suspended":
+            task_cards.set_state(card["id"], task_cards.WAITING_LIMIT, held)
+    return rec
+
+
 async def tick() -> None:
-    try:
-        _pump_tabs()
-    except Exception as exc:  # noqa: BLE001
-        log_event("engine", "akinakes_tab_pump_failed", error=str(exc)[:300])
-    if stopped():
-        return
+    for step in (task_executors.begin_step, _pump_tabs):
+        try:
+            step()
+        except Exception as exc:  # noqa: BLE001
+            log_event("engine", "akinakes_step_failed", step=step.__name__, error=str(exc)[:300])
+    if not stopped():
+        await _tick_agents()
+    await task_executors.tick()
+
+
+async def _tick_agents() -> None:
     now = _now()
     for rec in all_agents():
         agent_id = rec["id"]
@@ -1175,16 +1463,33 @@ async def tick() -> None:
             if rec.get("state") != "suspended" and models_need_choice(rec, now):
                 await choose_models(agent_id)
                 rec = load(agent_id) or rec
+            rec = _settle_loose_ends(rec)
             due = _due(rec, now)
             if due:
-                _start_round(rec, *due)
+                await _start_round(rec, *due)
         except Exception as exc:  # noqa: BLE001 -- one agent's failure must not stop the others
             log_event("engine", "akinakes_agent_tick_failed", agent_id=agent_id, error=str(exc)[:300], error_type=type(exc).__name__)
 
 
+def _engine(activity_id: str) -> str | None:
+    return task_executors.engine_of(activity_id) if task_cards.is_task_activity(activity_id) else engine_of(activity_id)
+
+
+def _observer(activity_id: str, kind: str, text: str) -> None:
+    if task_cards.is_task_activity(activity_id):
+        task_executors.observe(activity_id, kind, text)
+    else:
+        observe(activity_id, kind, text)
+
+
+def _silent(activity_id: str) -> bool:
+    return is_agent_activity(activity_id) or task_cards.is_task_activity(activity_id)
+
+
 def install_hooks() -> None:
     pseudo_tab.set_activity_blocked(blocked)
-    pseudo_tab.set_agent_hooks(engine=engine_of, observer=observe, silent=is_agent_activity, round_result=on_round_result)
+    pseudo_tab.set_agent_hooks(engine=_engine, observer=_observer, silent=_silent, round_result=on_round_result)
+    pseudo_tab.set_activity_keep(task_executors.keep)
 
 
 def start(get_target_session: Callable[[str], Any], list_tabs: Callable[[], list[str]] | None = None) -> "asyncio.Task[None]":
@@ -1196,6 +1501,7 @@ def start(get_target_session: Callable[[str], Any], list_tabs: Callable[[], list
     _get_target = get_target_session
     _list_tabs = list_tabs
     install_hooks()
+    task_executors.install(get_target_session, list_tabs)
     try:
         moved = migrate_standing_agents()
         if moved:

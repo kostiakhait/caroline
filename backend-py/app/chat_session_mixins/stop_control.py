@@ -91,6 +91,9 @@ class StopControlMixin:
             from app import pseudo_tab
 
             if not pseudo_tab.is_pseudo_tab_id(tab):
+                from app import task_executors
+
+                stopped_background += task_executors.stop_of_tab(tab)      # its tasks wait for the owner's word
                 for pseudo_id, session in list(pseudo_tab._pseudo_sessions.items()):
                     if pseudo_tab.real_tab_id_from_pseudo(pseudo_id) == tab and session is not self:
                         session.stop()

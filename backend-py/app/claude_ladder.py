@@ -104,6 +104,12 @@ class LadderTurn:
     rungs: tuple[str, ...] = RUNGS
     # Codex only: the stall guard interrupted the turn to go on with the top model; its result starts that (ladder.py).
     restart_note: str = ""
+    # What holds this turn's model (app/task_model.py): its task or the dialogue. Then `rungs` is the held model, with the
+    # strongest above it while the task's one raise is not spent.
+    hold: Any = None
+    # The turn only hands a task out, or takes one in: the work itself is an executor's, so there is nothing here for the
+    # checker to find unfinished.
+    handed: bool = False
 
     @property
     def model(self) -> str:
@@ -342,7 +348,7 @@ def blanks_note(candidate: str) -> str:
 def needs_verdict(turn: LadderTurn, candidate: str, is_error: bool) -> bool:
     """False for what has nothing to judge: the top rung (nobody is left to hand it to), an
     error result, a deliberately silent internal turn, and a draft that waits for the user's yes."""
-    if turn.is_top or is_error:
+    if turn.is_top or is_error or turn.handed:
         return False
     return NO_UPDATE_SENTINEL not in candidate and not awaits_user(candidate)
 

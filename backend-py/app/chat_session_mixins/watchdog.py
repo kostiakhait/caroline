@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 from app.chat_session_shared import *  # noqa: F401,F403 -- see that module's own header
-from app import aux_models, sw_codex
+from app import aux_models, sw_codex, task_cards
 from app.product_role import turn_ceiling_applies
 from claude_agent_sdk import TaskProgressMessage
 
@@ -179,7 +179,10 @@ class WatchdogMixin:
             return None if self.ended else self
         from app import akinakes_agents  # local: akinakes_agents imports pseudo_tab, as the other mixins do
 
-        if akinakes_agents.is_agent_activity(pseudo_tab.activity_id_from_pseudo(self.tab_id)) or sessions_getter is None:
+        activity_id = pseudo_tab.activity_id_from_pseudo(self.tab_id)
+        if task_cards.is_task_activity(activity_id) and not self.ended:
+            return self          # a task's executor waits for its own background work (app/task_executors.py keep)
+        if akinakes_agents.is_agent_activity(activity_id) or task_cards.is_task_activity(activity_id) or sessions_getter is None:
             return None
         home = sessions_getter(real_tab_id)
         return home if home is not None and not getattr(home, "ended", False) else None

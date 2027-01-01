@@ -147,7 +147,7 @@ class StatusConnMixin:
 
     def _status_kind(self, state: str) -> str | None:
         """The "kind" sent with a status: the connection's own, or "executors" when the tab is working only because
-        its executors are (chat.js: no stuck-turn self-heal and no Stop for that -- there is no turn of hers to stop)."""
+        its executors are (chat.js: no stuck-turn self-heal for that -- there is no turn of hers; Stop is shown and stops the tasks)."""
         if state == "working" and not (self.turn_pending or self._inflight_active()) and self._running_executors():
             return "executors"
         return self.conn_state.get("kind")

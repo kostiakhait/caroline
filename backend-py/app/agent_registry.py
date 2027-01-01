@@ -170,10 +170,11 @@ def mark_running_as_lost(workspace_dir: str, tab_id: str) -> list[dict[str, Any]
     (each with its task_id filled in) so the caller can tell the model."""
     with _lock:
         data = _load(workspace_dir, tab_id)
-        newly = [{"task_id": i, **e} for i, e in data["running"].items()]
+        # A task (app/task_executors.py) has a session of its own: the end of this tab's process is not its end.
+        newly = [{"task_id": i, **e} for i, e in data["running"].items() if e.get("task_type") != "task"]
         if not newly:
             return []
-        data["running"] = {}
+        data["running"] = {i: e for i, e in data["running"].items() if e.get("task_type") == "task"}
         data["lost"] = (data["lost"] + newly)[-20:]
         _save(workspace_dir, tab_id, data)
     log_event("engine", "agents_lost_in_restart", tab_id=tab_id, count=len(newly), task_ids=[e["task_id"] for e in newly])
