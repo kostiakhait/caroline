@@ -376,6 +376,12 @@ def _funds_exhausted_final_answer(reason: str) -> str:
     )
 
 
+def is_funds_exhausted_answer(text: str) -> bool:
+    """Whether `text` is _funds_exhausted_final_answer's answer, word for word (a background relay of it is told once:
+    ChatSession.deliver_relayed_reply)."""
+    return text.strip() in {_funds_exhausted_final_answer(r) for r in ("piastre", "")}
+
+
 # Per explicit instruction (2026-09-13), corrected same-day after a real
 # live test: resolve_agentic() itself has no wall-clock ceiling of its own
 # (MAX_ITERATIONS is a call-count backstop, not a time one). This used to

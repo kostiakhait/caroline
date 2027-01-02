@@ -627,6 +627,8 @@ class DialogueTranscriptMixin:
             return
         log_event("engine", "transcript_patch_empty_file", tab_id=self.tab_id)
     # edition:end
+    FUNDS_ANSWER_RELAY_EVERY_S = 24 * 3600.0
+
     async def deliver_relayed_reply(self, text: str, task: str | None = None, is_voice: bool = False, always: bool = False) -> None:
         """Per explicit instruction (2026-10-13), "Фоновые задачи... должны
         мержиться только на уровне вывода пользователю": delivers a reply that
@@ -660,7 +662,20 @@ class DialogueTranscriptMixin:
         Her own reminder's note is never shown in place of what her turn said, nor is her report marked as a reminder
         to the owner (2026-12-27): her reminders are hers (2026-12-09); whatever the owner is to be told, she tells him."""
         from app.plugins.voice_api import check_background_relay_worth, translate_text
+        from app.small_model_engine import is_funds_exhausted_answer
 
+        # An empty balance is told once, not by every background turn it stops (2027-01-02, live: the same "the balance
+        # has run out" came every hour for weeks, 24 times a day). Again after FUNDS_ANSWER_RELAY_EVERY_S; any other
+        # relayed result means the balance works again, and the next refusal is told. Reminders included: the refusal
+        # carries nothing of the reminder, so its repeat adds nothing either.
+        funds_answer = is_funds_exhausted_answer(text)
+        if not funds_answer:
+            self._funds_answer_relayed_at = None
+        elif (told := getattr(self, "_funds_answer_relayed_at", None)) is not None \
+                and time.monotonic() - told < self.FUNDS_ANSWER_RELAY_EVERY_S:
+            log_event("engine", "relayed_reply_suppressed_funds_told", tab_id=self.tab_id,
+                      told_s_ago=round(time.monotonic() - told))
+            return
         # `always` goes past BOTH filters (2026-11-27, live: a reminder's result and a scheduled mail report with a new
         # letter in it were dropped here as "repeats", and the owner never saw either).
         if not always and self._recent_repeat_of(text):
@@ -701,6 +716,8 @@ class DialogueTranscriptMixin:
             from app.continuous_dialogue import is_enabled as continuous_dialogue_enabled
             is_voice = continuous_dialogue_enabled(self.workspace_dir)
         log_event("engine", "background_reply_relayed", tab_id=self.tab_id, text_len=len(final_text), voice=is_voice)
+        if funds_answer:
+            self._funds_answer_relayed_at = time.monotonic()
         self.last_visible_output_at = time.monotonic()
         wire = {
             "type": "assistant",
