@@ -52,7 +52,7 @@ def review(monkeypatch):
 def test_an_invented_revision_is_thrown_away_and_the_original_shown(review):
     runtime = FakeRuntime({"invented": True, "what": "a refusal and advice"})
     assert review(INVENTED, runtime) == ORIGINAL
-    assert runtime.calls == [{"original": ORIGINAL, "revised": INVENTED}]
+    assert runtime.calls == [{"original": ORIGINAL, "revised": INVENTED, "task": "Какой пароль на ящик?"}]
 
 
 def test_a_faithful_revision_stays(review):
@@ -94,3 +94,15 @@ def test_verify():
     assert reply_review_check.verify_review_check({}, {"invented": False, "what": ""}) is None
     prompt = reply_review_check.prompt_review_check({"original": "A", "revised": "B"}, None)
     assert "ORIGINAL:\n<<<\nA\n>>>" in prompt and "REVISED:\n<<<\nB\n>>>" in prompt
+
+
+def test_the_check_reads_the_task():
+    # 2027-01-02: without the task, "I could not back up the notes" for "Agent error: SquirrelWisdom returned 402 ..."
+    # was "invented" (59 of 91 revisions thrown away, the raw error shown). Measured on nano, 10 pairs x 3: 24/30 right
+    # before, 30/30 with the task and the plain-words rule; advice, a refusal or a result added are still caught.
+    prompt = reply_review_check.prompt_review_check(
+        {"original": "Agent error: 402", "revised": "I could not back up the notes.", "task": "Back up the notes."}, None)
+    assert "TASK the assistant is working on: Back up the notes." in prompt
+    assert "the payment service" in prompt and "still counts as ADDED" in prompt
+    assert "TASK the assistant is working on: (not given)" in reply_review_check.prompt_review_check(
+        {"original": "A", "revised": "B"}, None)

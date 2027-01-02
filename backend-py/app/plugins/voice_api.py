@@ -488,16 +488,18 @@ async def review_reply(text: str, task: str, session: str | None = None, timeout
         # it was drafted (VOICE_NARRATION_REVIEW_TIMEOUT_S) -- live 2026-10-29 the check of a
         # voice remark got the 1-2s the review left of the 6s and timed out 3 times of 4,
         # so the unchecked rewrite went out each time.
-        invented = await _review_invented(text, revised, timeout - (time.monotonic() - started))
+        invented = await _review_invented(text, revised, timeout - (time.monotonic() - started), task)
         if invented is None or invented:
             return text
     return revised
 
 
-async def _review_invented(original: str, revised: str, time_left_s: float) -> bool | None:
+async def _review_invented(original: str, revised: str, time_left_s: float, task: str = "") -> bool | None:
     """reply.review.check on the local microagent ladder (not an evolvable role):
     True when the revision adds something the original does not say, or cannot be checked (2026-11-27: a check that
-    timed out let a reviewer's comment through; a revision nobody verified is not shown, the original is)."""
+    timed out let a reviewer's comment through; a revision nobody verified is not shown, the original is).
+    The check reads the task too (2027-01-02): without it, "I could not back up the notes" in place of "Agent error:
+    SquirrelWisdom returned 402 ..." was "invented", 59 of 91 revisions were thrown away, and the raw error went out."""
     from app.microagent_client import build_local_runtime, new_budget
     from app.microagents import reply_review_check
 
@@ -515,7 +517,7 @@ async def _review_invented(original: str, revised: str, time_left_s: float) -> b
         from app.microagent_client import run_timed
 
         result = await asyncio.wait_for(asyncio.to_thread(
-            run_timed, runtime, reply_review_check.REVIEW_CHECK, {"original": original, "revised": revised},
+            run_timed, runtime, reply_review_check.REVIEW_CHECK, {"original": original, "revised": revised, "task": task or ""},
             runtime.new_context(budget=new_budget()), time.monotonic()), time_left_s)
     except asyncio.TimeoutError:
         log_event("plugin:voice", "review_check_failed", error="TimeoutError: no time left of the review's",
