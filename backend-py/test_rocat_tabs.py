@@ -239,3 +239,87 @@ def test_a_minimized_window_is_told_refuses_a_screenshot_and_is_restored(tmp_pat
         cdp._cache.clear()
         b._playwright_instance = None
         _stop(host)
+
+
+def test_the_window_of_her_own_account_is_on_the_screen_only_for_the_sign_in(tmp_path, monkeypatch):
+    """Owner, 2027-01-02: a second RoCat window with her WhatsApp stood on his screen all the time."""
+    port = _free_port()
+    monkeypatch.setenv("CAROLINE_ROCAT_CDP_PORT", str(port))
+    monkeypatch.setenv("CAROLINE_ROCAT_CDP_TOKEN", "t")
+    monkeypatch.setattr(rocat, "_TABS_FILE", tmp_path / "rocat_tabs.json")
+    monkeypatch.setattr(rocat, "_browser", None)
+    monkeypatch.setattr(rocat, "_profiles", {})
+    monkeypatch.setattr(rocat, "_in_sight", set())
+    host = subprocess.Popen([str(bundled_chromium_path()), "--headless=new", f"--remote-debugging-port={port}",
+                             f"--user-data-dir={tmp_path / 'profile'}", "--no-first-run", "about:blank"])
+    label = "whatsapp_self"
+
+    async def go():
+        playwright = await b._get_playwright()
+        for _ in range(60):
+            try:
+                connected = await rocat.browser(playwright)
+                break
+            except Exception:
+                await asyncio.sleep(0.5)
+        theirs = await rocat.target_id(connected.contexts[0].pages[0])
+        session = rocat._browser_session
+        # RoCat's profile of the account is stood in for by a browser context of its own.
+        profile = (await session.send("Target.createBrowserContext"))["browserContextId"]
+        monkeypatch.setattr(rocat, "account_context", lambda name: profile if name == label else None)
+
+        async def lefts() -> tuple[int, list[int]]:
+            """(where the person's window stands, where hers do)"""
+            his, hers = 0, []
+            for window in await rocat.windows():
+                if any(tab["id"] == theirs for tab in window["tabs"]):
+                    his = window["left"]
+                else:
+                    hers.append(window["left"])
+            return his, hers
+
+        before = (await lefts())[0]
+        away, shown = rocat.OUT_OF_SIGHT["left"], rocat.IN_SIGHT["left"]
+        await b.open_window(label, PAGE, headless=False, on_screen=True)      # the sign-in
+        assert await lefts() == (before, [shown])
+        await rocat._accounts_out_of_sight()                                  # the watch leaves it to the person
+        assert await lefts() == (before, [shown])
+        await b.set_mode(label, True)                                         # signed in
+        assert await lefts() == (before, [away])
+        key = await b.get_port(label)
+        found = await cdp.find(key, "go")
+        await cdp.click(key, found[0]["ref"])
+        assert await cdp.evaluate(key, "() => document.querySelector('button').textContent") == "done"
+        assert (await b.screenshot(label, None, None, None, None, 200))["imageBase64"]
+
+        # RoCat was started again: the window is restored on the screen, and the profile has another id than she remembers.
+        await b.navigate(label, f"http://127.0.0.1:{port}/json/version")
+        target = rocat.remembered()[label]["target"]
+        rocat._remember(label, {**rocat.remembered()[label], "target": "gone", "context": "of the run before"})
+        rocat._profiles.clear()
+        b._windows.clear()
+        b._modes.clear()
+        window_id = (await session.send("Browser.getWindowForTarget", {"targetId": target}))["windowId"]
+        await session.send("Browser.setWindowBounds", {"windowId": window_id, "bounds": {"left": 80, "top": 60}})
+        assert await lefts() == (before, [shown])
+        await rocat._accounts_out_of_sight()
+        assert await lefts() == (before, [away])
+        await b.open_window(label, None)
+        assert rocat.remembered()[label]["target"] == target                  # the restored tab, not one more
+        assert await lefts() == (before, [away])
+
+        await b.close_window(label)
+        await b.open_window(label, PAGE, headless=True, on_screen=True)       # a new one is made away at once
+        assert await lefts() == (before, [away])
+        await b.open_window(label, None, headless=False, on_screen=True)      # asked to see it
+        assert await lefts() == (before, [shown])
+        await playwright.stop()
+
+    try:
+        asyncio.run(go())
+    finally:
+        b._windows.clear()
+        b._modes.clear()
+        cdp._cache.clear()
+        b._playwright_instance = None
+        _stop(host)

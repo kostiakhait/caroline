@@ -24,7 +24,7 @@ explicit permission).
 | Service | Channel module | Transport | Notes |
 | --- | --- | --- | --- |
 | Telegram | `telegram_channel.py` | Telethon, MTProto *client* API (not a bot) | self + owner |
-| WhatsApp | `whatsapp_channel.py` | web.whatsapp.com in her own browser (profiles `whatsapp_self`, `whatsapp_owner`) | QR scan once in a visible window; self + owner |
+| WhatsApp | `whatsapp_channel.py` | web.whatsapp.com in her own browser (profiles `whatsapp_self`, `whatsapp_owner`) | QR scan once in a visible window; in RoCat her own account's window then stands outside the screen and off the taskbar; self + owner |
 | Signal | `signal_channel.py` | `signal-cli` as a JSON-RPC daemon over a local TCP socket (not stdio); needs a JRE | self + owner |
 | Slack | `slack_channel.py` | Socket Mode | First messenger built; proved the whole pattern |
 | Discord | `discord_channel.py` | discord.py gateway, **bot only** | A personal-account self-bot would violate Discord's ToS; sees only servers/DMs it is invited to |

@@ -207,7 +207,9 @@ async def _close_window_process(window: _Window) -> None:
 
 async def _open_window(label: str, url: str | None, headless: bool | None = None,
                        on_screen: bool | None = None) -> _Window:
-    want = _modes.get(label, False) if headless is None else headless
+    # In RoCat the window of her own account is on the screen only when it is to be shown: nobody looks at it otherwise.
+    usual = rocat.active() and rocat.account_context(label) is not None and not on_screen
+    want = _modes.get(label, usual) if headless is None else headless
     if _playwright_instance is not None and _driver_dead(_playwright_instance):
         await _get_playwright()   # its windows are dropped: they are opened again below
     existing = _windows.get(label)
@@ -237,7 +239,7 @@ async def _open_tab(label: str, url: str | None, headless: bool, on_screen: bool
                     existing: _Window | None) -> _Window:
     if existing is None:
         pw = await _get_playwright()
-        page = await rocat.open_tab(pw, label, url)
+        page = await rocat.open_tab(pw, label, url, in_sight=bool(on_screen) and not headless)
         existing = _Window(label, page.context, page, rocat.next_key(), headless)
         _windows[label] = existing
         # app_browser_cdp works on this very tab under the window's stand-in port.
@@ -248,6 +250,8 @@ async def _open_tab(label: str, url: str | None, headless: bool, on_screen: bool
     existing.headless = _modes[label] = headless
     if on_screen and not headless:
         await rocat.show(existing.page)
+    elif headless:
+        await rocat.put_away(label)
     existing.on_screen = bool(on_screen) and not headless
     return existing
 

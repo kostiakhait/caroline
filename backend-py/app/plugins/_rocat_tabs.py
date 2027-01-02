@@ -8,6 +8,11 @@ A tab that is not in front is not drawn, and then clicks, scrolling, screenshots
 DevTools settings keep hers drawn: a screencast (acknowledged slowly, so it costs little) and focus emulation --
 a page of the headless browser she used before was "visible" all the time in the same way. They do not help while
 the RoCat window itself is minimized.
+
+Her own accounts (ACCOUNT_LABELS) live in profiles of their own, and a profile's tab stands in a window of its own. The
+person has nothing to do in it (owner, 2027-01-02: a second RoCat window with her WhatsApp was on his screen all the
+time), so it stands outside the screen and off the taskbar; it is on the screen only for a sign-in or when asked for.
+(A page with no window at all, Target.createTarget "hidden", is never drawn: a screenshot of it hangs.)
 """
 
 from __future__ import annotations
@@ -17,6 +22,7 @@ import itertools
 import json
 import os
 import socket
+import sys
 import time
 import urllib.parse
 import weakref
@@ -407,14 +413,135 @@ def account_context(label: str) -> str | None:
     return f"rocat-account:{label}" if label in ACCOUNT_LABELS else None
 
 
+OUT_OF_SIGHT = {"left": -20000, "top": -20000, "width": 1366, "height": 900}   # not -32000: Windows puts the minimized there
+IN_SIGHT = {"left": 80, "top": 60, "width": 1366, "height": 900}
+_profiles: dict[str, str] = {}   # her account -> the id of its profile in this run of the browser (a new one at every start)
+_in_sight: set[str] = set()      # the accounts whose window is on the screen now: a sign-in, or asked for
+
+
+async def _profile_of(label: str) -> str:
+    """The id the account's profile has in this run of the browser. Only a page of it can tell: an empty one without a
+    window is made for the question, and it is gone with this connection."""
+    import aiohttp  # noqa: PLC0415
+
+    if label not in _profiles:
+        async with aiohttp.ClientSession(headers=_devtools()[1]) as http:
+            made, found = await _browser_calls(http, [
+                ("Target.createTarget", {"url": "about:blank", "hidden": True, "browserContextId": account_context(label)}),
+                ("Target.getTargets", {"filter": [{"type": "page"}, {"type": "other"}]})])
+        ids = [t.get("browserContextId") for t in found.get("targetInfos", []) if t["targetId"] == made.get("targetId")]
+        if not ids or not ids[0]:
+            raise RuntimeError(f"RoCat did not name the profile of {label}: {made.get('error', 'no such page')}")
+        _profiles[label] = ids[0]
+    return _profiles[label]
+
+
+async def _place_account(label: str, in_sight: bool) -> None:
+    """Every window of the account's profile goes outside the screen and off the taskbar, or back on both."""
+    import aiohttp  # noqa: PLC0415
+
+    (_in_sight.add if in_sight else _in_sight.discard)(label)
+    profile = await _profile_of(label)
+    bounds = IN_SIGHT if in_sight else OUT_OF_SIGHT
+    if sys.platform == "win32" and not in_sight:
+        await asyncio.to_thread(_unminimize_unlisted)
+    async with aiohttp.ClientSession(headers=_devtools()[1]) as http:
+        found, processes = await _browser_calls(http, [("Target.getTargets", {}), ("SystemInfo.getProcessInfo", {})])
+        pages = [t["targetId"] for t in found.get("targetInfos", []) if t["type"] == "page" and t.get("browserContextId") == profile]
+        got = await _browser_calls(http, [("Browser.getWindowForTarget", {"targetId": t}) for t in pages]) if pages else []
+        moves = {}
+        for window in got:
+            now = window.get("bounds", {})
+            away = now.get("left", 0) <= OUT_OF_SIGHT["left"] // 2
+            if "windowId" in window and (now.get("windowState", "normal") != "normal" or away == in_sight):
+                moves[window["windowId"]] = now.get("windowState", "normal")
+        calls: list[tuple[str, dict[str, Any]]] = []
+        for window_id, state in moves.items():
+            if state != "normal":   # a place can be given only to a window in its normal state
+                calls.append(("Browser.setWindowBounds", {"windowId": window_id, "bounds": {"windowState": "normal"}}))
+            calls.append(("Browser.setWindowBounds", {"windowId": window_id, "bounds": bounds}))
+        if calls:
+            await _browser_calls(http, calls)
+            log_event("plugin:appbrowser", "rocat_account_window", label=label, in_sight=in_sight, windows=len(moves))
+    if sys.platform == "win32" and got:
+        pid = next((p["id"] for p in processes.get("processInfo", []) if p.get("type") == "browser"), 0)
+        await asyncio.to_thread(_taskbar, pid)
+
+
+_unlisted: set[int] = set()   # the windows taken off the taskbar
+
+
+def _unminimize_unlisted() -> None:
+    """Win+D minimizes her window too, and then it is not drawn. The browser's own way back makes the window active: what
+    the person types would go into it. This one does not."""
+    import ctypes  # noqa: PLC0415
+
+    user32, show_no_activate = ctypes.windll.user32, 4
+    for hwnd in list(_unlisted):
+        if not user32.IsWindow(hwnd):
+            _unlisted.discard(hwnd)
+        elif user32.IsIconic(hwnd):
+            user32.ShowWindow(hwnd, show_no_activate)
+
+
+def _taskbar(pid: int) -> None:
+    """The browser's windows that stand outside the screen leave the taskbar and Alt+Tab and never become the active one (the
+    person's typing stays where it is); one that is back on the screen is an ordinary window again."""
+    import ctypes  # noqa: PLC0415
+    from ctypes import wintypes  # noqa: PLC0415
+
+    user32 = ctypes.windll.user32
+    ex_style, unlisted, app_window, hide, show_inactive = -20, 0x80 | 0x08000000, 0x40000, 0, 8   # tool window, no activation
+    windows_: list[tuple[int, int]] = []
+
+    @ctypes.WINFUNCTYPE(ctypes.c_bool, wintypes.HWND, wintypes.LPARAM)
+    def each(hwnd: int, _: int) -> bool:
+        owner, name, rect = wintypes.DWORD(), ctypes.create_unicode_buffer(64), wintypes.RECT()
+        user32.GetWindowThreadProcessId(hwnd, ctypes.byref(owner))
+        if owner.value == pid and user32.IsWindowVisible(hwnd) and not user32.IsIconic(hwnd) and user32.GetWindowTextLengthW(hwnd):
+            user32.GetClassNameW(hwnd, name, 64)
+            if name.value.startswith("Chrome_WidgetWin"):
+                user32.GetWindowRect(hwnd, ctypes.byref(rect))
+                windows_.append((hwnd, rect.left))
+        return True
+
+    user32.EnumWindows(each, 0)
+    for hwnd, left in windows_:
+        style = user32.GetWindowLongW(hwnd, ex_style)
+        away = left <= OUT_OF_SIGHT["left"] // 2
+        if away:
+            _unlisted.add(hwnd)   # also one from before a restart of her backend
+        # Hidden for a moment, an active window also hands the keyboard back to the window before it.
+        if away and (style & unlisted != unlisted or user32.GetForegroundWindow() == hwnd):
+            wanted = (style | unlisted) & ~app_window
+        elif not away and hwnd in _unlisted:
+            wanted = style & ~unlisted
+            _unlisted.discard(hwnd)
+        else:
+            continue
+        user32.ShowWindow(hwnd, hide)   # the taskbar looks at the style only when a window is shown
+        user32.SetWindowLongW(hwnd, ex_style, wanted)
+        user32.ShowWindow(hwnd, show_inactive)
+
+
+async def _accounts_out_of_sight() -> None:
+    """The windows nobody asked to see: RoCat restores them at its start on the screen, before she opens anything."""
+    for label in sorted(ACCOUNT_LABELS & remembered().keys() - _in_sight):
+        try:
+            await _place_account(label, in_sight=False)
+        except Exception as exc:  # noqa: BLE001 -- the browser is not there right now: the next round looks again
+            log_event("plugin:appbrowser", "rocat_account_window_failed", label=label, error=str(exc)[:200])
+
+
 async def _fits(label: str, page: Page) -> bool:
     """A tab of the label's own profile: an account of hers only in its profile, anything else never in one of them."""
     context = (await _target_info(page)).get("browserContextId", "")
     entries = remembered()
     if account_context(label):
-        entry = entries.get(label) or {}
-        return bool(entry.get("context")) and context == entry["context"]
+        own = _profiles.get(label) or (entries.get(label) or {}).get("context")
+        return bool(own) and context == own
     accounts = {e.get("context") for name, e in entries.items() if name in ACCOUNT_LABELS and isinstance(e, dict)}
+    accounts |= set(_profiles.values())
     return context not in accounts
 
 
@@ -468,9 +595,12 @@ async def goto(page: Page, url: str) -> None:
         log_event("plugin:appbrowser", "goto_timeout_tolerated", url=url[:120], now_at=page.url[:120])
 
 
-async def open_tab(playwright: Any, label: str, url: str | None) -> Page:
-    """The label's tab: the one it had, one already showing its address, or a new one behind the person's tab."""
+async def open_tab(playwright: Any, label: str, url: str | None, in_sight: bool = False) -> Page:
+    """The label's tab: the one it had, one already showing its address, or a new one behind the person's tab.
+    `in_sight` is for an account of hers: its window is made on the screen, not outside it."""
     connected = await browser(playwright)
+    if account_context(label):
+        await _profile_of(label)   # known first: the tab RoCat restored at its start is found by it, not opened once more
     context = connected.contexts[0]
     entry = remembered().get(label) or {}
     page = await _page_of(context, entry.get("target", "")) if entry.get("target") else None
@@ -496,7 +626,13 @@ async def open_tab(playwright: Any, label: str, url: str | None) -> Page:
         params: dict[str, Any] = {"url": wanted, "background": True}
         if account_context(label):
             params["browserContextId"] = account_context(label)
-        created = (await _browser_session.send("Target.createTarget", params))["targetId"]
+        try:
+            placed = {**params, **(IN_SIGHT if in_sight else OUT_OF_SIGHT)} if account_context(label) else params
+            created = (await _browser_session.send("Target.createTarget", placed))["targetId"]
+        except Exception as exc:  # noqa: BLE001
+            if "only be set for new windows" not in str(exc):
+                raise
+            created = (await _browser_session.send("Target.createTarget", params))["targetId"]   # a tab of the window it has
         for _ in range(100):
             page = await _page_of(context, created)
             if page is not None:
@@ -513,6 +649,8 @@ async def open_tab(playwright: Any, label: str, url: str | None) -> Page:
     except Exception:  # noqa: BLE001 -- a slow site: the tab is there all the same
         pass
     await note(label, page)
+    if account_context(label):
+        await _place_account(label, in_sight)
     log_event("plugin:appbrowser", "rocat_tab", label=label)
     return page
 
@@ -542,11 +680,19 @@ async def show(page: Page) -> None:
     for label, entry in remembered().items():
         if isinstance(entry, dict) and entry.get("target") == target and not entry.get("shown"):
             _remember(label, {**entry, "shown": True})   # a tab she put in front of the person is his now: never closed for him
+        if isinstance(entry, dict) and entry.get("target") == target and account_context(label):
+            await _place_account(label, in_sight=True)
     window_id = (await _browser_session.send("Browser.getWindowForTarget", {"targetId": target}))["windowId"]
     bounds = (await _browser_session.send("Browser.getWindowBounds", {"windowId": window_id}))["bounds"]
     if bounds.get("windowState") == "minimized":
         await _browser_session.send("Browser.setWindowBounds", {"windowId": window_id, "bounds": {"windowState": "normal"}})
     await page.bring_to_front()
+
+
+async def put_away(label: str) -> None:
+    """The window of an account of hers leaves the screen (signed in, or looked at enough); any other label is a tab."""
+    if account_context(label):
+        await _place_account(label, in_sight=False)
 
 
 async def in_front(page: Page) -> bool:
@@ -733,8 +879,10 @@ async def watch_own_pages() -> None:
         return
     import aiohttp  # noqa: PLC0415
 
+    await _accounts_out_of_sight()
     while True:
         await asyncio.sleep(WATCH_EVERY_S)
+        await _accounts_out_of_sight()
         try:
             async with aiohttp.ClientSession(headers=_devtools()[1]) as http:
                 own = [t for t in await _page_targets(http) if t.get("url", "").startswith(_OWN_PAGES)]
