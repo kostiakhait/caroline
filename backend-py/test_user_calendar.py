@@ -112,8 +112,11 @@ def test_the_owners_caldav_calendar_is_mirrored_and_her_own_is_not_read(tmp_path
 
 def test_an_invitation_goes_in_and_its_cancellation_takes_it_out(tmp_path):
     ws = str(tmp_path)
+    # Ten days ahead of the real clock: import_invitation leaves a past meeting out (the date was fixed, 2026-12-15,
+    # and the test failed once that day had gone).
+    day = (datetime.now(TZ) + timedelta(days=10)).strftime("%Y%m%d")
     ics = ("BEGIN:VCALENDAR\r\nVERSION:2.0\r\nPRODID:t\r\nMETHOD:REQUEST\r\nBEGIN:VEVENT\r\nUID:inv-1\r\n"
-           "DTSTART:20261215T150000Z\r\nDTEND:20261215T160000Z\r\nSUMMARY:Board meeting\r\nEND:VEVENT\r\nEND:VCALENDAR\r\n")
+           f"DTSTART:{day}T150000Z\r\nDTEND:{day}T160000Z\r\nSUMMARY:Board meeting\r\nEND:VEVENT\r\nEND:VCALENDAR\r\n")
     events = cw.events_from_ics(ics)
     assert uc.import_invitation(ws, "REQUEST", events) == {"added": 1, "changed": 0, "removed": 0, "answers": 0}
     assert uc.import_invitation(ws, "REQUEST", events) == {"added": 0, "changed": 1, "removed": 0, "answers": 0}      # not twice
