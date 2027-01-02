@@ -106,6 +106,8 @@ SESSION_NOT_FOUND_PATTERN = re.compile(r"No conversation found with session ID",
 # prefix. No recovery action -- suppressed entirely; the account's real
 # login state is fine.
 NOT_LOGGED_IN_PATTERN = re.compile(r"Not logged in", re.IGNORECASE)
+# The subscription's sign-in was refused a new token: the CLI empties its credentials, and only a new sign-in helps.
+LOGIN_EXPIRED_PATTERN = re.compile(r"OAuth session expired|could not be refreshed", re.IGNORECASE)
 
 # --- oversized single tool result --------------------------------------------
 # claude_agent_sdk's own subprocess transport frames the CLI's NDJSON

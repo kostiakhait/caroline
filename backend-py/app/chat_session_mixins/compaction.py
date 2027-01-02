@@ -359,7 +359,7 @@ class CompactionMixin:
         self.funds_blocked_queued_turns = []
         log_event("engine", "funds_blocked_queue_drained", tab_id=self.tab_id, count=len(queued))
         for item in queued:
-            self.submit(item["text"], item["attachments"], item["is_real_user"], item["is_voice"], pending_text=item.get("pending_text"))
+            self.submit(**item)
     def _drain_compaction_queue(self) -> None:
         """Called right after forced_compaction_result_pending flips back
         to False (both places: the normal ResultMessage consumption path,
@@ -384,7 +384,7 @@ class CompactionMixin:
                 log_event("engine", "stale_state_check_dropped", tab_id=self.tab_id, count=len(stale))
                 queued = [i for i in queued if i not in stale]
         for item in queued:
-            self.submit(item["text"], item["attachments"], item["is_real_user"], item["is_voice"], pending_text=item.get("pending_text"))
+            self.submit(**item)
         if had_real_user_turn:
             # Per explicit instruction (2026-09-18), after a real incident:
             # a real user message got queued behind compaction and the

@@ -35,6 +35,11 @@ class TurnSubmissionMixin:
                 self._keep_until_owner_speaks(text, attachments)
                 return
             text, attachments = self._join_kept_after_stop(text, attachments)
+        # What waits in one of the queues below goes on as it came, with everything said about it (2027-01-02, live: a note
+        # of her own start, kept while the server was out of reach, came back without "no narrator" and he spoke it aloud).
+        kept = {"text": text, "attachments": attachments, "is_real_user": is_real_user, "is_voice": is_voice,
+                "pending_text": pending_text, "suppress_narration": suppress_narration, "request_text": request_text,
+                "relay": relay, "advice_for": advice_for, "skip_fast": skip_fast, "own_note": own_note}
         # The piastre balance comes first (owner, 2026-12-17): no turn of any engine starts on an empty one. A known positive
         # balance lets the turn through at once; otherwise it is read (and a top-up asked for) before the turn goes on.
         from app import topup_gate
@@ -67,13 +72,13 @@ class TurnSubmissionMixin:
                 is_real_user=is_real_user, is_voice=is_voice, text_len=len(text), attachment_count=len(attachments),
                 reason=funds_reason or unreachable,
             )
-            self.funds_blocked_queued_turns.append({"text": text, "attachments": attachments, "is_real_user": is_real_user, "is_voice": is_voice, "pending_text": pending_text})
+            self.funds_blocked_queued_turns.append(kept)
             asyncio.create_task(self._publish_status())
             return
         # The Claude login is gone (PLAN-AKINAKES-AGENTS 1a): the message waits with the broken turn and goes on by itself
         # once the login works again. A new message is also a reason to look at the login right now.
         if self._login_blocked():
-            self._hold_for_login({"text": text, "attachments": attachments, "is_real_user": is_real_user, "is_voice": is_voice, "pending_text": pending_text})
+            self._hold_for_login(kept)
             asyncio.create_task(self._publish_status())
             asyncio.create_task(self._check_login_restored(force=True))
             return
@@ -123,7 +128,7 @@ class TurnSubmissionMixin:
                 "engine", "submit_queued_during_compaction", tab_id=self.tab_id, is_real_user=is_real_user,
                 is_voice=is_voice, text_len=len(text), attachment_count=len(attachments),
             )
-            self.compaction_queued_turns.append({"text": text, "attachments": attachments, "is_real_user": is_real_user, "is_voice": is_voice, "pending_text": pending_text})
+            self.compaction_queued_turns.append(kept)
             asyncio.create_task(self._publish_status())
             return
         log_event(

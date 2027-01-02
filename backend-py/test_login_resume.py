@@ -65,7 +65,7 @@ def test_signed_in_again_the_held_turns_go_on_in_order(session, monkeypatch):
         {"text": "second", "attachments": [], "is_real_user": True, "is_voice": True, "pending_text": None},
     ]
     resubmitted = []
-    session.submit = lambda text, attachments, is_real_user, is_voice, pending_text=None: resubmitted.append((text, is_voice))
+    session.submit = lambda text, attachments, is_real_user, is_voice, **_kept: resubmitted.append((text, is_voice))
     assert asyncio.run(session._check_login_restored(force=True)) is True
     assert resubmitted == [("first", False), ("second", True)]
     assert session.login_blocked_queued_turns == []
@@ -121,10 +121,48 @@ def test_an_sw_tab_goes_on_once_its_key_comes(session, monkeypatch):
     session.engine_kind, session.engine_sw = "openai", True
     session.login_blocked_queued_turns = [{"text": "hello", "attachments": [], "is_real_user": True, "is_voice": False}]
     resubmitted = []
-    session.submit = lambda text, attachments, is_real_user, is_voice, pending_text=None: resubmitted.append(text)
+    session.submit = lambda text, attachments, is_real_user, is_voice, **_kept: resubmitted.append(text)
     sw_key(monkeypatch, None)
     assert asyncio.run(session._check_login_restored(force=True)) is False
     assert resubmitted == []
     sw_key(monkeypatch, "key.session")
     assert asyncio.run(session._check_login_restored(force=True)) is True
     assert resubmitted == ["hello"] and session.conn_state["kind"] == "restarting"
+
+
+def test_an_expired_sign_in_is_told_from_a_token_about_to_be_refreshed(session, monkeypatch):
+    """2027-01-02, live: the CLI emptied her sign-in, and every tab asked again every 90 s for hours."""
+    refusal = "Failed to authenticate: OAuth session expired and could not be refreshed"
+    monkeypatch.setattr(subscription_mode, "_stored_subscription_login", lambda _ws: False)
+    assert session._login_expired(refusal) is True
+    assert session._login_expired("invalid x-api-key") is False          # a refused key: another matter
+    monkeypatch.setattr(subscription_mode, "_stored_subscription_login", lambda _ws: True)
+    assert session._login_expired(refusal) is False
+
+
+@pytest.mark.parametrize("wait", ["server", "compaction", "login"])
+def test_a_note_that_waited_is_still_not_for_the_narrator(session, monkeypatch, wait):
+    """2027-01-02, live: the note of her own start waited for the server and the narrator spoke it to the owner."""
+    from app import sw_reach
+
+    monkeypatch.setattr(sw_reach, "unreachable_reason", lambda: "502" if wait == "server" else None)
+    session.conn_state = {"kind": "not_logged_in" if wait == "login" else "connected"}
+    session.forced_compaction_result_pending = wait == "compaction"
+    logged_in(monkeypatch, "none")
+
+    async def go():
+        session.submit("[a note of her start]", [], False, False, suppress_narration=True, own_note=True)
+        await asyncio.sleep(0)
+        assert not session.queue
+        monkeypatch.setattr(sw_reach, "unreachable_reason", lambda: None)
+        session.forced_compaction_result_pending = False
+        if wait == "login":
+            await session._resume_after_login("own-anthropic-oauth")
+        elif wait == "server":
+            session._drain_funds_blocked_queue()
+        else:
+            session._drain_compaction_queue()
+        await asyncio.sleep(0)
+
+    asyncio.run(go())
+    assert session.turn_pending and session.current_turn_suppress_narration is True

@@ -1171,6 +1171,15 @@ class EngineLifecycleMixin:
                     if isinstance(message, AssistantMessage) and message.error in ENGINE_ERROR_SUPPRESSED_KINDS:
                         raw_error_text = " ".join(b.text for b in message.content if isinstance(b, TextBlock))
                         log_event("engine", "engine_error_suppressed", tab_id=self.tab_id, error_kind=message.error, text=raw_error_text[:500])
+                        if message.error == "authentication_failed" and self._login_expired(raw_error_text):
+                            # Live 2027-01-02: taken for a passing error, it was asked again every 90 s in every tab for hours.
+                            # Nothing but a new sign-in helps, so the turn waits for it and then goes on by itself.
+                            from app.subscription_mode import invalidate_claude_auth_status
+                            invalidate_claude_auth_status()
+                            self._hold_broken_turn_for_login()
+                            self._set_conn_state("not_logged_in", "The Claude sign-in has expired -- sign in to Claude again in Settings.",
+                                                 arm_ignore_next_result=True)
+                            continue
                         if message.error == "authentication_failed":
                             self._set_conn_state("auth_failed", "The AI provider rejected the credentials -- check the login/API key in Settings.", arm_ignore_next_result=True)
                             # Owner's task 2026-12-30 (live: a bad pasted key, taken while the subscription check failed for a

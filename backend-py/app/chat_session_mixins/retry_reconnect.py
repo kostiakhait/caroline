@@ -22,6 +22,14 @@ class RetryReconnectMixin:
         return self.conn_state.get("kind") == "not_logged_in" and (
             getattr(self, "engine_kind", "claude") == "claude" or bool(getattr(self, "engine_sw", False)))
 
+    def _login_expired(self, error_text: str) -> bool:
+        """The refusal says the sign-in is over, and no sign-in is stored any more: not a token about to be refreshed."""
+        from app.failure_classification import LOGIN_EXPIRED_PATTERN
+        from app.subscription_mode import _stored_subscription_login
+
+        return (getattr(self, "engine_kind", "claude") == "claude" and bool(LOGIN_EXPIRED_PATTERN.search(error_text))
+                and not _stored_subscription_login(self.workspace_dir))
+
     def _hold_for_login(self, item: dict[str, Any]) -> None:
         if not item.get("text") and not item.get("attachments"):
             return
@@ -36,7 +44,7 @@ class RetryReconnectMixin:
         self._hold_for_login({
             "text": self.pending_user_text, "attachments": list(self.pending_attachments or []),
             "is_real_user": bool(getattr(self, "pending_is_real_user", False)), "is_voice": bool(self.turn_is_voice),
-            "pending_text": None,
+            "pending_text": None, "suppress_narration": bool(getattr(self, "current_turn_suppress_narration", False)),
         })
 
     async def _check_login_restored(self, force: bool = False) -> bool:
@@ -80,8 +88,7 @@ class RetryReconnectMixin:
         if self.client:
             self.force_restart()     # a fresh CLI process reads the new login; the queue below waits for it
         for item in held:
-            self.submit(item["text"], item.get("attachments") or [], item.get("is_real_user", False), item.get("is_voice", False),
-                        pending_text=item.get("pending_text"))
+            self.submit(**item)
 
     def _clear_api_retry_timer(self, clear_persisted: bool = True) -> None:
         """`clear_persisted=False` only from dispose(): a retry timer
