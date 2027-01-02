@@ -597,7 +597,8 @@ class TurnSubmissionMixin:
         assessment, and every send or payment is still checked when it is made (operations.dispatch)."""
         # It goes on with what was under way, and so does the narrator: he speaks on it if that is the owner's work, and stays
         # silent if it is the matter of an outside event (2026-10-18). Nothing known (a start): work that was interrupted.
-        kwargs.setdefault("suppress_narration", not (getattr(self, "_owner_work", True) and not self.headless))
+        if "suppress_narration" not in kwargs:   # worked out only when not given (setdefault would read self.headless anyway)
+            kwargs["suppress_narration"] = not (getattr(self, "_owner_work", True) and not self.headless)
         return self.inject_proactive(text, *args, own_note=True, **kwargs)
 
     def inject_proactive(self, text: str, attachments: list[Any] | None = None, is_voice: bool = False, pending_text: str | None = None, suppress_narration: bool = True,
