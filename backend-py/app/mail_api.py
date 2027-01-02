@@ -292,6 +292,9 @@ def _who(value: str | None) -> str:
 
 def _fail(exc: Exception) -> JSONResponse:
     log_event("engine", "mail_page_request_failed", error=str(exc)[:200])
+    if str(exc).startswith("Not logged in"):
+        # never a tool's wording on the page: the person is told what to do (code "signin" for the page's own words)
+        return JSONResponse({"error": "Sign in to RoCat to see your mail.", "code": "signin"}, status_code=401)
     return JSONResponse({"error": str(exc)[:300]}, status_code=502)
 
 

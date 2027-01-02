@@ -309,3 +309,32 @@ def test_a_usage_limit_is_told_in_plain_words_whose_and_until_when(session):
     session.engine_kind = "claude"
     session.conn_state = {"kind": "limited", "reason": "You've hit your session limit \u00b7 resets 4pm (Europe/Prague)"}
     assert session._compute_public_status()[1].startswith("Claude subscription usage limit reached until 4pm (Europe/Prague)")
+
+
+def test_a_limit_the_tasks_wait_for_is_on_the_status_bar(session, tmp_path, monkeypatch):
+    from app import limit_pauses, task_cards, workspace_dir
+
+    monkeypatch.setattr(workspace_dir, "WORKSPACE_DIR", str(tmp_path))
+    limit_pauses.reset_for_tests()
+    card = task_cards.create("2", "t", "do it")
+    limit_pauses.hit("claude", "2-bg-x", "cc_cli_limit_message", "You've hit your session limit \u00b7 resets 4pm (Europe/Prague)")
+    assert session._compute_public_status()[0] == "ready"
+    task_cards.set_state(card["id"], task_cards.WAITING_LIMIT)
+    state, text = session._compute_public_status()
+    limit_pauses.reset_for_tests()
+    task_cards.reset_for_tests()
+    assert state == "recovering" and text.startswith("Claude subscription usage limit reached until 4pm (Europe/Prague)")
+
+
+def test_her_own_note_keeps_the_narrator_of_the_work_it_goes_on_with(session, monkeypatch):
+    from app import topup_gate
+
+    monkeypatch.setattr(topup_gate, "known_positive", lambda: True)
+    given = []
+    monkeypatch.setattr(session, "inject_proactive", lambda text, *a, **k: given.append(k["suppress_narration"]) or True)
+    session.inject_own_note("recheck after the limit")
+    session._owner_work = False          # a letter from outside opened the turn
+    session.inject_own_note("recheck after the limit")
+    session._owner_work = True
+    session.inject_own_note("flush", suppress_narration=True)
+    assert given == [False, True, True]

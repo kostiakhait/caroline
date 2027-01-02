@@ -2,7 +2,7 @@ from __future__ import annotations
 
 from app.chat_session_shared import *  # noqa: F401,F403 -- see that module's own header
 from app import sw_codex
-from app import action_ledger, product_role, skills, tab_profile
+from app import action_ledger, limit_pauses, product_role, skills, tab_profile, task_model
 from app.foreground_wait_guard import hook as _foreground_wait_hook
 
 
@@ -456,6 +456,10 @@ class EngineLifecycleMixin:
         of what the on-disk file says, so leaving it alone would silently
         undo the clear the moment the user sent a new message."""
         log_event("engine", "clear_tab", tab_id=self.tab_id)
+        # Its armed limit retry and follow-up go too: a closed tab's session stays in memory, and their timers fired
+        # into it after the close (2026-12-29, tab 5: a new session of internal turns on a tab nobody had).
+        self._clear_api_retry_timer()
+        self._clear_one_shot_followup_timer()
         clear_tab_disk_state(self.workspace_dir, self.tab_id)
         self.last_saved_session_id = None
         self.pending_user_text = None
@@ -505,6 +509,8 @@ class EngineLifecycleMixin:
             self._input_preparing = True
             self.turn_is_voice = self.turn_is_voice or item["is_voice"]
             self._begin_turn_matter(item)
+            if not item.get("ladder_continuation"):
+                self._turn_handed = False        # set when the work of this turn is somebody else's (app/task_router.py)
             self._rung_advice_begin(item)    # runs alongside the memory advisor; _ladder_before_yield waits for it
             if item.get("memory_advice_for"):
                 self._glue_kept_memory(item)
@@ -535,7 +541,7 @@ class EngineLifecycleMixin:
         except Exception as exc:  # noqa: BLE001 -- the record goes on without a matter
             log_event("engine", "turn_matter_failed", tab_id=self.tab_id, error=str(exc)[:200])
 
-    def _queue_split_parts(self) -> None:
+    def _queue_split_parts(self, attachments: list[Any] | None = None) -> None:
         """A message of several tasks (app/memory_advisor.py route_block): the turn under way does the first; each other
         part is submitted as the owner's own message, a turn of its own, already routed to its matter."""
         try:
@@ -545,7 +551,8 @@ class EngineLifecycleMixin:
                 text = str(part.get("text") or "").strip()
                 if not text or self.ended:
                     continue
-                hint_route(self.tab_id, text, part)
+                # Its files were in the message it came in, whose turn does another task (app/task_router.py).
+                hint_route(self.tab_id, text, {**part, "attachments": attachments})
                 log_event("engine", "split_part_queued", tab_id=self.tab_id, matter=str(part.get("matter") or "")[:80],
                           text_len=len(text))
                 self.submit(text, [], is_real_user=True, is_voice=self.turn_is_voice)
@@ -605,8 +612,7 @@ class EngineLifecycleMixin:
             # below takes 20+ seconds, long after the model has begun finding the way out by itself.
             from app import recipes
 
-            if local_recipes := recipes.block(self.workspace_dir, item["memory_advice_for"]):
-                item["message"]["message"]["content"].append({"type": "text", "text": _SYNTHETIC_TURN_MARKER + local_recipes})
+            known = [local_recipes] if (local_recipes := recipes.block(self.workspace_dir, item["memory_advice_for"])) else []
             # The turn waits for the search (owner, 2026-12-29: "начинать ход с комментарием «поиск идет» и потом
             # продолжать с учетом поиска"): the owner sees the remark at once, the model gets the message with what was found.
             remark = self._memory_search_remark()
@@ -614,13 +620,40 @@ class EngineLifecycleMixin:
                 block = await memory_block(item["memory_advice_for"], dialogue, self.tab_id, on_search=remark.start)
             finally:
                 await remark.finish()
-            self._queue_split_parts()
+            self._queue_split_parts(list(item.get("attachments") or []))
             log_event("engine", "memory_advisor_glue_timing", tab_id=self.tab_id, dialogue_read_ms=dialogue_ms,
                       total_ms=round((time.monotonic() - started) * 1000), block_chars=len(block))
             if block:
-                item["message"]["message"]["content"].append({"type": "text", "text": _SYNTHETIC_TURN_MARKER + block})
+                known.append(block)
+            if not await self._route_task(item, dialogue, known):
+                item["message"]["message"]["content"].extend({"type": "text", "text": _SYNTHETIC_TURN_MARKER + text} for text in known)
         except Exception as exc:  # noqa: BLE001
             log_event("engine", "memory_advisor_glue_failed", tab_id=self.tab_id, error=str(exc)[:200])
+
+    async def _route_task(self, item: dict[str, Any], dialogue: list[str], known: list[str]) -> bool:
+        """The owner's message to the tasks (app/task_router.py). True: the work is handed over, and what memory found went with
+        it, not into this conversation. Never raises: the message goes on as it always did."""
+        try:
+            from app import task_cards, task_router
+
+            if not task_router.applies(self.tab_id, self.headless):
+                return False
+            routed = await task_router.route(
+                self.tab_id, item["memory_advice_for"], dialogue=dialogue, context="\n".join(known),
+                attachments=item.get("attachments"), resumed=not self.pending_is_real_user)
+            digest = task_cards.digest(self.tab_id)
+            note = routed.note
+            if not note and digest != getattr(self, "_tasks_digest_given", ""):
+                note = f"Your tasks now (for you, not for the user):\n{digest}" if digest else "None of your tasks is open any more."
+            self._tasks_digest_given = digest
+            if note:
+                item["message"]["message"]["content"].append({"type": "text", "text": _SYNTHETIC_TURN_MARKER + note})
+            if routed.handed:
+                item["task_turn"] = self._turn_handed = True
+            return routed.handed
+        except Exception as exc:  # noqa: BLE001
+            log_event("engine", "task_route_failed", tab_id=self.tab_id, error=str(exc)[:300], error_type=type(exc).__name__)
+            return False
 
     async def _glue_library_advice(self, item: dict[str, Any]) -> None:
         """The library advisor (app/library_advisor.py), constructor deployment only: candidate library cards for the
@@ -888,6 +921,7 @@ class EngineLifecycleMixin:
                     skills.catalog_clause(self.workspace_dir),
                     running_agents_pointer_instruction(agent_registry.ensure_status_file(self.workspace_dir, self.tab_id)),
                     pseudo_tab_pointer_instruction(not self.headless),
+                    tasks_instruction(not self.headless and task_model.enabled(self.tab_id)),
                     language_hint_instruction(self._system_prompt_language),
                     OPENAI_TOOL_HONESTY_INSTRUCTION if self.engine_kind == "openai" else None,
                 ]
@@ -1007,6 +1041,20 @@ class EngineLifecycleMixin:
                         if not sw_key:
                             gate = await require_sw_or_prompt(self.send, True)
                             log_event("engine", "sw_codex_no_key", tab_id=self.tab_id, gate_ok=gate.ok)
+                            # Without the key Codex is not started at all (2027-01-01, the owner's phone: it went to OpenAI's
+                            # own API with no credential, "401 Unauthorized" every minute, and she looked broken instead of
+                            # signed out). The tab waits signed out; the queued messages stay queued, new ones are held, and
+                            # the key is asked again by the watchdog and at every new message (_check_login_restored).
+                            self.client = None
+                            await self._apply_conn_state(    # at once: the wait below reads it
+                                "not_logged_in",
+                                "Caroline is not signed in to SquirrelWisdom -- sign in to continue.",
+                            )
+                            self.connecting_since = None       # waiting signed out is no connection attempt for _check_hang
+                            while not self.ended and self._login_blocked():
+                                self.last_activity = time.monotonic()
+                                await asyncio.sleep(2.0)
+                            continue
                     self.client = CodexEngine(build_codex_options(self.workspace_dir, system_prompt_append, mcp_servers,
                                                                   resume_session_id, self.tab_id, sw_key=sw_key if self.engine_sw else None))
                 else:
@@ -1207,6 +1255,10 @@ class EngineLifecycleMixin:
                                 self._redo_turn_after_image_removed()
                             continue
 
+                        elif not message.error and not self.forced_compaction_result_pending:
+                            limit_pauses.answered(limit_pauses.mode_of(self))     # a real answer: the limit, if it was one, is back
+                            self.last_rate_limit_info = None
+
                     # --- structured rate-limit event ---
                     if isinstance(message, RateLimitEvent):
                         info = message.rate_limit_info
@@ -1269,7 +1321,9 @@ class EngineLifecycleMixin:
                             # new baseline on its very next check.
                             self.last_known_context_tokens = post_tokens
                         # Compaction can summarize away who was launched -- say so again, from ground truth.
-                        still_running = agent_registry.running(self.workspace_dir, self.tab_id)
+                        self._tasks_digest_given = ""       # her tasks are told anew with the next message
+                        still_running = {i: e for i, e in agent_registry.running(self.workspace_dir, self.tab_id).items()
+                                         if e.get("task_type") != "task"}
                         if still_running:
                             listing = "; ".join(f"agentId {i}: {e.get('description') or '?'}" for i, e in still_running.items())
                             self.inject_own_note(
@@ -1477,7 +1531,8 @@ class EngineLifecycleMixin:
                             # provider keeps rejecting is what looped forever on a bad API key.
                             error_result = bool(getattr(message, "is_error", False))
                             # A promise of hers to come back, made in this turn, is kept by the backend (2026-12-25).
-                            self._fire_promised_return_check()
+                            if not getattr(self, "_turn_handed", False):       # the task's result comes back by itself
+                                self._fire_promised_return_check()
                             resumed_nudged = False
                             if self.resumed_unanswered_question is not None and not error_result:
                                 if self.turn_saw_any_visible_text:
@@ -1507,6 +1562,9 @@ class EngineLifecycleMixin:
                                                    or not (was_real_user_turn or was_task_turn)):
                                 # a cap, a provider refusal or a lost sign-in holds the turn: its own retry goes on
                                 log_event("engine", "post_turn_completion_check_skipped_error_result", tab_id=self.tab_id)
+                            elif getattr(self, "_turn_handed", False) and self.turn_saw_any_visible_text:
+                                # The work is an executor's; its result is checked when it is handed in (app/task_executors.py).
+                                log_event("engine", "post_turn_completion_check_skipped_handed", tab_id=self.tab_id)
                             elif error_result:
                                 # Owner's rule 2026-12-28 (PLAN-AKINAKES-AGENTS 1g): a turn of the owner's request cut off by an
                                 # error that is no block (a hang force-close, an error during execution) is checked like any other
@@ -1891,7 +1949,7 @@ class EngineLifecycleMixin:
                     self._schedule_api_retry("api_retry:rate_limit", self.turn_is_voice)
                     continue
 
-                if self.last_rate_limit_info and self.last_rate_limit_info.get("status") == "rejected":
+                if limit_pauses.still_rejected(self.last_rate_limit_info):
                     log_event("engine", "silent_death_rate_limit_rejected", tab_id=self.tab_id)
                     self.turn_pending = False
                     clear_pending_turn(self.workspace_dir, self.tab_id)

@@ -18,6 +18,7 @@ from test_claude_ladder import Session, result_msg, run, text_wire, user_item, v
 def isolated(monkeypatch, tmp_path):
     monkeypatch.setattr("app.chat_session_mixins.ladder.get_model_override", lambda ws, provider: None)
     monkeypatch.delenv("CAROLINE_NO_LADDER", raising=False)
+    monkeypatch.setattr("app.task_model.enabled", lambda tab_id: False)      # a held model: test_task_model.py
     ra._memory.clear()
     return tmp_path
 
@@ -28,7 +29,9 @@ def advice(monkeypatch, *answers):
 
     async def fake(engine, ladder, request, dialogue, ws, tab, reaction=None):
         calls.append({"engine": engine, "ladder": [m for m, _ in ladder], "request": request, "reaction": reaction})
-        return queue.pop(0) if queue else (None, "")
+        answer = queue.pop(0) if queue else (None, "")
+        ra.note_clearly_simple(tab, answer[2] if len(answer) > 2 else (False if answer[0] is not None else None))
+        return answer[:2]
 
     monkeypatch.setattr(ra, "advise", fake)
     return calls
@@ -43,8 +46,10 @@ async def begin_and_yield(s, item):
 
 def test_verify():
     ladder = [{"model": "haiku"}, {"model": "sonnet"}, {"model": "opus"}]
-    assert tra.verify_rung_advice({"ladder": ladder}, {"start_rung": 2, "why": "a court matter", "may_act_for_user": False}) is None
+    ok = {"start_rung": 2, "why": "a court matter", "may_act_for_user": False, "clearly_simple": False}
+    assert tra.verify_rung_advice({"ladder": ladder}, ok) is None
     assert tra.verify_rung_advice({"ladder": ladder}, {"start_rung": 2, "why": "a court matter"})   # may_act_for_user missing
+    assert tra.verify_rung_advice({"ladder": ladder}, {**ok, "clearly_simple": None})           # clearly_simple missing
     assert tra.verify_rung_advice({"ladder": ladder}, {"start_rung": 3, "why": "x"})
     assert tra.verify_rung_advice({"ladder": ladder}, {"start_rung": True, "why": "x"})
     assert tra.verify_rung_advice({"ladder": ladder}, {"start_rung": "1", "why": "x"})
@@ -146,10 +151,21 @@ def test_claude_turn_starts_on_the_advised_rung(monkeypatch):
     assert calls[0]["engine"] == "claude" and calls[0]["ladder"] == ["haiku", "sonnet", "opus"]
 
 
-def test_claude_no_advice_starts_on_haiku(monkeypatch):
+def test_claude_no_advice_starts_a_new_session_on_the_main_rung(monkeypatch):
     s = Session()
     advice(monkeypatch, (None, ""))
     run(begin_and_yield(s, user_item("what's the weather")))
+    assert s.client.models == ["sonnet"]
+
+
+def test_claude_goes_down_only_on_a_clearly_simple_advice(monkeypatch):
+    s = Session()
+    s._ladder_model = "opus"
+    advice(monkeypatch, (0, "a lookup", False), (0, "hello", True))
+    run(begin_and_yield(s, user_item("what is in the folder")))
+    assert s.client.models == [] and s._ladder.model == "opus"
+    s._ladder = None
+    run(begin_and_yield(s, user_item("thanks")))
     assert s.client.models == ["haiku"]
 
 
@@ -184,7 +200,7 @@ def test_pinned_model_internal_notes_and_continuations_are_not_advised(monkeypat
 def test_settled_claude_turn_goes_to_the_history(monkeypatch, isolated):
     s = Session()
     s.workspace_dir = str(isolated)
-    advice(monkeypatch, (0, "a lookup"))
+    advice(monkeypatch, (0, "a lookup", True))
     verdicts(monkeypatch, ("up", "facts not in the tool output"), ("done", ""))
 
     async def go():
@@ -203,7 +219,7 @@ def test_settled_claude_turn_goes_to_the_history(monkeypatch, isolated):
 
 def test_message_joining_a_judged_turn_drops_its_advice(monkeypatch):
     s = Session()
-    advice(monkeypatch, (0, "x"), (2, "y"))
+    advice(monkeypatch, (0, "x", True), (2, "y"))
 
     async def go():
         await begin_and_yield(s, user_item("first"))
@@ -307,3 +323,30 @@ def test_sw_start_is_the_highest_of_the_three():
     assert sme._raised_by_rung_advice(1, None, "t") == 1
     assert sme._raised_by_rung_advice(2, 1, "t") == 2          # only ever raises
     assert sme._raised_by_rung_advice(0, 3, "t") == 3
+
+
+# --- the SW cascade keeps the tier it is on (2026-12-31) ------------------------------------------------------------
+
+def test_sw_cascade_keeps_the_last_tier_unless_the_advice_says_clearly_simple(isolated):
+    ws = str(isolated)
+    assert sme._kept_tier(0, None, ws, "t", 4) == 0                    # no history: the start it had
+    ra.record(ws, "t", "sw", "model the plane", ra.CLAUDE_LADDER, 1, 2, [])
+    assert sme._kept_tier(0, None, ws, "t", 4) == 2                    # no advice: kept
+    ra.note_clearly_simple("t", False)
+    assert sme._kept_tier(0, 0, ws, "t", 4) == 2                       # lower advice, not clearly simple: kept
+    ra.note_clearly_simple("t", True)
+    assert sme._kept_tier(0, 0, ws, "t", 4) == 0                       # clearly simple: down
+    assert sme._kept_tier(3, None, ws, "t", 4) == 3                    # up is never held back
+
+
+def test_sw_fast_lane_answers_only_on_the_bottom_tier(isolated):
+    ws = str(isolated)
+    assert sme._on_bottom_tier(ws, "t")
+    ra.record(ws, "t", "sw", "model the plane", ra.CLAUDE_LADDER, 1, 2, [])
+    assert not sme._on_bottom_tier(ws, "t")
+    ra.record(ws, "t", "sw", "thanks", ra.CLAUDE_LADDER, 0, 0, [])
+    assert sme._on_bottom_tier(ws, "t")
+
+
+def test_sw_checker_never_takes_a_turn_down():
+    assert sme.DEESCALATION_ALLOWED is False

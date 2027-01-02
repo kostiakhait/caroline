@@ -60,7 +60,7 @@ def test_the_turn_says_the_search_runs_then_waits_and_goes_on_with_what_was_foun
     s = Session(answered=False)
     s.last_saved_session_id, s.workspace_dir = None, "."
     s._send_ladder_note = note
-    s._queue_split_parts = lambda: None
+    s._queue_split_parts = lambda *a: None
     item = {"memory_advice_for": "what did I say?", "message": {"message": {"content": [{"type": "text", "text": "q"}]}}}
     asyncio.run(s._glue_memory_advice(item))
     assert shown == [engine_lifecycle.MEMORY_SEARCH_REMARK]

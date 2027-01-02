@@ -66,6 +66,8 @@ See `permission_guard.py` for a compact example (schema, prompt, verify, `llm_ag
 | `matter.check` | `matter_check.py` | Whether a matter has grounds to matter to the owner, its kind of date, whether he named it, whether he dismissed it |
 | `memory.formulate` | `memory_formulate.py` | A standing rule or a reminder note as a clear, general, self-contained instruction |
 | `turn.rung.advice` | `turn_rung_advice.py` | Start rung of a turn (stakes, conversation, reaction, rung history) |
+| `task.route` | `task_route.py` | What an owner's message is to the tasks of the tab: talk, a new task and who does it, or a word on one under way |
+| `task.model` | `task_model.py` | How strong a model a task needs; asked once per task |
 | `turn.reaction.score` | `reaction_score.py` | The user's reaction to what Caroline did (input to evolution) |
 
 **SW cascade advisors and checks:** `sw.memory.need`, `sw.tier.advice`, `sw.task.tags`,

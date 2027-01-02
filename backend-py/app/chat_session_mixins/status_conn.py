@@ -137,7 +137,24 @@ class StatusConnMixin:
         executors = self._running_executors()
         if executors:
             return "working", executors_text(executors)
+        if limit := self._tasks_limit_text():
+            return "recovering", limit
         return "ready", ""
+
+    def _tasks_limit_text(self) -> str:
+        """Nothing of this tab runs because its tasks wait for a used-up limit: the status bar says so, and only it does."""
+        if self.headless:
+            return ""
+        try:
+            from app import limit_pauses, task_cards
+            from app.failure_classification import limit_status_text
+
+            for card in task_cards.open_of_tab(self.tab_id):
+                if card["state"] == task_cards.WAITING_LIMIT and (pause := limit_pauses.paused(card["mode"])):
+                    return limit_status_text(str(pause.get("text") or ""), card["mode"])
+        except Exception as exc:  # noqa: BLE001 -- a status must never fail over a card
+            log_event("engine", "tasks_limit_status_failed", tab_id=self.tab_id, error=str(exc)[:200])
+        return ""
 
     def _running_executors(self) -> dict[str, dict[str, Any]]:
         try:
@@ -147,7 +164,7 @@ class StatusConnMixin:
 
     def _status_kind(self, state: str) -> str | None:
         """The "kind" sent with a status: the connection's own, or "executors" when the tab is working only because
-        its executors are (chat.js: no stuck-turn self-heal and no Stop for that -- there is no turn of hers to stop)."""
+        its executors are (chat.js: no stuck-turn self-heal for that -- there is no turn of hers; Stop is shown and stops the tasks)."""
         if state == "working" and not (self.turn_pending or self._inflight_active()) and self._running_executors():
             return "executors"
         return self.conn_state.get("kind")

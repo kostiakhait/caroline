@@ -124,6 +124,25 @@ _activity_engine: Callable[[str], str | None] | None = None
 _activity_observer: Callable[[str, str, str], None] | None = None
 _activity_silent: Callable[[str], bool] | None = None
 _round_result_hook: Callable[[str, dict[str, Any]], None] | None = None
+# True: the turn ended, but the session has more to do by itself and is not disposed (app/task_executors.py keep).
+_activity_keep: "Callable[[str, ChatSession], bool] | None" = None
+# How many sessions of a pseudo tab have gone: a late event of one that was cut off must not end the one that took its place.
+_gone: dict[str, int] = {}
+
+
+def set_activity_keep(fn: "Callable[[str, ChatSession], bool] | None") -> None:
+    global _activity_keep
+    _activity_keep = fn
+
+
+def _kept(activity_id: str, session: "ChatSession | None") -> bool:
+    if _activity_keep is None or session is None:
+        return False
+    try:
+        return bool(_activity_keep(activity_id, session))
+    except Exception as exc:  # noqa: BLE001 -- the round ends as it always did
+        log_event("engine", "activity_keep_failed", activity_id=activity_id, error=str(exc)[:200])
+        return False
 
 
 def set_agent_hooks(*, engine: Callable[[str], str | None] | None = None, observer: Callable[[str, str, str], None] | None = None,
@@ -281,8 +300,12 @@ def _make_pseudo_session_send(real_tab_id: str, pseudo_id: str, get_target_sessi
     routine chores) relays nothing at all, but the session is disposed
     either way: its one turn is already over."""
 
+    mine = _gone.get(pseudo_id, 0)
+
     async def _send(event: dict[str, Any]) -> None:
         activity_id = activity_id_from_pseudo(pseudo_id)
+        if _gone.get(pseudo_id, 0) != mine:
+            return          # this session was cut off; what it still says is nobody's
         if _blocked(activity_id):
             # Deleted, stopped, cancelled: whatever this late event says is dropped, and the session goes.
             if pseudo_id in _pseudo_sessions:
@@ -332,6 +355,8 @@ def _make_pseudo_session_send(real_tab_id: str, pseudo_id: str, get_target_sessi
                     followup=session.one_shot_followup_timer is not None,
                 )
                 _mark_awaiting_retry(pseudo_id, True)
+                return
+            if _kept(activity_id_from_pseudo(pseudo_id), session):
                 return
             _mark_awaiting_retry(pseudo_id, False)
             if session is not None and getattr(session, "_post_turn_verdict_pending", False) and pseudo_id in _pseudo_turn_reminder:
@@ -414,6 +439,7 @@ def _dispose_pseudo_session(pseudo_id: str) -> None:
     fresh sub-agent spawn) lazily creates a brand-new session again, same
     as the very first time."""
     session = _pseudo_sessions.pop(pseudo_id, None)
+    _gone[pseudo_id] = _gone.get(pseudo_id, 0) + 1
     _pseudo_sessions_starting.discard(pseudo_id)
     if session is not None:
         session.dispose()

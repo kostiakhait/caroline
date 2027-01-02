@@ -35,6 +35,9 @@ async iterable given to `connect()` and consumes `receive_messages()`, which yie
 
 Cheap first, strong only when needed. The same idea exists three times:
 
+* **A task and its dialogue** (`task_model.py`, all three modes): one model, chosen when the task is taken and held to its end, with
+  one raise to the strongest. What follows about start rungs and climbing applies to sessions whose model is not held. See
+  "Tasks" in [CHAT_SESSION.md](CHAT_SESSION.md).
 * **Claude tab** (`claude_ladder.py`, `chat_session_mixins/ladder.py`): rungs
   `("haiku", "sonnet", "opus")`. A turn starts on Haiku, or higher when the start-rung advice
   (`rung_advice.py`, microagent `turn.rung.advice`) says the matter needs it. When the outside

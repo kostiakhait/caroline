@@ -104,6 +104,12 @@ class LadderTurn:
     rungs: tuple[str, ...] = RUNGS
     # Codex only: the stall guard interrupted the turn to go on with the top model; its result starts that (ladder.py).
     restart_note: str = ""
+    # What holds this turn's model (app/task_model.py): its task or the dialogue. Then `rungs` is the held model, with the
+    # strongest above it while the task's one raise is not spent.
+    hold: Any = None
+    # The turn only hands a task out, or takes one in: the work itself is an executor's, so there is nothing here for the
+    # checker to find unfinished.
+    handed: bool = False
 
     @property
     def model(self) -> str:
@@ -254,6 +260,27 @@ def rung_index(model: str | None, rungs: tuple[str, ...] = RUNGS) -> int | None:
     return rungs.index(model) if model in rungs else None
 
 
+def main_rung(count: int) -> int:
+    """The rung a session with no model of its own yet starts on: one below the top (the advice is never shown the top
+    either, 2026-11-05), the bottom on a ladder of one or two."""
+    return max(count - 2, 0) if count > 2 else 0
+
+
+def start_rung(advised: int | None, clearly_simple: bool, current: int | None, floor: int, count: int) -> int:
+    """Where a turn starts (the owner, 2026-12-31: «убрать ВЕЗДЕ автопереключение основной лестницы на слабую модель и
+    переключать только принудительно микроагентом при заведомо простых задачах; в целом оставлять текущую модель»).
+
+    The turn stays on the session's current model (a session without one: main_rung). The advice may raise it; it takes
+    it down only when it judged the message clearly simple. No advice (an internal note, an agent's round, a failed
+    advice) keeps the model. Never below `floor` (an agent's lowest model, a refusal's floor), never past the top."""
+    base = current if current is not None else main_rung(count)
+    if advised is None or (advised < base and not clearly_simple):
+        target = base
+    else:
+        target = advised
+    return min(max(target, floor, 0), count - 1)
+
+
 def may_descend(cache_cold: bool, real_user: bool, raised_calls: int) -> bool:
     """Whether a turn may start on a cheaper rung than the one the session is on. When the cache has gone cold
     the rewrite is due anyway, so the cheapest rung is free. On a hot cache only a real user's message goes down,
@@ -334,7 +361,7 @@ def blanks_note(candidate: str) -> str:
 def needs_verdict(turn: LadderTurn, candidate: str, is_error: bool) -> bool:
     """False for what has nothing to judge: the top rung (nobody is left to hand it to), an
     error result, a deliberately silent internal turn, and a draft that waits for the user's yes."""
-    if turn.is_top or is_error:
+    if turn.is_top or is_error or turn.handed:
         return False
     return NO_UPDATE_SENTINEL not in candidate and not awaits_user(candidate)
 

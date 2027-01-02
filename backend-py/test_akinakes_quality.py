@@ -69,12 +69,13 @@ def test_an_agents_turn_never_starts_below_its_lowest_model():
     assert s.client.models == ["sonnet"] and s._ladder.model == "sonnet"
 
 
-def test_an_agent_without_a_lowest_model_starts_at_the_bottom():
+def test_an_agent_without_a_lowest_model_starts_on_the_main_rung_never_the_bottom():
+    # 2026-12-31: a round is a new session with no model of its own and no advice: the main rung, not the cheapest.
     rec = _agent()
     s = Session()
     s.tab_id = pseudo_tab.pseudo_tab_id("4", rec["id"])
     asyncio.run(s._ladder_before_yield(internal_item("Akinakes agent round 3: idle check")))
-    assert s.client.models == ["haiku"]
+    assert s.client.models == ["sonnet"]
 
 
 # --- the highest model (2026-12-30: Caroline sets both by how hard the work is) ---------
@@ -143,7 +144,7 @@ def test_the_owners_own_message_is_not_raised():
     s = Session()
     s.tab_id = "4"
     asyncio.run(s._ladder_before_yield(user_item("какая погода")))
-    assert s.client.models == ["haiku"]
+    assert s.client.models == ["sonnet"]          # a new session's main rung, not the acceptance's Opus
 
 
 def test_floor_on_a_shorter_ladder_stops_at_its_top():
@@ -251,16 +252,19 @@ def test_a_cancel_cuts_the_round_off_and_the_next_round_reads_it(monkeypatch):
     class Fresh:
         tab_id = pseudo_tab.pseudo_tab_id("4", rec["id"])
 
-        def inject_proactive(self, text, **_kw):
+        def inject_proactive(self, text, *_a, **_kw):
             rounds.append(text)
             return True
 
-    monkeypatch.setattr(pseudo_tab, "get_or_create_pseudo_session_sync", lambda *a, **k: Fresh())
+    async def fresh(*_a, **_k):
+        return Fresh()
+
+    monkeypatch.setattr(pseudo_tab, "get_or_create_pseudo_session", fresh)
     monkeypatch.setattr(pseudo_tab, "set_pseudo_turn_task", lambda *a, **k: None)
     monkeypatch.setattr("app.memory_turns.start_service_turn", lambda *a, **k: None)
     aa._get_target = lambda tab: None
     try:
-        assert aa._start_round(aa.load(rec["id"]), *due)
+        assert asyncio.run(aa._start_round(aa.load(rec["id"]), *due))
     finally:
         aa._get_target = None
     assert "Харрикейн" in rounds[0] and "carried" not in aa.load(rec["id"])

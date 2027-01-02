@@ -14,6 +14,7 @@ together: **nothing important may live only in a process.**
 | **Working memory** | `workspace/working_memory.json` (`working_memory.py`) | Deprecated tool, kept read-only | Prompt block; small, auto-evicting cache |
 | **Event memory** | `workspace/event_memory.json` (`event_memory.py`) | `event_memory_plugin` | Durable record of things Caroline arranged (meetings, reminders) |
 | **Action ledger** | `workspace/action-ledger.jsonl` (`action_ledger.py`) | Code, when a send-type tool finishes | Prompts and checks: what was actually *done* on the user's behalf |
+| **Task cards** | `workspace/task_cards/` (`task_cards.py`), `workspace/limit-pauses.json` | Code and the task's executor, step by step | The executor after a restart or on another account; the dialogue's digest; the guard against repeating a send |
 | **Dialogue log** | `workspace/` per-tab (`dialogue_log.py`) | Code | What the user was actually *shown* (after reply review, translation, silence rules) |
 | **Transcript journal** | `workspace/transcript-journal/` (`transcript_journal.py`) | Code, append-only | Restore of the chat window when its localStorage blob is lost |
 | **SW history** | `workspace/sw-history/<session>/` (`sw_history.py`) | SW cascade | The cascade's memory across turns (tool calls and a rolling summary) |

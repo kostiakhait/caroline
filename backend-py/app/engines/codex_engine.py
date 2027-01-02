@@ -470,10 +470,14 @@ class CodexEngine:
         """Queues a message for the consumer; assistant/user messages are also
         appended to this thread's transcript file (see _record)."""
         if isinstance(message, (AssistantMessage, UserMessage)):
-            self._record("assistant" if isinstance(message, AssistantMessage) else "user", message.content)
+            # A failure (typed error) is a status, never her words: marked as the CLI marks its own, so a replay of
+            # the tab's history (history.py) leaves it out (owner's rule 2026-12-30; live 2026-12-31 on a phone:
+            # "unexpected status 401 Unauthorized ... api.openai.com" came back as her reply when the panel reopened).
+            api_error = isinstance(message, AssistantMessage) and bool(getattr(message, "error", None))
+            self._record("assistant" if isinstance(message, AssistantMessage) else "user", message.content, api_error=api_error)
         self._out.put_nowait(message)
 
-    def _record(self, kind: str, content: Any) -> None:
+    def _record(self, kind: str, content: Any, api_error: bool = False) -> None:
         """Appends one entry in Claude Code's transcript shape to
         <transcript_dir>/<threadId>.jsonl, so history readers, the 24h dialogue
         and the phone mirror work on an OpenAI tab exactly as on a Claude one."""
@@ -486,6 +490,8 @@ class CodexEngine:
                 "timestamp": datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%S.%f")[:-3] + "Z",
                 "message": {"role": kind, "content": blocks},
             }
+            if api_error:
+                entry["isApiErrorMessage"] = True
             os.makedirs(self._o.transcript_dir, exist_ok=True)
             with open(os.path.join(self._o.transcript_dir, f"{self._thread_id}.jsonl"), "a", encoding="utf-8") as f:
                 f.write(json.dumps(entry, ensure_ascii=False) + "\n")

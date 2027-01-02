@@ -139,3 +139,26 @@ def test_the_pause_after_a_failed_attach_says_the_turn_goes_on(monkeypatch):
     monkeypatch.setattr(rt, "_waiting_until", 0.0)
     monkeypatch.setattr(rt, "_failed", (rt.time.monotonic() - rt.FAIL_MEMORY_S - 1, "busy"))
     assert rt.retry_note() == ""
+
+
+def test_her_own_accounts_live_in_their_own_profiles(monkeypatch):
+    """Owner 2026-12-31: her WhatsApp tab in his profile showed his chats as hers. Her own accounts open in a RoCat
+    profile of their own, his never in one of those, hers never in his."""
+    import asyncio
+    from app.plugins import _rocat_tabs as rt
+
+    assert rt.account_context("whatsapp_self") == "rocat-account:whatsapp_self"
+    assert rt.account_context("messenger_self") == "rocat-account:messenger_self"
+    assert rt.account_context("whatsapp_owner") is None
+    entries = {"whatsapp_self": {"target": "A", "context": "CTX-HERS"}, "whatsapp_owner": {"target": "B", "context": "CTX-HIS"}}
+    monkeypatch.setattr(rt, "remembered", lambda: entries)
+    infos = {"hers": {"targetId": "A", "browserContextId": "CTX-HERS"}, "his": {"targetId": "B", "browserContextId": "CTX-HIS"}}
+
+    async def info(page):
+        return infos[page]
+
+    monkeypatch.setattr(rt, "_target_info", info)
+    fits = lambda label, page: asyncio.run(rt._fits(label, page))  # noqa: E731
+    assert fits("whatsapp_self", "hers") and not fits("whatsapp_self", "his")
+    assert fits("whatsapp_owner", "his") and not fits("whatsapp_owner", "hers")
+    assert not fits("some-site", "hers")

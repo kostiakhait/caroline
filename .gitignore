@@ -71,3 +71,6 @@ Claude outputs/
 dist_release/
 .build/
 .build-ferret/
+
+# the vendored engine keeps its data beside itself (Config.STORAGE) when Caroline runs from the repository
+backend-py/camerlengo-vendor-stubs/.data/

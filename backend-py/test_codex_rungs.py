@@ -7,7 +7,7 @@ import pytest
 
 from app import codex_rungs as cr
 from app.microagents import codex_rung_assign as cra
-from test_claude_ladder import Session, result_msg, run, tool_wire, user_item, verdicts
+from test_claude_ladder import Session, result_msg, run, simple_item, tool_wire, user_item, verdicts
 
 LIST = [
     {"model": "m-fast", "description": "Fast and affordable model for easier tasks.", "hidden": False},
@@ -131,6 +131,7 @@ class FakeCodex:
 def codex(monkeypatch, tmp_path):
     monkeypatch.setattr("app.chat_session_mixins.ladder.get_model_override", lambda ws, provider: None)
     monkeypatch.delenv("CAROLINE_NO_LADDER", raising=False)
+    monkeypatch.setattr("app.task_model.enabled", lambda tab_id: False)      # a held model: test_task_model.py
 
     async def assign(catalog, previous):
         return ("m-fast", "m-sol", "m-astra"), "descriptions"
@@ -151,7 +152,7 @@ def test_session_tells_the_owner_the_first_rungs_once(codex, monkeypatch):
 
     run(go())
     notes = [e for e in codex.sent if "ladder of models" in str(e)]
-    assert len(notes) == 1 and codex.client.models == ["m-fast"]
+    assert len(notes) == 1 and codex.client.models == ["m-sol"]     # a new session: the main rung (2026-12-31)
 
 
 def test_pinned_codex_model_turns_the_ladder_off(codex, monkeypatch):
@@ -163,7 +164,7 @@ def test_pinned_codex_model_turns_the_ladder_off(codex, monkeypatch):
 
 def test_codex_stall_interrupts_and_goes_on_one_rung_up(codex):
     async def go():
-        await codex._ladder_before_yield(user_item("fix it"))
+        await codex._ladder_before_yield(simple_item("fix it"))       # started at the bottom by a clearly simple advice
         turn = codex._ladder
         for i in range(5):
             codex._ladder_observe(tool_wire(f"c{i}"))

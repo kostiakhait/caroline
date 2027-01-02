@@ -272,3 +272,102 @@ def test_standing_agents_are_carried_over_with_their_notebook_schedule_and_spend
     assert activity_spend.ledger()[rec["id"]]["rounds"] == 3 and "sa-abc" not in activity_spend.ledger()
     assert not (env / "standing_agents").exists()
     assert aa.migrate_standing_agents() == []
+
+
+# --- plan 1ж: the models chosen by the product, the task state, the work under review, the card's truth ----------------
+
+def test_an_agent_with_no_models_chosen_gets_them_from_its_work(monkeypatch):
+    import asyncio
+
+    rec = _agent(purpose="Make 3D models of aircraft for Ferret from drawings and photos")
+    assert aa.models_need_choice(aa.load(rec["id"]))
+    seen = {}
+
+    async def ask(r):
+        seen["work"] = aa._work_text(r)
+        return {"min_model": "opus", "max_model": "opus", "why": "modelling checked against an original"}
+
+    assert asyncio.run(aa.choose_models(rec["id"], ask)) is True
+    got = aa.load(rec["id"])
+    assert (got["minModel"], got["maxModel"]) == ("opus", "opus") and got["modelChoice"]["by"] == "product"
+    assert "3D models of aircraft" in seen["work"] and not aa.models_need_choice(got)
+    aa.update(rec["id"], purpose="Watch the Play Console and report")          # the work changed: chosen again
+    assert aa.models_need_choice(aa.load(rec["id"]))
+    aa.correct(rec["id"], "also model cars")
+    assert aa.models_need_choice(aa.load(rec["id"]))
+
+
+def test_models_caroline_chose_stand_and_a_failed_choice_waits(monkeypatch):
+    import asyncio
+
+    rec = _agent(min_model="sonnet", max_model="opus")
+    assert not aa.models_need_choice(aa.load(rec["id"]))
+    other = _agent(name="Other")
+
+    async def boom(r):
+        raise RuntimeError("down")
+
+    assert asyncio.run(aa.choose_models(other["id"], boom)) is False
+    assert not aa.models_need_choice(aa.load(other["id"]))                   # tried again only later
+    assert aa.load(other["id"])["minModel"] is None
+
+
+def test_an_old_record_without_a_model_choice_is_chosen_for(env):
+    rec = _agent()
+    raw = aa.load(rec["id"])
+    raw.pop("modelChoice")
+    raw.pop("minModel")
+    raw.pop("maxModel")
+    aa.save(raw)
+    assert aa.models_need_choice(aa.load(rec["id"]))
+
+
+def test_the_task_state_is_kept_whole_and_goes_into_the_round(env):
+    rec = _agent()
+    with pytest.raises(ValueError):
+        aa.set_state(rec["id"], " ")
+    with pytest.raises(ValueError):
+        aa.set_state(rec["id"], "x" * (aa.STATE_MAX_CHARS + 1))
+    aa.set_state(rec["id"], "TASK: Hurricane HD\nCURRENT: v1.2.21 in D:/temp/hurricane/v1221")
+    prompt = aa._round_prompt(aa.load(rec["id"]), ["idle check"], [], False)
+    assert "CURRENT: v1.2.21" in prompt and "agent_state_set" in prompt and "agent_report_submit" in prompt
+
+
+def test_the_floor_follows_the_model_the_work_under_review_was_made_on(env, tmp_path):
+    from app import agent_reviews
+
+    rec = _agent(min_model="sonnet")
+    tab = pseudo_tab.pseudo_tab_id("4", rec["id"])
+    assert aa.min_model_of_tab(tab) == "sonnet"
+    picture = tmp_path / "side.png"
+    picture.write_bytes(b"1")
+    agent_reviews.submit(aa.reviews_dir(rec["id"]), "plane", "v1", [str(picture)], rung="opus")
+    assert aa.min_model_of_tab(tab) == "opus"
+    aa.update(rec["id"], maxModel="sonnet")
+    assert aa.min_model_of_tab(tab) == "sonnet"                                # never above the highest
+
+
+def test_a_report_goes_to_the_agents_tab_once_and_the_verdict_back(env, tmp_path):
+    rec = _agent(tab_id="4")
+    agent_bus.register(agent_bus.tab_uid("4"))
+    picture = tmp_path / "side.png"
+    picture.write_bytes(b"1")
+    aa.submit_report(rec["id"], "plane", "v1", [str(picture)], None, "first build")
+    aa.submit_report(rec["id"], "plane", "v1", [str(picture)], None, "first build again")
+    reports = [m for m in agent_bus.poll(agent_bus.tab_uid("4")) if m.get("kind") == "report"]
+    assert len(reports) == 1 and "version v1" in reports[0]["text"]
+    aa.review_verdict(rec["id"], "plane", "v1", "return", new_items=["canopy"])
+    with pytest.raises(ValueError):
+        aa.review_verdict(rec["id"], "plane", "v1", "return", new_items=["again"])
+    verdicts = [m for m in agent_bus.poll(aa.uid_of(rec["id"])) if m.get("kind") == "verdict"]
+    assert len(verdicts) == 1 and "p1: canopy" in verdicts[0]["text"]
+    assert "p1: canopy" in aa.acceptance_criteria(pseudo_tab.pseudo_tab_id("4", rec["id"]))
+
+
+def test_a_round_cut_off_by_a_stop_shows_as_interrupted_until_taken_up(env):
+    rec = _agent()
+    raw = aa.load(rec["id"])
+    raw["progress"]["inRound"] = True
+    aa.save(raw)
+    assert aa._state(aa.load(rec["id"])) == "interrupted"
+    assert [r["state"] for r in aa.rows()["rows"]] == ["interrupted"]

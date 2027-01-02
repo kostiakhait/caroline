@@ -180,13 +180,28 @@ async def list_app_browsers(_args: dict[str, Any], _rp: Any) -> dict[str, Any]:
     return {"text": json.dumps(result, ensure_ascii=False)}
 
 
+def _rocat_tabs_wording() -> str:
+    # Owner's word 2027-01-01: in RoCat she works in RoCat's tabs, yet she told him "the embedded browser is
+    # unavailable" and "the play-kur window does not answer" -- the words of the tool descriptions, not his.
+    return (
+        "You live in RoCat, the person's browser: every label of the app_browser_* tools is a TAB of RoCat, beside "
+        "the person's own tabs, not a separate browser or window. Speak of it to the person as a tab named by its "
+        "site or page (\"the Play Console tab\", \"вкладка Play Console\"), never as \"the embedded/built-in "
+        "browser\", \"my browser\" or \"a window\", and never by its label. When a tab does not respond, say the tab "
+        "does not respond. "
+    )
+
+
 def _embedded_browser_instruction() -> str:
     return (
+        (_rocat_tabs_wording() if rocat.active() else "") +
         "For web/app browsing (WhatsApp Web, Telegram Web, Facebook, Slack, or general sites), use ONLY the "
         "app_browser_* tools (open_app_browser, app_browser_navigate/snapshot/find/click/type/press_key/"
-        'screenshot/evaluate, close_app_browser, list_app_browsers) -- each is a persistent window living '
-        'inside Caroline\'s own app (pick a short label like "whatsapp" or "telegram" per site; reuse the same '
-        "label to keep working in the same window with the same login/cookies, a new label opens a separate "
+        'screenshot/evaluate, close_app_browser, list_app_browsers) -- each is a persistent ' +
+        ("tab of RoCat " if rocat.active() else "window living inside Caroline's own app ") +
+        '(pick a short label like "whatsapp" or "telegram" per site; reuse the same '
+        "label to keep working in the same " + ("tab" if rocat.active() else "window") +
+        " with the same login/cookies, a new label opens a separate "
         "one). This is a hard default, not a preference: do NOT use the standalone caroline-browser tools (or "
         "any other browser MCP server) without asking the user first and getting their explicit go-ahead for "
         "that specific case -- even when the embedded one seems to be struggling with something. Explain what "
@@ -245,7 +260,8 @@ PLUGIN = Plugin(
     tools=[
         PluginTool(
             "open_app_browser",
-            "Open (or focus, if already open) Caroline's own embedded browser window for a given label, "
+            ("Open (or focus, if already open) her tab of RoCat for a given label, " if rocat.active() else
+             "Open (or focus, if already open) Caroline's own embedded browser window for a given label, ") +
             "optionally navigating it to a URL. This is her ONLY browser -- any other independently-registered "
             "MCP tool with the exact same purpose (its own bare tool name matching one of app_browser's) is "
             "auto-detected from the live tool list and hard-blocked at the SDK level (see durability.py's "
@@ -263,7 +279,8 @@ PLUGIN = Plugin(
         ),
         PluginTool(
             "app_browser_navigate",
-            "Navigate an already-open embedded browser window (see open_app_browser) to a new URL.",
+            "Navigate an already-open " + ("tab of RoCat" if rocat.active() else "embedded browser window") +
+            " (see open_app_browser) to a new URL.",
             {"label": str, "url": str}, app_browser_navigate,
         ),
         PluginTool(
@@ -358,7 +375,8 @@ PLUGIN = Plugin(
         ),
         PluginTool(
             "close_app_browser",
-            "Close the embedded browser window for a label you previously opened with open_app_browser.",
+            "Close the " + ("tab of RoCat" if rocat.active() else "embedded browser window") +
+            " for a label you previously opened with open_app_browser.",
             {"label": str}, close_app_browser,
         ),
         PluginTool(
@@ -375,7 +393,8 @@ PLUGIN = Plugin(
         ),
         PluginTool(
             "list_app_browsers",
-            "List which embedded browser windows (labels) are currently open, and what URL each is on.",
+            "List which " + ("tabs of RoCat" if rocat.active() else "embedded browser windows") +
+            " (labels) are currently open, and what URL each is on.",
             {}, list_app_browsers,
         ),
     ],

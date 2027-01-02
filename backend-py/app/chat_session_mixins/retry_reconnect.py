@@ -2,8 +2,14 @@ from __future__ import annotations
 
 import time
 
-from app import product_role
+from app import limit_pauses, product_role
 from app.chat_session_shared import *  # noqa: F401,F403 -- see that module's own header
+
+
+def _is_pseudo(tab_id: str) -> bool:
+    from app import pseudo_tab   # late: pseudo_tab imports the session lazily too
+
+    return pseudo_tab.is_pseudo_tab_id(tab_id)
 
 
 LOGIN_PROBE_EVERY_S = 30.0   # while a tab waits for the Claude login: how often `claude auth status` is read afresh
@@ -12,7 +18,9 @@ LOGIN_PROBE_EVERY_S = 30.0   # while a tab waits for the Claude login: how often
 class RetryReconnectMixin:
     # --- held while the login is gone (PLAN-AKINAKES-AGENTS section 1a) ----------------------------------------------
     def _login_blocked(self) -> bool:
-        return self.conn_state.get("kind") == "not_logged_in" and getattr(self, "engine_kind", "claude") == "claude"
+        # the Claude login, or the SquirrelWisdom sign-in an SW tab on Codex needs for its model key
+        return self.conn_state.get("kind") == "not_logged_in" and (
+            getattr(self, "engine_kind", "claude") == "claude" or bool(getattr(self, "engine_sw", False)))
 
     def _hold_for_login(self, item: dict[str, Any]) -> None:
         if not item.get("text") and not item.get("attachments"):
@@ -42,17 +50,22 @@ class RetryReconnectMixin:
         self._login_probe_at = now
         self._login_probe_running = True
         try:
-            from app.subscription_mode import invalidate_claude_auth_status, resolve_mode
-            invalidate_claude_auth_status()        # a login done anywhere (Settings, a terminal) is seen, not a cached "no"
-            mode = await resolve_mode(self.workspace_dir, self.tab_id)
+            if getattr(self, "engine_sw", False):
+                # an SW tab on Codex waits for its model key (a SquirrelWisdom session), not for a Claude login
+                from app.model_key_provisioning import get_model_provider_key
+                source = "sw" if await get_model_provider_key() else "none"
+            else:
+                from app.subscription_mode import invalidate_claude_auth_status, resolve_mode
+                invalidate_claude_auth_status()    # a login done anywhere (Settings, a terminal) is seen, not a cached "no"
+                source = (await resolve_mode(self.workspace_dir, self.tab_id)).chat_source
         except Exception as exc:  # noqa: BLE001 -- a probe that fails is tried again next time
             log_event("engine", "login_probe_failed", tab_id=self.tab_id, error=str(exc))
             return False
         finally:
             self._login_probe_running = False
-        if mode.chat_source == "none" or not self._login_blocked():
+        if source == "none" or not self._login_blocked():
             return False
-        await self._resume_after_login(mode.chat_source)
+        await self._resume_after_login(source)
         return True
 
     async def _resume_after_login(self, chat_source: str) -> None:
@@ -86,6 +99,34 @@ class RetryReconnectMixin:
         if clear_persisted:
             clear_pending_api_retry(self.workspace_dir, self.tab_id)
     # edition:cut claude-session code no longer reached
+    def _wait_for_limit(self, reason: str, fire: Any) -> Any:
+        """The end of a limit is one pause for everybody on the same account (app/limit_pauses.py): this session waits in its
+        queue and does not ask by itself. A task's or an agent's session does not wait at all: its card does. Returns what
+        stands in the retry timer's place, or None when the session keeps its own timer (another failure; no loop here)."""
+        if not limit_pauses.active() or not limit_pauses.is_limit(reason):
+            return None
+        from app import task_model
+
+        if not task_model.enabled(self.tab_id):
+            return None
+        mode = limit_pauses.mode_of(self)
+        limit_pauses.hit(mode, self.tab_id, reason, str(self.conn_state.get("reason") or ""))      # said on the status bar only, never in the chat
+        if task_model.card_of_tab(self.tab_id) is not None:
+            from app import task_executors
+
+            task_executors.on_limit(self.tab_id)
+        return limit_pauses.LimitWait(mode, self.tab_id, fire, dialogue=not _is_pseudo(self.tab_id))
+
+    def _wait_over(self) -> None:
+        """The wait is no part of the turn: the clocks of the hang check start anew with what goes out now."""
+        now = time.monotonic()
+        self.last_activity = now
+        if self.turn_pending:
+            self.turn_pending_since = now
+        monitor = getattr(self, "_process_activity_monitor", None)
+        if monitor is not None:
+            monitor.restart_clock()
+
     def _redo_turn_after_image_removed(self) -> None:
         """The API dropped an image of the conversation and the CLI answered with that instead of a reply: the turn is done again
         right away (the image is no longer there). Once per ten minutes, so a turn that keeps failing cannot loop."""
@@ -125,6 +166,7 @@ class RetryReconnectMixin:
             if self.ended:
                 return
             log_event("engine", "api_retry_firing", tab_id=self.tab_id, reason=reason)
+            self._wait_over()
             # Bug fix (2026-09-11): confirmed live -- this used to call
             # submit() directly, bypassing inject_proactive() (the only
             # thing that sends proactive_turn_queued, which re-arms
@@ -141,8 +183,7 @@ class RetryReconnectMixin:
                 is_voice,
             )
 
-        loop = asyncio.get_event_loop()
-        self.api_retry_timer = loop.call_later(API_RETRY_INTERVAL_MS / 1000, _fire)
+        self.api_retry_timer = self._wait_for_limit(reason, _fire) or asyncio.get_event_loop().call_later(API_RETRY_INTERVAL_MS / 1000, _fire)
     # edition:end
     # edition:cut claude-session code no longer reached
     def _schedule_one_shot_followup_check(self, reason: str, is_voice: bool) -> None:
@@ -197,6 +238,7 @@ class RetryReconnectMixin:
             if self.ended:
                 return
             log_event("engine", "one_shot_followup_firing", tab_id=self.tab_id, reason=reason)
+            self._wait_over()
             clear_pending_one_shot_followup(self.workspace_dir, self.tab_id)
             # The follow-up is a continue-or-silent check like the post-turn one: the work its reply does is checked again when
             # it ends. Without this the turn that took the task up after the cap was neither a real user turn nor a check reply,
@@ -217,8 +259,7 @@ class RetryReconnectMixin:
             # cc_cli_limit_message handler and calls this method fresh. That
             # IS the retry loop now, same shape as every other flat retry.
 
-        loop = asyncio.get_event_loop()
-        self.one_shot_followup_timer = loop.call_later(ONE_SHOT_FOLLOWUP_CHECK_DELAY_MS / 1000, _fire)
+        self.one_shot_followup_timer = self._wait_for_limit(reason, _fire) or asyncio.get_event_loop().call_later(ONE_SHOT_FOLLOWUP_CHECK_DELAY_MS / 1000, _fire)
     # edition:end
     def _clear_one_shot_followup_timer(self, clear_persisted: bool = True) -> None:
         """Same `clear_persisted=False`-only-from-dispose() reasoning as

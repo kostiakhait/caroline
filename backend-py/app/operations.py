@@ -82,6 +82,17 @@ def _standing_agent_of(tab_id: str | None) -> str | None:
     return activity if akinakes_agents.is_agent_activity(activity) else None
 
 
+def _done_once_in_task(tab_id: str | None, tool_name: str) -> str:
+    """The task (app/task_cards.py) whose card keeps this send, publication or payment, so that whoever takes the task up after a
+    failure does not make it again; "" for any other call."""
+    if not _guarded_action(tool_name):
+        return ""
+    from app import task_model
+
+    card = task_model.card_of_tab(tab_id)
+    return card["id"] if card is not None else ""
+
+
 def _guarded_action(tool_name: str) -> bool:
     """A call the permission guard exists for: a send on the user's behalf, or
     spending money. Every other call -- reading, searching, drafting -- is not an
@@ -455,6 +466,13 @@ async def dispatch(
         if instead is not None:
             return instead
         handler = action_outcome.guard(plugin_name, tool_name, handler, tab_id)
+    once = _done_once_in_task(tab_id, tool_name)
+    if once:
+        from app import task_cards
+
+        if refused := task_cards.begin_action(once, tool_name, args):
+            log_event(f"plugin:{plugin_name}", "operation_blocked_done_in_task", tool=tool_name, task=once, reason=refused[:200])
+            return {"operation_id": "", "status": "error", "error": f"Blocked: {refused}"}
     op = REGISTRY.create(tool_name, tab_id=tab_id)
     op.args_preview = json.dumps(args, ensure_ascii=False, default=str)[:200] if args else ""
     op.call_key = f"{tool_name} {json.dumps(args or {}, ensure_ascii=False, sort_keys=True, default=str)}"
@@ -468,6 +486,11 @@ async def dispatch(
             result = await handler(args, report_progress)
             op.status = "done"
             op.result = result
+            if once:
+                from app.action_outcome import pending_for
+
+                if not pending_for(tab_id, tool_name):        # unclear whether it went: the card keeps it so
+                    task_cards.end_action(once, tool_name, args, ok=not (isinstance(result, dict) and result.get("is_error")))
             channel = REPLY_WATCH_CHANNEL_BY_TOOL.get(tool_name)
             if channel:
                 watch = get_reply_watch(tab_id)
@@ -492,6 +515,8 @@ async def dispatch(
             op.status = "cancelled"
             raise
         except Exception as exc:  # noqa: BLE001 -- must surface, not swallow
+            if once and (isinstance(exc, (FileNotFoundError, PermissionError)) or not isinstance(exc, (TimeoutError, OSError))):     # a broken line may come after it went
+                task_cards.end_action(once, tool_name, args, ok=False)
             op.status = "error"
             op.error = str(exc)
             raise

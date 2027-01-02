@@ -261,6 +261,115 @@ async def agent_request_agent(args: dict[str, Any], _rp: Any) -> dict[str, Any]:
     return {"text": akinakes_agents.request_agent(caller, args["name"], args["purpose"], args.get("why") or "")}
 
 
+async def agent_state_set(args: dict[str, Any], _rp: Any) -> dict[str, Any]:
+    caller, _tab = _caller()
+    if (e := _only_agent(caller)):
+        return e
+    try:
+        n = akinakes_agents.set_state(caller, args.get("text") or "")
+    except ValueError as exc:
+        return _err(str(exc))
+    return {"text": f"Your task state is kept ({n} characters); your next round gets it whole."}
+
+
+def _done_map(value: Any) -> dict[str, list[str]]:
+    """[{"point": "p3", "files": [...]}, ...] or {"p3": [...]} -> {"p3": [...]}."""
+    if isinstance(value, dict):
+        return {str(k): [str(p) for p in (v if isinstance(v, list) else [v])] for k, v in value.items()}
+    out: dict[str, list[str]] = {}
+    for entry in value or []:
+        if isinstance(entry, dict) and entry.get("point"):
+            files = entry.get("files") or []
+            out[str(entry["point"])] = [str(p) for p in (files if isinstance(files, list) else [files])]
+    return out
+
+
+async def agent_report_submit(args: dict[str, Any], _rp: Any) -> dict[str, Any]:
+    caller, _tab = _caller()
+    if (e := _only_agent(caller)):
+        return e
+    try:
+        text = akinakes_agents.submit_report(caller, str(args.get("subject") or ""), str(args.get("version") or ""),
+                                             [str(p) for p in args.get("files") or []], _done_map(args.get("done")),
+                                             str(args.get("summary") or ""))
+    except ValueError as exc:
+        return _err(str(exc))
+    return {"text": text}
+
+
+def _review_target(args: dict[str, Any]) -> tuple[dict[str, Any] | None, dict[str, Any] | None]:
+    caller, _tab = _caller()
+    if (e := _only_caroline(caller)):
+        return None, e
+    rec = _target(args)
+    if rec is None:
+        return None, _err(f"No agent {args.get('agent') or args.get('id')}.")
+    return rec, None
+
+
+async def agent_review_verdict(args: dict[str, Any], _rp: Any) -> dict[str, Any]:
+    rec, e = _review_target(args)
+    if e:
+        return e
+    reopen = args.get("reopen") or {}
+    if isinstance(reopen, list):
+        reopen = {str(r.get("point")): str(r.get("why") or "") for r in reopen if isinstance(r, dict) and r.get("point")}
+    try:
+        text = akinakes_agents.review_verdict(rec["id"], str(args.get("subject") or ""), str(args.get("version") or ""),
+                                              str(args.get("decision") or ""), new_items=[str(t) for t in args.get("new_items") or []],
+                                              reopen=reopen, note=str(args.get("note") or ""),
+                                              reopen_reason=str(args.get("reopen_reason") or ""))
+    except ValueError as exc:
+        return _err(str(exc))
+    return {"text": text}
+
+
+async def agent_review_items(args: dict[str, Any], _rp: Any) -> dict[str, Any]:
+    rec, e = _review_target(args)
+    if e:
+        return e
+    try:
+        return {"text": akinakes_agents.review_add_items(rec["id"], str(args.get("subject") or ""), [str(t) for t in args.get("items") or []])}
+    except ValueError as exc:
+        return _err(str(exc))
+
+
+async def agent_review_unstall(args: dict[str, Any], _rp: Any) -> dict[str, Any]:
+    rec, e = _review_target(args)
+    if e:
+        return e
+    try:
+        return {"text": akinakes_agents.review_unstall(rec["id"], str(args.get("subject") or ""), str(args.get("decision") or ""))}
+    except ValueError as exc:
+        return _err(str(exc))
+
+
+async def agent_review_drop(args: dict[str, Any], _rp: Any) -> dict[str, Any]:
+    rec, e = _review_target(args)
+    if e:
+        return e
+    try:
+        return {"text": akinakes_agents.review_drop_item(rec["id"], str(args.get("subject") or ""), str(args.get("point") or ""),
+                                                         str(args.get("why") or ""))}
+    except ValueError as exc:
+        return _err(str(exc))
+
+
+async def agent_review_show(args: dict[str, Any], _rp: Any) -> dict[str, Any]:
+    rec = _target(args)
+    if rec is None:
+        return _err(f"No agent {args.get('agent') or args.get('id')}.")
+    from app import agent_reviews
+    return {"text": agent_reviews.prompt_text(akinakes_agents.reviews_dir(rec["id"])) or "Nothing handed in for review."}
+
+
+def _schema(properties: dict[str, Any], required: list[str]) -> dict[str, Any]:
+    return {"type": "object", "properties": properties, "required": required}
+
+
+_S = {"type": "string"}
+_LIST = {"type": "array", "items": {"type": "string"}}
+
 # ---------------------------------------------------------------- claims
 
 async def claim_item(args: dict[str, Any], _rp: Any) -> dict[str, Any]:
@@ -291,7 +400,7 @@ _USAGE = "\n\n".join((
     "Google Play publisher, the keeper of a Facebook channel, a representative in the correspondence with a given person "
     "or on a given theme, a coordinator of other agents on a theme. It has its own memory, calendar and working folder, "
     "all of Caroline's tools, and runs on Claude, SW or OpenAI. It has no dialogue with the owner: he sees its work on "
-    "the Akinakes Agents page in Cat Tools. A one-off job is a worker, a single later check is a reminder: no agent for those.",
+    "the Akinakes Agents page in Cat Tools. A one-off job is a task (task_start), a single later check is a reminder: no agent for those.",
     "Only you create agents: when the owner asks, or on your own when a line of work calls for one. An agent asks you over "
     "the bus when it needs another one.",
     "The owner's controls: agent_list and agent_show to look; agent_update to change purpose, description, conditions, "
@@ -314,7 +423,14 @@ _USAGE = "\n\n".join((
     "a known procedure, a channel: min sonnet or none, max sonnet or opus. Hard work -- modelling, code, design, research, "
     "negotiation, anything where a weak step costs much: min_model sonnet, max_model opus. Always set both and say why in "
     "one line; when an agent's work turns out harder or easier than you thought (it gets stuck, or its turns are simple), "
-    "change them with agent_update.",
+    "change them with agent_update. When you give none, the product chooses them by the theme of the agent's work.",
+    "Reports of agents' work: an agent hands a finished version in with agent_report_submit; it reaches you as a [report]. "
+    "Decide each version ONCE with agent_review_verdict (accept, or return with reopen= the points it showed done that are "
+    "not and new_items= what else is wrong); later findings go in with agent_review_items, a point that no longer stands "
+    "with agent_review_drop; agent_review_show lists the points. A version is never decided twice, and an acceptance is "
+    "taken back only with reopen_reason naming the file of that version that shows what is wrong. A subject whose points "
+    "went back open twice in a row is STOPPED: decide the approach (another method or tool, a point dropped, the work given "
+    "up, a question to the owner) and send it with agent_review_unstall.",
 ))
 
 PLUGIN = Plugin(
@@ -357,6 +473,34 @@ PLUGIN = Plugin(
         PluginTool("agent_calendar_remove", "(agent) Remove an event of your calendar.", {"event_id": str}, agent_calendar_remove),
         PluginTool("agent_ask_owner", "(agent) A confirmation or decision only the owner can settle (any financial one first): over the bus to his tab, once; the answer comes back over the bus.", {"question": str}, agent_ask_owner),
         PluginTool("agent_request_agent", "(agent) Ask Caroline to create another agent (only she creates agents).", {"name": str, "purpose": str, "why": str | None}, agent_request_agent),
+        PluginTool("agent_state_set", "(agent) Keep your task state, replaced whole: the task, what was decided, which file or script does "
+                   "what, the current version, what is pending. Your next round gets it whole.", {"text": str}, agent_state_set),
+        PluginTool("agent_report_submit",
+                   "(agent) Hand in a finished version for Caroline's review: subject (what the work is), version, files (the pictures, "
+                   "overlays and built files that show it; open them yourself first), done (for each open point you closed: "
+                   "{point, files} with the files that show it closed; a point whose files did not change since your last version is "
+                   "not taken), summary. Once per version.",
+                   _schema({"subject": _S, "version": _S, "files": _LIST, "summary": _S,
+                            "done": {"type": "array", "items": {"type": "object", "properties": {"point": _S, "files": _LIST},
+                                                                "required": ["point", "files"]}}},
+                           ["subject", "version", "files"]), agent_report_submit),
+        PluginTool("agent_review_verdict",
+                   "Decide an agent's handed-in version ONCE: decision accept or return; reopen = [{point, why}] for points it showed "
+                   "done that are not; new_items = new points; note; reopen_reason (only to take an acceptance back: name the file "
+                   "of that version that shows what is wrong).",
+                   _schema({"agent": _S, "subject": _S, "version": _S, "decision": {"type": "string", "enum": ["accept", "return"]},
+                            "new_items": _LIST, "note": _S, "reopen_reason": _S,
+                            "reopen": {"type": "array", "items": {"type": "object", "properties": {"point": _S, "why": _S},
+                                                                  "required": ["point"]}}},
+                           ["agent", "subject", "version", "decision"]), agent_review_verdict),
+        PluginTool("agent_review_items", "Later findings on an agent's work: new open points for its next version (the decided version keeps its decision).",
+                   _schema({"agent": _S, "subject": _S, "items": _LIST}, ["agent", "subject", "items"]), agent_review_items),
+        PluginTool("agent_review_drop", "Close a point of an agent's work that no longer stands (a wrong finding, a changed task), with why.",
+                   _schema({"agent": _S, "subject": _S, "point": _S, "why": _S}, ["agent", "subject", "point", "why"]), agent_review_drop),
+        PluginTool("agent_review_unstall", "Your decision on an agent's STOPPED subject (its points went back open twice in a row): how the work goes on.",
+                   _schema({"agent": _S, "subject": _S, "decision": _S}, ["agent", "subject", "decision"]), agent_review_unstall),
+        PluginTool("agent_review_show", "The work an agent handed in for review: per subject the last version, its state and the open points.",
+                   _schema({"agent": _S}, ["agent"]), agent_review_show),
         PluginTool("claim_item", "Take an item (a mail, a chat message, a file, a task) before acting on it. Says whether it is yours or someone else's.", {"key": str, "note": str | None}, claim_item),
         PluginTool("release_item", "Give up an item you claimed.", {"key": str}, release_item),
         PluginTool("list_claims", "Every claim: who holds which item.", {}, list_claims),

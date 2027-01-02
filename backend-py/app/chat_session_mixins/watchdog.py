@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 from app.chat_session_shared import *  # noqa: F401,F403 -- see that module's own header
-from app import aux_models, sw_codex
+from app import aux_models, limit_pauses, sw_codex, task_cards
 from app.product_role import turn_ceiling_applies
 from claude_agent_sdk import TaskProgressMessage
 
@@ -145,7 +145,7 @@ class WatchdogMixin:
                     if home is not None:
                         log_event("engine", "background_report_to_main_session", tab_id=home.tab_id, from_tab=self.tab_id,
                                   task_id=message.task_id, status=message.status)
-                        home.inject_own_note(notification_text, suppress_narration=True)
+                        home.inject_own_note(notification_text)
                         return
                     # The pseudo-session this goes to has none of the user's conversation: hand it over (2026-10-26).
                     known = context_block(self.workspace_dir, real_tab_id, sessions_getter)
@@ -161,7 +161,7 @@ class WatchdogMixin:
                         # runs -- never silently drop a real sub-agent's report over
                         # that, even though this one instance can't be isolated.
                         log_event("engine", "track_background_tasks_no_sessions_getter", tab_id=self.tab_id, task_id=message.task_id)
-                        self.inject_own_note(notification_text, suppress_narration=True)
+                        self.inject_own_note(notification_text)
             elif isinstance(message, TaskUpdatedMessage) and (message.status or (message.patch or {}).get("status")) in TERMINAL_TASK_STATUSES:
                 agent_registry.finish(self.workspace_dir, self.tab_id, message.task_id, message.status or (message.patch or {}).get("status"))
             elif isinstance(message, TaskProgressMessage):
@@ -179,7 +179,10 @@ class WatchdogMixin:
             return None if self.ended else self
         from app import akinakes_agents  # local: akinakes_agents imports pseudo_tab, as the other mixins do
 
-        if akinakes_agents.is_agent_activity(pseudo_tab.activity_id_from_pseudo(self.tab_id)) or sessions_getter is None:
+        activity_id = pseudo_tab.activity_id_from_pseudo(self.tab_id)
+        if task_cards.is_task_activity(activity_id) and not self.ended:
+            return self          # a task's executor waits for its own background work (app/task_executors.py keep)
+        if akinakes_agents.is_agent_activity(activity_id) or task_cards.is_task_activity(activity_id) or sessions_getter is None:
             return None
         home = sessions_getter(real_tab_id)
         return home if home is not None and not getattr(home, "ended", False) else None
@@ -420,6 +423,11 @@ class WatchdogMixin:
         self._owe_content()
         return bool(self.inject_own_note(f"{nudge}\n\nAn independent check found: {note or 'the work is not finished'}."))
     # edition:end
+    def _waits_for_limit(self) -> bool:
+        """This session stands in the queue of a used-up limit: nothing runs in it, and nothing in it can hang."""
+        return any(isinstance(t, limit_pauses.LimitWait) for t in (getattr(self, "api_retry_timer", None),
+                                                                   getattr(self, "one_shot_followup_timer", None)))
+
     async def _check_hang(self) -> None:
         if sw_codex.small_model(load_chat_mode(self.workspace_dir, self.tab_id)):
             # sw mode (2026-10-03 bug fix, confirmed live): this whole check is built
@@ -434,6 +442,11 @@ class WatchdogMixin:
             # completely separate stall detection for this turn -- _TurnStalled/
             # STALL_TIMEOUT_S). Skip entirely; nothing here applies to this mode.
             return
+        if self.client is None and self._login_blocked():
+            return      # no engine runs while the tab waits signed out (an SW tab without its model key): nothing can hang
+        if self._waits_for_limit():
+            self.hang_interrupted_at = self.hang_interrupt_reason = None
+            return      # its turn stays pending for as long as the limit lasts
         # Bug fix (2026-09-15), per explicit instruction: "Это должно быть
         # 90-секунд отсчитываемых, когда ничего не происходит: процессы не
         # потребляют процессор и не меняется загрузка памяти. Это не

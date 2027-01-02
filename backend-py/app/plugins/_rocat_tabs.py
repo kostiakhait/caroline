@@ -16,6 +16,7 @@ import asyncio
 import itertools
 import json
 import os
+import socket
 import time
 import urllib.parse
 import weakref
@@ -102,6 +103,19 @@ _failed: tuple[float, str] | None = None
 _waiting_until = 0.0   # while a call waits out the pause after a failed attach (retry_note)
 
 
+def _devtools_url() -> str:
+    """The browser's DevTools address. RoCat asks for 127.0.0.1, but a browser started while the one before it still held
+    that port (a restart, an update) gets it on [::1] only: she tries both, the IPv4 one first."""
+    port = os.environ["CAROLINE_ROCAT_CDP_PORT"]
+    for host, url_host in (("127.0.0.1", "127.0.0.1"), ("::1", "[::1]")):
+        try:
+            socket.create_connection((host, int(port)), timeout=1).close()
+        except OSError:
+            continue
+        return f"http://{url_host}:{port}"
+    return f"http://127.0.0.1:{port}"
+
+
 def _devtools() -> tuple[str, dict[str, str]]:
     return os.environ["CAROLINE_ROCAT_CDP_PORT"], {"x-rocat-token": os.environ["CAROLINE_ROCAT_CDP_TOKEN"]}
 
@@ -110,7 +124,7 @@ async def _page_targets(http: Any) -> list[dict[str, Any]]:
     import aiohttp  # noqa: PLC0415
 
     port, _ = _devtools()
-    async with http.get(f"http://127.0.0.1:{port}/json/list", timeout=aiohttp.ClientTimeout(total=LIST_TIMEOUT_S)) as resp:
+    async with http.get(f"{_devtools_url()}/json/list", timeout=aiohttp.ClientTimeout(total=LIST_TIMEOUT_S)) as resp:
         targets = await resp.json()
     return [t for t in targets if t.get("type") == "page" and t.get("webSocketDebuggerUrl")]
 
@@ -121,7 +135,7 @@ async def _browser_calls(http: Any, calls: list[tuple[str, dict[str, Any]]]) -> 
     import aiohttp  # noqa: PLC0415
 
     port, _ = _devtools()
-    async with http.get(f"http://127.0.0.1:{port}/json/version", timeout=aiohttp.ClientTimeout(total=LIST_TIMEOUT_S)) as resp:
+    async with http.get(f"{_devtools_url()}/json/version", timeout=aiohttp.ClientTimeout(total=LIST_TIMEOUT_S)) as resp:
         url = (await resp.json())["webSocketDebuggerUrl"]
     out: list[dict[str, Any]] = []
     async with http.ws_connect(url, timeout=aiohttp.ClientWSTimeout(ws_close=LIST_TIMEOUT_S), max_msg_size=0) as ws:
@@ -292,6 +306,13 @@ async def _reopen_hung_tabs(hung: list[dict[str, Any]]) -> list[dict[str, Any]]:
     return [t for t, new in zip(hung, created) if not new]
 
 
+def forget() -> None:
+    """The connection made through a driver that is gone: the next call attaches again."""
+    global _browser, _browser_session
+    _browser = _browser_session = None
+    _awake.clear()
+
+
 async def browser(playwright: Any) -> Any:
     global _browser, _browser_session, _failed, _waiting_until
     async with _lock:
@@ -309,9 +330,12 @@ async def browser(playwright: Any) -> Any:
                     _waiting_until = 0.0
             # no_defaults: nothing of Playwright's (downloads, emulation) is put on the person's own tabs.
             async def attach() -> Any:
+                from app.plugins import _cdp_relay  # noqa: PLC0415 -- by way of the relay: no page of the person's is stopped
+
+                headers = _devtools()[1]
                 return await playwright.chromium.connect_over_cdp(
-                    f"http://127.0.0.1:{os.environ['CAROLINE_ROCAT_CDP_PORT']}",
-                    headers={"x-rocat-token": os.environ["CAROLINE_ROCAT_CDP_TOKEN"]}, no_defaults=True, timeout=await connect_timeout_ms())
+                    await _cdp_relay.endpoint(_devtools_url, headers),
+                    headers=headers, no_defaults=True, timeout=await connect_timeout_ms())
 
             await _wake_all()
             try:
@@ -362,12 +386,36 @@ def _leave_dialogs_to_the_person(page: Page) -> None:
     page.on("dialog", lambda dialog: asyncio.ensure_future(on_dialog(dialog)))
 
 
-async def target_id(page: Page) -> str:
+async def _target_info(page: Page) -> dict[str, Any]:
     session = await page.context.new_cdp_session(page)
     try:
-        return (await session.send("Target.getTargetInfo"))["targetInfo"]["targetId"]
+        return (await session.send("Target.getTargetInfo"))["targetInfo"]
     finally:
         await session.detach()
+
+
+async def target_id(page: Page) -> str:
+    return (await _target_info(page))["targetId"]
+
+
+# Her own accounts (her WhatsApp, her Messenger) are signed in apart from the person's: RoCat keeps each in a profile of
+# its own ("rocat-account:<label>", owner's word 2026-12-31). A tab of the person's profile showed his WhatsApp as hers.
+ACCOUNT_LABELS = frozenset({"whatsapp_self", "messenger_self"})
+
+
+def account_context(label: str) -> str | None:
+    return f"rocat-account:{label}" if label in ACCOUNT_LABELS else None
+
+
+async def _fits(label: str, page: Page) -> bool:
+    """A tab of the label's own profile: an account of hers only in its profile, anything else never in one of them."""
+    context = (await _target_info(page)).get("browserContextId", "")
+    entries = remembered()
+    if account_context(label):
+        entry = entries.get(label) or {}
+        return bool(entry.get("context")) and context == entry["context"]
+    accounts = {e.get("context") for name, e in entries.items() if name in ACCOUNT_LABELS and isinstance(e, dict)}
+    return context not in accounts
 
 
 async def _page_of(context: Any, wanted: str) -> Page | None:
@@ -426,19 +474,29 @@ async def open_tab(playwright: Any, label: str, url: str | None) -> Page:
     context = connected.contexts[0]
     entry = remembered().get(label) or {}
     page = await _page_of(context, entry.get("target", "")) if entry.get("target") else None
+    if page is not None and not await _fits(label, page):
+        page = None
     if page is None and entry.get("url", "").startswith(("http://", "https://")):
         # RoCat was restarted and restored its tabs: theirs are new targets with the old addresses.
-        page = next((p for p in context.pages if not p.is_closed() and p.url == entry["url"]), None)
-    if page is None and not entry and _host(url):
+        for candidate in [p for p in context.pages if not p.is_closed() and p.url == entry["url"]]:
+            if await _fits(label, candidate):
+                page = candidate
+                break
+    if page is None and not entry and _host(url) and not account_context(label):
         # A new name for work on a site she already has a tab of in this chat: that tab, not one more. She used to open a
         # tab per new label and leave the old ones (2026-12-25, live: play-console-1 ... -5 side by side, and again after
         # a switch of the account that answers).
         page = await _own_tab_on(context, _host(url))
+        if page is not None and not await _fits(label, page):
+            page = None   # her own account's tab on the same site is not the person's
         if page is not None:
             log_event("plugin:appbrowser", "rocat_tab_reused", label=label, host=_host(url))
     if page is None:
         wanted = url or entry.get("url") or "about:blank"
-        created = (await _browser_session.send("Target.createTarget", {"url": wanted, "background": True}))["targetId"]
+        params: dict[str, Any] = {"url": wanted, "background": True}
+        if account_context(label):
+            params["browserContextId"] = account_context(label)
+        created = (await _browser_session.send("Target.createTarget", params))["targetId"]
         for _ in range(100):
             page = await _page_of(context, created)
             if page is not None:
@@ -471,9 +529,11 @@ async def _own_tab_on(context: Any, host: str) -> Page | None:
 
 async def note(label: str, page: Page) -> None:
     chat, session = _owner()
-    target = await target_id(page)
+    info = await _target_info(page)
+    target = info["targetId"]
     shown = any(isinstance(e, dict) and e.get("target") == target and e.get("shown") for e in remembered().values())
-    _remember(label, {"target": target, "url": page.url, "chat": chat, "session": session, "used": time.time(), "shown": shown})
+    _remember(label, {"target": target, "url": page.url, "chat": chat, "session": session, "used": time.time(), "shown": shown,
+                      "context": info.get("browserContextId", "")})
 
 
 async def show(page: Page) -> None:
@@ -588,7 +648,7 @@ async def download(page: Page, click: Any, folder: Path) -> tuple[Path, str]:
     return files[0], names[0] if names else files[0].name
 
 
-async def forget(context: Any, url: str) -> None:
+async def sign_out(context: Any, url: str) -> None:
     """Sign the label's site out: its cookies and stored data leave the profile."""
     parts = urllib.parse.urlsplit(url)
     if parts.scheme not in ("http", "https"):

@@ -42,7 +42,8 @@ constants factored into `chat_session_shared.py`:
    messages: when the answer may depend on what Caroline already knows, the code runs the memory
    search and attaches the result to the message.
 3. **Route.** A tab on the SW source goes to `_route_sw_turn` (the cascade). Claude and Codex tabs
-   push the text into the engine's input stream. The start rung comes from `rung_advice.advise()`
+   push the text into the engine's input stream. An owner's message is first routed to the tasks (below). For a session whose
+   model is not held (a reminder, a channel, the constructor) the start rung comes from `rung_advice.advise()`
    (microagent `turn.rung.advice`), which never blocks a turn for longer than its timeout.
 4. **Run.** The engine yields messages; tool calls dispatch through `operations.dispatch()`.
    Send-type tools are gated by `permission_policy.py` (mechanical) plus the permission
@@ -55,6 +56,36 @@ constants factored into `chat_session_shared.py`:
 6. **Finish.** The pending-turn file is deleted; `delivery_report` and the post-turn checks run;
    `action_ledger` has recorded any outbound action as a fact; memory nudges (`memory_nudge.py`)
    fire every N plugin calls without a `save_info`.
+
+## Tasks: the tab talks, executors work
+
+A tab of the secretary is a dialogue. It understands, hands out, accepts and reports; the work runs apart from it
+(`task_model.enabled()` is false in the Ferret constructor, where everything stays as it was).
+
+* **Card** (`task_cards.py`, `workspace/task_cards/tk-*.json`): the main record of a task, more durable than any session. The
+  owner's words verbatim, acceptance criteria, mode, level and model, state (`queued`, `working`, `waiting_owner`,
+  `waiting_limit`, `acceptance`, `done`, `cancelled`), what is done, the next step, files, the question, every send,
+  publication and payment with its outcome.
+* **Routing** (`task_router.py`, microagent `task.route`): each owner's message is talk, a new task, or a clarification, a
+  cancel or a progress question about a task already given. Code does what the verdict says before the dialogue's turn starts
+  and gives it a `[Your tasks]` note. No verdict: the dialogue works by itself as before, with the task tools at hand.
+* **Who does it** (`task_executors.py`): the Akinakes agent whose purpose covers the work, else an executor of this task alone
+  (pseudo-tab activity `tk-...`), in the tab's mode. A suspended agent's work is asked about, never started around it. A busy
+  agent's task queues; an urgent one goes first at the next written step.
+* **One session, one model per task.** `task.model` picks the level once, `LadderMixin` holds it (`task_model.hold_of`). Checks,
+  notes and clarifications change nothing. It rises once, to the strongest model, when the executor plainly fails (stuck, refused,
+  or sent back twice). The dialogue keeps one model; only an answer stopped by a safety filter and the taking of what agents sent
+  the tab go to a stronger one, and it comes back when its cache is cold.
+* **Back to the owner.** One note at a time, only between turns: a result to check or one question. The
+  dialogue checks the result itself and calls `task_accept` or `task_return`.
+* **Limits and accounts** (`limit_pauses.py`): one pause per mode and account, probed by one session every 90 s. It is shown on the
+  status bar only, never in the chat; a session that waits is not hung (`_check_hang`). When the limit is back or the account is
+  another one, work goes on one piece per tick, by importance, in the same sessions.
+* **Context.** A task goes on in its own session after a failure, on another account, without its agent, in another tab; its size
+  is kept by compaction. Another engine cannot open that session: the new one is given its whole record (`earlier_session`).
+* **Restart.** An executor that vanished is resumed from its session, or from the card when there is none. An action recorded as
+  done or with an unknown outcome is not made again (`operations.dispatch`).
+* **Stop** on a tab cuts its tasks off; they wait for the owner's word.
 
 ## Resilience
 

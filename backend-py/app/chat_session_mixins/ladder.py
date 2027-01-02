@@ -5,7 +5,7 @@ import os
 
 from app import aux_models, sw_codex
 from app.chat_session_shared import *  # noqa: F401,F403 -- see that module's own header
-from app import claude_ladder, codex_rungs, rung_advice
+from app import claude_ladder, codex_rungs, limit_pauses, rung_advice, task_cards, task_model
 
 
 class LadderMixin:
@@ -148,19 +148,38 @@ class LadderMixin:
         return True
 
     async def _ladder_set_turn_model(self, turn: claude_ladder.LadderTurn) -> bool:
-        return await self._ladder_set_model(turn.model, turn.rungs[0])
+        ok = await self._ladder_set_model(turn.model, turn.rungs[0])
+        if ok and turn.hold is not None and turn.rung > 0:
+            # The task's one raise is spent: it stays on this model to its end (app/task_model.py).
+            turn.hold.keep(self._ladder_mode(), turn.model, raised=(turn.escalations or ["raised"])[-1])
+            log_event("engine", "task_model_raised", tab_id=self.tab_id, key=turn.hold.key, to=turn.model)
+        return ok
+
+    def _ladder_mode(self) -> str:
+        return limit_pauses.mode_of(self)
+
+    def _task_hold(self) -> Any:
+        """What holds this session's model: its task, or the dialogue itself (None: nothing, the turn is advised as before)."""
+        try:
+            return task_model.hold_of(self.tab_id, bool(getattr(self, "headless", False)))
+        except Exception as exc:  # noqa: BLE001 -- the turn goes the old way
+            log_event("engine", "task_hold_failed", tab_id=self.tab_id, error=str(exc)[:200])
+            return None
 
     def _refused_rung(self) -> int:
         """The rung of the model that was just refused: the turn's own, else the one the client stands on, else the
         pinned one. An unknown model counts as the one below the top, so there is exactly one more to try."""
         turn = self._ladder
         if turn is not None and turn.active:
-            return turn.rung
+            return claude_ladder.rung_index(turn.model) or 0
         name = str(self._ladder_model or get_model_override(self.workspace_dir, "claude") or "").lower()
         return next((i for i, rung in enumerate(claude_ladder.RUNGS) if rung in name), len(claude_ladder.RUNGS) - 2)
 
     def _refusal_can_move_up(self) -> bool:
         top = len(self._ladder_ceiling(claude_ladder.RUNGS)) - 1   # an agent's highest model bounds this step too
+        turn = self._ladder
+        if turn is not None and turn.active and isinstance(turn.hold, task_model.CardHold):
+            return getattr(self, "engine_kind", "") == "claude" and not turn.is_top
         return getattr(self, "engine_kind", "") == "claude" and self._refused_rung() < top
 
     async def _refusal_on_result(self) -> bool:
@@ -173,6 +192,13 @@ class LadderMixin:
         turn = self._ladder if self._ladder is not None and self._ladder.active else None
         top = len(self._ladder_ceiling(claude_ladder.RUNGS)) - 1
         higher = claude_ladder.RUNGS[refused + 1] if refused < top else None
+        if turn is not None and isinstance(turn.hold, task_model.DialogueHold):
+            # The dialogue keeps one model; only a refusal by a filter takes it to another, since it has no answer otherwise.
+            higher = claude_ladder.RUNGS[top] if refused < top else None
+            if higher is not None:
+                turn.rungs, turn.rung = (turn.model, higher), 0
+        elif turn is not None and turn.hold is not None:
+            higher = None if turn.is_top else turn.rungs[-1]     # a held task goes to the strongest at once, and once
         if higher is None or not await self._ladder_set_model(higher):
             await self._send_refusal_explanation()  # no model to hand it to: never leave the user without a word
             return False
@@ -181,6 +207,8 @@ class LadderMixin:
             turn = claude_ladder.LadderTurn(user_text=self._narration_task(), rung=refused)
             self._ladder = turn
         turn.next_rung(f"stopped by a safety filter ({category or 'no category'})")
+        if turn.hold is not None:
+            turn.hold.keep(self._ladder_mode(), higher, raised=turn.escalations[-1])
         log_event("engine", "classifier_refusal_moved_up", tab_id=self.tab_id, to=higher, category=category or None)
         self._queue_note_for_next_rung(
             "[Internal: the previous model's answer to the latest message was stopped by an automatic safety filter before "
@@ -251,11 +279,29 @@ class LadderMixin:
                 return              # Codex without rungs (app/codex_rungs.py): one model, no ladder
             text = (claude_ladder.user_text_of(item["message"]) or item.get("memory_advice_for")
                     or claude_ladder.internal_text_of(item["message"]) or "")
-            rung, why = await self._rung_advice_result(item)
+            advised, why = await self._rung_advice_result(item)
             real_user = bool(item.get("memory_advice_for"))
             floor = self._ladder_floor(text, rungs)
-            rung = min(max(rung or 0, self._refusal_floor, floor), len(rungs) - 1)
+            hold = self._task_hold()
+            if hold is not None:
+                mode = self._ladder_mode()
+                last = self._ladder_last_result_at
+                hold.rest(last is None or time.monotonic() - last > claude_ladder.CACHE_TTL_S)
+                floor = max(floor, self._refusal_floor)
+                # One task, one model (app/task_model.py): the advice above only says whether the turn may act for the user.
+                turn = claude_ladder.LadderTurn(user_text=text, real_user=real_user, stall_step=True, hold=hold,
+                                                rungs=task_model.rungs_for_turn(hold, mode, rungs, floor))
+                turn.handed = bool(item.get("task_turn")) or task_model.is_note(text)
+                if turn.handed:
+                    turn.rungs = turn.rungs[:1]
+                if await self._ladder_set_turn_model(turn):
+                    self._ladder = turn
+                    log_event("engine", "claude_ladder_turn_started", tab_id=self.tab_id, model=turn.model, held_by=hold.key,
+                              can_raise=len(turn.rungs) > 1, handed=turn.handed)
+                return
             current = claude_ladder.rung_index(self._ladder_model, rungs)
+            simple = advised is not None and rung_advice.clearly_simple(self.tab_id) is True
+            rung = claude_ladder.start_rung(advised, simple, current, max(self._refusal_floor, floor), len(rungs))
             if current is not None and rung < current:
                 last = self._ladder_last_result_at
                 cold = last is None or time.monotonic() - last > claude_ladder.CACHE_TTL_S
@@ -268,7 +314,8 @@ class LadderMixin:
             if await self._ladder_set_turn_model(turn):
                 self._ladder = turn
                 log_event("engine", "claude_ladder_turn_started", tab_id=self.tab_id, model=turn.model,
-                          advised_rung=rung, floor=rungs[floor] if floor else None, why=why[:300])
+                          advised_rung=advised, clearly_simple=simple, kept=current is not None and rung == current,
+                          floor=rungs[floor] if floor else None, why=why[:300])
         except Exception as exc:  # noqa: BLE001
             self._ladder = None
             log_event("engine", "claude_ladder_start_failed", tab_id=self.tab_id, error=str(exc)[:200])
@@ -284,6 +331,12 @@ class LadderMixin:
         except Exception as exc:  # noqa: BLE001 -- no floor: the turn starts where the advice says
             log_event("engine", "claude_ladder_floor_failed", tab_id=self.tab_id, error=str(exc)[:200])
             return 0
+
+    def _ladder_task_decides(self) -> bool:
+        """This session does a task: a turn of it that ended asking, or with work still running, is no failed attempt, and its
+        result is checked by the dialogue (app/task_executors.py settle)."""
+        card = task_model.card_of_tab(self.tab_id)
+        return card is not None and card["kind"] in (task_cards.TASK, task_cards.OWN)
 
     def _ladder_criteria(self) -> str:
         """What the work of this tab is accepted by, for the checker: an agent's purpose, conditions and corrections."""
@@ -419,7 +472,9 @@ class LadderMixin:
             candidate = claude_ladder.candidate_text(turn, getattr(message, "result", None))
             is_error = bool(getattr(message, "is_error", False))
             action, note = "done", ""
-            if not turn.is_top and not is_error and (blanks := claude_ladder.blanks_note(candidate)):
+            if turn.handed or self._ladder_task_decides():
+                pass             # the work is an executor's: nothing in this reply is an unfinished attempt at it
+            elif not turn.is_top and not is_error and (blanks := claude_ladder.blanks_note(candidate)):
                 action, note = "up", blanks
             elif not turn.is_top and not is_error and (unused := turn.unused_lookup()):
                 action, note = "up", unused
@@ -448,7 +503,7 @@ class LadderMixin:
         turn.active = False
         if turn.rung > 0:
             self._ladder_raised_calls += turn.calls
-        if turn.real_user:
+        if turn.real_user and turn.hold is None:
             codex = self._ladder_provider() == "openai"
             rung_advice.record(self.workspace_dir, self.tab_id, "codex" if codex else "claude", turn.user_text,
                                (list(zip(turn.rungs, sw_codex.GOOD_FOR)) if getattr(self, "engine_sw", False)

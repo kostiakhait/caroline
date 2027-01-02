@@ -20,7 +20,7 @@ def _is_pseudo(tab_id: str) -> bool:
 class TurnSubmissionMixin:
     def submit(self, text: str, attachments: list[Any] | None = None, is_real_user: bool = True, is_voice: bool = False, pending_text: str | None = None, suppress_narration: bool = False,
                request_text: str | None = None, relay: bool = False, advice_for: str | None = None,
-               skip_fast: bool = False) -> None:
+               skip_fast: bool = False, own_note: bool = False) -> None:
         # Per standing instruction ("ВЕЗДЕ логируем и ВСЁ"): this is the
         # single choke point EVERY turn goes through -- real user messages,
         # every proactive/internal nudge (inject_proactive already logs
@@ -43,7 +43,7 @@ class TurnSubmissionMixin:
         elif not topup_gate.known_positive() and _loop_running():
             asyncio.create_task(self._topup_then_submit(dict(
                 text=text, attachments=attachments, is_real_user=is_real_user, is_voice=is_voice, pending_text=pending_text,
-                suppress_narration=suppress_narration, request_text=request_text, relay=relay, advice_for=advice_for, skip_fast=skip_fast),
+                suppress_narration=suppress_narration, request_text=request_text, relay=relay, advice_for=advice_for, skip_fast=skip_fast, own_note=own_note),
                 getattr(self, "_owner_stop_epoch", 0)))
             return
         # Per explicit instruction (2026-10-15): queue BEFORE anything else
@@ -206,6 +206,8 @@ class TurnSubmissionMixin:
         # is_real_user=True in the first place.
         if is_real_user or not self.turn_pending:
             self.current_turn_suppress_narration = suppress_narration
+            if not own_note:
+                self._owner_work = is_real_user or not suppress_narration
         # Same guard as pending_user_text just above, same incident: a real
         # user message's attachments must not be wiped out by a later
         # proactive nudge (normally attachment-less) arriving mid-turn --
@@ -328,7 +330,7 @@ class TurnSubmissionMixin:
         # crash would then resume the nudge instead of it.
         if is_real_user or peek_pending_turn(self.workspace_dir, self.tab_id) is None:
             save_pending_turn(self.workspace_dir, self.tab_id, pending_text if pending_text is not None else text, attachments,
-                              is_real_user=is_real_user)
+                              is_real_user=is_real_user, owner_work=not self.current_turn_suppress_narration)
         else:
             log_event("engine", "pending_turn_kept_for_real_user_work", tab_id=self.tab_id, is_real_user=is_real_user)
         # Bug fix (2026-09-10): tag the WIRE copy (never pending_user_text/
@@ -593,6 +595,9 @@ class TurnSubmissionMixin:
         guard runs only when the assessment of the turn allows an action in the user's name or with the user's money;
         on 2026-12-29 four of five of its 2,800 runs were for such notes). The turn it continues keeps its own
         assessment, and every send or payment is still checked when it is made (operations.dispatch)."""
+        # It goes on with what was under way, and so does the narrator: he speaks on it if that is the owner's work, and stays
+        # silent if it is the matter of an outside event (2026-10-18). Nothing known (a start): work that was interrupted.
+        kwargs.setdefault("suppress_narration", not (getattr(self, "_owner_work", True) and not self.headless))
         return self.inject_proactive(text, *args, own_note=True, **kwargs)
 
     def inject_proactive(self, text: str, attachments: list[Any] | None = None, is_voice: bool = False, pending_text: str | None = None, suppress_narration: bool = True,
@@ -688,5 +693,5 @@ class TurnSubmissionMixin:
             from app.continuous_dialogue import is_enabled as continuous_dialogue_enabled
             is_voice = continuous_dialogue_enabled(self.workspace_dir)
         self.submit(text, attachments, False, is_voice, pending_text=pending_text, suppress_narration=suppress_narration,
-                    request_text=request_text, relay=relay, advice_for=advice_for)
+                    request_text=request_text, relay=relay, advice_for=advice_for, own_note=own_note)
         return True
