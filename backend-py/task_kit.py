@@ -5,7 +5,7 @@ from __future__ import annotations
 
 import asyncio
 
-from app import agent_bus, akinakes_agents as aa, limit_pauses, pseudo_tab, task_executors as te, workspace_dir as ws
+from app import agent_bus, akinakes_agents as aa, limit_pauses, pseudo_tab, task_cards as tc, task_executors as te, workspace_dir as ws
 from app.chat_session_mixins.retry_reconnect import RetryReconnectMixin
 from app.durability import load_tab_session_id, save_tab_session_id
 
@@ -68,7 +68,7 @@ class Dialogue:
     def __init__(self, tab="1", mode="claude"):
         self.tab_id, self.engine_kind, self.engine_sw = tab, *ENGINE[mode]
         self.conn_state, self.client = {"kind": "connected"}, object()
-        self.queue, self.notes, self.told, self.restarts = [], [], [], 0
+        self.queue, self.notes, self.restarts = [], [], 0
 
     def inject_own_note(self, text, **_kw):
         self.notes.append(text)
@@ -78,9 +78,6 @@ class Dialogue:
     def inject_proactive(self, text, *_a, **_kw):
         self.notes.append(text)
         return True
-
-    async def say_by_code(self, text):
-        self.told.append(text)
 
     def force_restart(self):
         self.restarts += 1
@@ -125,6 +122,7 @@ class World:
             d.clear()
         pseudo_tab._pseudo_sessions_starting.clear()
         te.reset_for_tests()
+        tc.reset_for_tests()
         limit_pauses.reset_for_tests()
         if agent_bus._conn is not None:
             agent_bus._conn.close()

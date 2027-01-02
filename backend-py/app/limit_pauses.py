@@ -3,7 +3,7 @@
 
 A pause belongs to a mode (claude, openai, sw) and the account it ran on. While it holds, every task, agent and dialogue of
 that mode waits; one of them at a time asks whether the limit is back (every PROBE_EVERY_S, the interval every retry here
-always had), the others do not. The owner is told once per pause. When an answer comes, or the account is another one, the
+always had), the others do not. The owner sees it on the status bar, never in the chat. When an answer comes, or the account is another one, the
 work goes on by itself: the dialogues first, then the tasks by importance, one per tick, so they do not all start at once.
 
 Money of the SquirrelWisdom wallet is not a pause of this kind: app/plugins/sw_api.py and app/sw_reach.py watch it and hold
@@ -19,6 +19,7 @@ import time
 from pathlib import Path
 from typing import Any, Callable
 
+from app import file_mirror
 from app import workspace_dir as _ws
 from app.logging_setup import log_event
 
@@ -100,8 +101,8 @@ def _mark(text: str) -> str:
 
 def _json(path: Path) -> dict[str, Any]:
     try:
-        data = json.loads(path.read_text(encoding="utf-8"))
-    except (OSError, ValueError):
+        data = json.loads(file_mirror.read_text(path) or "")
+    except ValueError:
         return {}
     return data if isinstance(data, dict) else {}
 
@@ -173,13 +174,20 @@ def held(mode: str) -> str:
     return "squirrelwisdom.com is out of reach" if sw_reach.unreachable_reason() else ""
 
 
-def hit(mode: str, tab_id: str, reason: str) -> bool:
-    """The limit of this mode was met. True: this begins the pause, and the owner is to be told of it, once."""
+def still_rejected(info: dict[str, Any] | None) -> bool:
+    """Whether what the engine last said of its limit still holds: a refusal whose reset time has passed says nothing of now."""
+    if not info or info.get("status") != "rejected":
+        return False
+    return not info.get("resets_at") or float(info["resets_at"]) > time.time()
+
+
+def hit(mode: str, tab_id: str, reason: str, text: str = "") -> bool:
+    """The limit of this mode was met. text: the engine's own words of it, for the status bar. True: this begins the pause."""
     data = _load()
     _next_probe[mode] = time.monotonic() + PROBE_EVERY_S
     if mode in data["pauses"]:
         return False
-    data["pauses"][mode] = {"at": time.time(), "account": account_of(mode), "tab": tab_id, "reason": reason[:200]}
+    data["pauses"][mode] = {"at": time.time(), "account": account_of(mode), "tab": tab_id, "reason": reason[:200], "text": text}
     _save()
     log_event("engine", "ai_limit_pause_began", mode=mode, tab_id=tab_id, reason=reason[:200], waiting=len(_waits))
     return True

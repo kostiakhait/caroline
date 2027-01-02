@@ -89,6 +89,8 @@ class PendingTurn:
     # confirmed live, it was resumed as a proactive turn and ran 8 minutes in silence). A file from before this field: True,
     # since a nudge never overwrites the user's pending turn (turn_submission.py, issue #3).
     is_real_user: bool = True
+    # The turn was the owner's work, be it his own message or her note that goes on with it: its narrator speaks (2027-01-02).
+    owner_work: bool = True
 
 
 def _pending_turn_path(workspace_dir: str, tab_id: str) -> Path:
@@ -147,12 +149,13 @@ def _merged_with_unanswered(workspace_dir: str, tab_id: str, text: str, attachme
     return merged_text, merged
 
 
-def save_pending_turn(workspace_dir: str, tab_id: str, text: str, attachments: list, is_real_user: bool = True) -> None:
+def save_pending_turn(workspace_dir: str, tab_id: str, text: str, attachments: list, is_real_user: bool = True,
+                      owner_work: bool | None = None) -> None:
     from datetime import datetime, timezone
     if is_real_user:
         text, attachments = _merged_with_unanswered(workspace_dir, tab_id, text, attachments)
     turn = {"text": text, "attachments": attachments, "submittedAtIso": datetime.now(timezone.utc).isoformat().replace("+00:00", "Z"),
-            "isRealUser": is_real_user}
+            "isRealUser": is_real_user, "ownerWork": is_real_user if owner_work is None else owner_work}
     try:
         path = _pending_turn_path(workspace_dir, tab_id)
         path.parent.mkdir(parents=True, exist_ok=True)
@@ -219,7 +222,8 @@ def peek_pending_turn(workspace_dir: str, tab_id: str) -> PendingTurn | None:
     try:
         data = json.loads(path.read_text(encoding="utf-8"))
         return PendingTurn(text=data["text"], attachments=data.get("attachments") or [], submitted_at_iso=data.get("submittedAtIso", ""),
-                           is_real_user=bool(data.get("isRealUser", True)))
+                           is_real_user=bool(data.get("isRealUser", True)),
+                           owner_work=bool(data.get("ownerWork", data.get("isRealUser", True))))
     except Exception as exc:
         log_event("engine", "peek_pending_turn_failed", tab_id=tab_id, error=str(exc))
         return None

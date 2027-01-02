@@ -46,12 +46,17 @@ def executor_facts(running_tasks: dict[str, dict[str, Any]]) -> str:
 
 
 class TextNarrationMixin:
+    def _turn_narrated(self) -> bool:
+        """A turn of hers runs that her own narrator speaks on. On a silent one (an outside event) he does not, and what
+        her executors do is still told."""
+        return (self.turn_pending or self._inflight_active()) and not self.current_turn_suppress_narration
+
     async def _check_executor_narration(self) -> None:
         """PLAN-AKINAKES-AGENTS section 1 (owner, 2026-12-28): her turn is over, the work she handed to executors goes
         on -- the tab's narrator now and then says in a few words what they are doing, from what they report (the
         SDK's task progress, agent_registry.progress). Never during a turn of hers (that is _check_progress_narration's),
         never for a headless session, never twice for the same facts within EXECUTOR_NARRATION_QUIET_S."""
-        if self.ended or self.headless or self.turn_pending or self._inflight_active() or self.conn_state.get("kind") != "connected":
+        if self.ended or self.headless or self._turn_narrated() or self.conn_state.get("kind") != "connected":
             return
         executors = self._running_executors()
         if not executors:
@@ -91,7 +96,7 @@ class TextNarrationMixin:
         if not comment or _NO_UPDATE_SENTINEL in comment or _is_silent_reply_paraphrase(comment):
             return
         # a turn of hers may have started meanwhile: then the remark is stale, her own narrator speaks
-        if self.ended or self.turn_pending or self._inflight_active() or not self._running_executors():
+        if self.ended or self._turn_narrated() or not self._running_executors():
             log_event("engine", "executor_narration_dropped_stale", tab_id=self.tab_id)
             return
         self._executor_remarks = (remarks + [comment])[-20:]

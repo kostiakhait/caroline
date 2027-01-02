@@ -110,15 +110,22 @@ class RetryReconnectMixin:
         if not task_model.enabled(self.tab_id):
             return None
         mode = limit_pauses.mode_of(self)
-        if limit_pauses.hit(mode, self.tab_id, reason):
-            from app import task_executors
-
-            task_executors.tell_of_limit(self.tab_id, mode, str(self.conn_state.get("reason") or ""))
+        limit_pauses.hit(mode, self.tab_id, reason, str(self.conn_state.get("reason") or ""))      # said on the status bar only, never in the chat
         if task_model.card_of_tab(self.tab_id) is not None:
             from app import task_executors
 
             task_executors.on_limit(self.tab_id)
         return limit_pauses.LimitWait(mode, self.tab_id, fire, dialogue=not _is_pseudo(self.tab_id))
+
+    def _wait_over(self) -> None:
+        """The wait is no part of the turn: the clocks of the hang check start anew with what goes out now."""
+        now = time.monotonic()
+        self.last_activity = now
+        if self.turn_pending:
+            self.turn_pending_since = now
+        monitor = getattr(self, "_process_activity_monitor", None)
+        if monitor is not None:
+            monitor.restart_clock()
 
     def _redo_turn_after_image_removed(self) -> None:
         """The API dropped an image of the conversation and the CLI answered with that instead of a reply: the turn is done again
@@ -159,6 +166,7 @@ class RetryReconnectMixin:
             if self.ended:
                 return
             log_event("engine", "api_retry_firing", tab_id=self.tab_id, reason=reason)
+            self._wait_over()
             # Bug fix (2026-09-11): confirmed live -- this used to call
             # submit() directly, bypassing inject_proactive() (the only
             # thing that sends proactive_turn_queued, which re-arms
@@ -230,6 +238,7 @@ class RetryReconnectMixin:
             if self.ended:
                 return
             log_event("engine", "one_shot_followup_firing", tab_id=self.tab_id, reason=reason)
+            self._wait_over()
             clear_pending_one_shot_followup(self.workspace_dir, self.tab_id)
             # The follow-up is a continue-or-silent check like the post-turn one: the work its reply does is checked again when
             # it ends. Without this the turn that took the task up after the cap was neither a real user turn nor a check reply,

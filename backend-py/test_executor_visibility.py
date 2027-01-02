@@ -142,3 +142,10 @@ def test_progress_is_written_only_when_it_changes(tmp_path):
     assert agent_registry.progress(str(tmp_path), "2", "t1", "step 1", "Bash") is True
     assert agent_registry.progress(str(tmp_path), "2", "t1", "step 1", "Bash") is False
     assert agent_registry.progress(str(tmp_path), "2", "nope", "step", None) is False
+
+
+def test_on_a_turn_her_own_narrator_is_silent_on_the_executors_are_still_told_of(narrated, tmp_path):
+    agent_registry.register(str(tmp_path), "2", "t1", "x", None, None)
+    narrated._turn_pending, narrated.current_turn_suppress_narration = True, True
+    run(narrated._check_executor_narration())
+    assert len(remarks(narrated)) == 1

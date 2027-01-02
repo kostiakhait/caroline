@@ -47,7 +47,6 @@ LEVELS = ("light", "strong", "strongest")
 MODES = ("claude", "sw", "openai")
 
 DONE_STEPS_KEPT = 40
-ACTIONS_KEPT = 200
 DIGEST_TITLE_CHARS = 120
 CLOSED_SHOWN = 5
 
@@ -68,15 +67,45 @@ def _root() -> Path:
 
 def folder(card_id: str) -> Path:
     """The card's own folder (its attachments live there), open or closed."""
-    closed = _root() / CLOSED / card_id
-    return closed if closed.is_dir() else _root() / card_id
+    return _root() / CLOSED / card_id if _index().get(card_id, (False, ""))[0] else _root() / card_id
 
 
 def _write(path: Path, data: Any) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
     tmp = path.with_name(path.name + ".tmp")
-    tmp.write_text(json.dumps(data, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
+    text = json.dumps(data, indent=2, ensure_ascii=False) + "\n"
+    tmp.write_text(text, encoding="utf-8")
     tmp.replace(path)
+    if path.name == "card.json":
+        _index()[path.parent.name] = (path.parent.parent.name == CLOSED, text)
+
+
+_known: tuple[str, dict[str, tuple[bool, str]]] | None = None
+
+
+def _index() -> dict[str, tuple[bool, str]]:
+    """Every card of this workspace, id -> (closed, its text): read from the disk once, then kept here. Only this process writes
+    cards, and they are asked for at every step, on the event loop, where a read can stand for seconds (app/file_mirror.py)."""
+    global _known
+    with _lock:
+        root = _root()
+        if _known is None or _known[0] != str(root):
+            cards: dict[str, tuple[bool, str]] = {}
+            for base, closed in ((root / CLOSED, True), (root, False)):
+                for child in base.iterdir() if base.is_dir() else ():
+                    if child.name.startswith(PREFIX):
+                        try:
+                            cards[child.name] = (closed, (child / "card.json").read_text(encoding="utf-8"))
+                        except OSError:
+                            continue
+            _known = (str(root), cards)
+        return _known[1]
+
+
+def reset_for_tests() -> None:
+    """Nothing the process held in memory is left."""
+    global _known
+    _known = None
 
 
 def _read(path: Path) -> Any:
@@ -105,7 +134,7 @@ def create(tab_id: str, title: str, words: str, *, criteria: str = "", mode: str
         "agent": agent, "importance": float(importance), "urgent": bool(urgent), "matter": matter, "context": context, "after": after,
         "state": QUEUED, "stateWhy": "", "question": None, "done": [], "next": "", "files": [], "result": None, "returns": [],
         "actions": [], "sessions": {}, "account": None, "starts": 0, "silentEnds": 0, "retryAfter": None, "told": None,
-        "hasAttachments": bool(attachments), "createdAt": at, "updatedAt": at,
+        "hasAttachments": bool(attachments), "createdAt": datetime.now().astimezone().isoformat(timespec="microseconds"), "updatedAt": at,     # several tasks of one message keep their order
     }
     with _lock:
         if attachments:
@@ -120,11 +149,15 @@ def load(card_id: str) -> dict[str, Any] | None:
     card_id = (card_id or "").strip()
     if not is_task_activity(card_id) or "/" in card_id or "\\" in card_id:
         return None
-    for base in (_root(), _root() / CLOSED):
-        card = _read(base / card_id / "card.json")
-        if isinstance(card, dict) and card.get("id") == card_id:
-            return card
-    return None
+    return _parsed(card_id)
+
+
+def _parsed(card_id: str) -> dict[str, Any] | None:
+    try:
+        card = json.loads(_index().get(card_id, (False, ""))[1] or "null")
+    except ValueError:
+        return None
+    return card if isinstance(card, dict) and card.get("id") == card_id else None
 
 
 def change(card_id: str, fn: "Callable[[dict[str, Any]], Any] | None" = None, **fields: Any) -> dict[str, Any] | None:
@@ -158,10 +191,7 @@ def add_attachments(card_id: str, attachments: list[Any]) -> None:
 
 def all_open() -> list[dict[str, Any]]:
     """Every open card, in the order they are worked on (order_key)."""
-    root = _root()
-    if not root.is_dir():
-        return []
-    cards = [load(child.name) for child in root.iterdir() if child.name.startswith(PREFIX)]
+    cards = [_parsed(card_id) for card_id, (closed, _text) in list(_index().items()) if not closed]
     return sorted((c for c in cards if c and c.get("state") in OPEN_STATES), key=order_key)
 
 
@@ -180,18 +210,9 @@ def open_of_agent(agent_id: str) -> list[dict[str, Any]]:
 
 
 def closed_of_tab(tab_id: str, limit: int = CLOSED_SHOWN) -> list[dict[str, Any]]:
-    root = _root() / CLOSED
-    if not root.is_dir():
-        return []
-    newest = sorted((p for p in root.iterdir() if p.name.startswith(PREFIX)), key=lambda p: p.stat().st_mtime, reverse=True)
-    out = []
-    for path in newest:
-        card = _read(path / "card.json")
-        if isinstance(card, dict) and card.get("tab") == str(tab_id) and card.get("kind") == TASK:
-            out.append(card)
-            if len(out) >= limit:
-                break
-    return out
+    cards = [_parsed(card_id) for card_id, (closed, _text) in list(_index().items()) if closed]
+    mine = [c for c in cards if c and c.get("tab") == str(tab_id) and c.get("kind") == TASK]
+    return sorted(mine, key=lambda c: c.get("updatedAt") or "", reverse=True)[:limit]
 
 
 # ---------------------------------------------------------------- its life
@@ -218,11 +239,13 @@ def _close(card_id: str) -> None:
         source, target = _root() / card_id, _root() / CLOSED / card_id
         if (load(card_id) or {}).get("kind") in (MESSAGE, DUTY):
             shutil.rmtree(source, ignore_errors=True)
+            _index().pop(card_id, None)
             return
         if source.is_dir() and not target.exists():
             target.parent.mkdir(parents=True, exist_ok=True)
             try:
                 shutil.move(str(source), str(target))
+                _index()[card_id] = (True, _index()[card_id][1])
             except OSError as exc:       # the card is closed where it is; all_open leaves it out by its state
                 log_event("engine", "task_close_move_failed", task=card_id, error=str(exc)[:200])
 
@@ -299,7 +322,6 @@ def begin_action(card_id: str, tool: str, args: dict[str, Any]) -> str | None:
                                "it again: look whether it went through (the sent messages, the page, the account); if that "
                                "cannot be seen, ask with task_ask.")
             return
-        card["actions"] = card["actions"][-(ACTIONS_KEPT - 1):]
         card["actions"].append({"key": key, "tool": tool, "state": "started", "at": now_iso(), "run": card["starts"],
                                 "what": json.dumps(args or {}, ensure_ascii=False, default=str)[:400]})
 

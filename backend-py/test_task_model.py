@@ -39,15 +39,11 @@ def test_in_another_mode_the_level_stands_and_the_model_is_that_modes():
     assert tm.rungs_for_turn(hold, "sw", SW, 0) == ("kimi",)
 
 
-def test_the_dialogue_rises_to_accept_strong_work_and_comes_back_only_when_cold():
-    card = tc.create("1", "t", "model", level="strongest")
-    tm.rungs_for_turn(tm.CardHold(card["id"]), "claude", CLAUDE, 0)
-    tc.set_state(card["id"], tc.ACCEPTANCE)
+def test_the_dialogue_keeps_one_model_and_only_a_refusal_takes_it_up_until_it_is_cold():
     hold = tm.hold_of("1")
-    first = tm.rungs_for_turn(hold, "claude", CLAUDE, 0)[0]
-    floor = tm.floor_of_note(f"{tm.NOTE_HEADER} handed in: {card['id']}", "claude", CLAUDE)
-    assert first != "opus" and floor == 2
-    assert tm.rungs_for_turn(hold, "claude", CLAUDE, floor)[0] == "opus"
+    assert tm.rungs_for_turn(hold, "claude", CLAUDE, 0) == ("sonnet",)      # nothing above it to be raised to
+    first = "sonnet"
+    hold.keep("claude", "opus", "stopped by a safety filter")
     hold.rest(False)
     assert tm.rungs_for_turn(hold, "claude", CLAUDE, 0)[0] == "opus"
     hold.rest(True)
@@ -56,3 +52,31 @@ def test_the_dialogue_rises_to_accept_strong_work_and_comes_back_only_when_cold(
 
 def test_reminders_and_channels_are_not_held():
     assert tm.hold_of(pseudo_tab.pseudo_tab_id("1", "r-1"), True) is None and tm.hold_of("tg", True) is None
+
+
+def test_a_dialogue_answer_stopped_by_the_filter_goes_to_the_strongest_once(tmp_path):
+    import asyncio
+
+    from app import claude_ladder
+    from app.chat_session import ChatSession
+
+    async def go():
+        async def send(_envelope):
+            pass
+
+        class Client:
+            models = []
+
+            async def set_model(self, model):
+                self.models.append(model)
+
+        s = ChatSession(tab_id="2", workspace_dir=str(tmp_path), send=send)
+        s.client, s.engine_kind = Client(), "claude"
+        hold = tm.DialogueHold("2")
+        s._ladder = claude_ladder.LadderTurn(user_text="q", hold=hold, rungs=tm.rungs_for_turn(hold, "claude", CLAUDE, 0))
+        s._refusal_pending = "bio"
+        assert s._refusal_can_move_up() and await s._refusal_on_result()
+        assert Client.models == ["opus"] and s._ladder.model == "opus" and hold.model("claude") == "opus"
+        s._refusal_pending = "bio"
+        assert not s._refusal_can_move_up()
+    asyncio.run(go())

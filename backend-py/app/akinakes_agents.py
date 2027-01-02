@@ -760,12 +760,14 @@ def delete(agent_id: str) -> bool:
         gone = _deleted()
         gone[agent_id] = {"atIso": _iso(), "name": rec.get("name")}
         _atomic_write(_deleted_path(), json.dumps(gone, indent=2, ensure_ascii=False) + "\n")
+    open_cards = task_cards.open_of_agent(agent_id)
+    sessions = {c["id"]: task_executors.carry_session(c, c["tab"]) for c in open_cards if c["kind"] == task_cards.TASK}
     kill_activity(agent_id)
-    for card in task_cards.open_of_agent(agent_id):
+    for card in open_cards:
         task_executors.hide(card)
         if card["kind"] == task_cards.TASK:      # the owner's task does not go with the agent: a worker of its own takes it up
             state = task_cards.QUEUED if card["state"] == task_cards.WORKING else card["state"]
-            task_cards.set_state(card["id"], state, agent=None, sessions={}, account=None)
+            task_cards.set_state(card["id"], state, agent=None, **sessions[card["id"]])
         else:
             task_cards.set_state(card["id"], task_cards.CANCELLED, "its agent was deleted")
     agent_claims.release_all(agent_id)
@@ -1056,6 +1058,7 @@ def _round_prompt(rec: dict[str, Any], reasons: list[str], messages: list[dict[s
 # ---------------------------------------------------------------- the matter of a round
 
 TASK_REASON = "a task is waiting for you"
+ROUND_ERRORS_MAX = 3      # a message or a duty whose rounds fail this many times in a row is given up; a task never is
 TAKEN_UP_REASON = "a round of yours was broken off; it is taken up again"
 
 
@@ -1115,15 +1118,12 @@ def _keep_session(rec: dict[str, Any]) -> None:
 
 
 def _put_session(rec: dict[str, Any], card: dict[str, Any]) -> bool:
-    """The card's session becomes the one the agent's next turn goes on in. False: it has none (or it is another account's)
-    and a new one begins."""
+    """The card's session becomes the one the agent's next turn goes on in. False: it has none and a new one begins."""
     from app.durability import clear_tab_session_id, load_tab_session_id, save_tab_session_id
 
     folder, tab, mode = str(_ws.WORKSPACE_DIR), pseudo_tab.pseudo_tab_id(rec["tabId"], rec["id"]), card["mode"]
     under_way = rec["progress"].get("inRound") and rec.get("task") == card["id"]
-    session_id = None
-    if not task_executors.other_account(card):
-        session_id = (load_tab_session_id(folder, tab, engine=mode) if under_way else None) or (card.get("sessions") or {}).get(mode)
+    session_id = (load_tab_session_id(folder, tab, engine=mode) if under_way else None) or (card.get("sessions") or {}).get(mode)
     clear_tab_session_id(folder, tab, engine=None)
     if session_id:
         save_tab_session_id(folder, tab, session_id, engine=mode)
@@ -1169,7 +1169,8 @@ async def _start_round(rec: dict[str, Any], reasons: list[str], resume: bool) ->
         return False
     card_id = card["id"]
     if card["mode"] != rec["mode"]:
-        card = task_cards.change(card_id, mode=rec["mode"], sessions={}, account=None) or card
+        card = task_cards.change(card_id, mode=rec["mode"], earlierSession=task_executors.session_of(card) or card.get("earlierSession"), sessions={},
+                                 account=None) or card
     if not card.get("level"):
         from app.task_router import choose_level
 
@@ -1220,7 +1221,7 @@ async def _start_round(rec: dict[str, Any], reasons: list[str], resume: bool) ->
         if goes_on and not legacy:
             prompt = _continue_prompt(rec, before, reasons, messages, words, resume)
         else:
-            prompt = _round_prompt(rec, reasons, messages, resume)
+            prompt = _round_prompt(rec, reasons, messages, resume) + await task_executors.earlier_session(before)
             if card["kind"] in (task_cards.TASK, task_cards.OWN):
                 prompt += f"\n\n{task_cards.full_text(before)}\n\n{task_executors.agent_rules(card)}"
                 attachments = task_cards.attachments_of(card)
@@ -1365,7 +1366,7 @@ def _settle_card(rec: dict[str, Any], card: dict[str, Any], message: dict[str, A
         task_cards.set_state(card["id"], task_cards.QUEUED if goes_on else task_cards.DONE, errors=0)
     elif limit_pauses.held(card["mode"]):
         task_cards.set_state(card["id"], task_cards.WAITING_LIMIT)
-    elif errors < task_executors.ERRORS_BEFORE_WORD:
+    elif errors < ROUND_ERRORS_MAX:
         task_cards.set_state(card["id"], task_cards.QUEUED, retryAfter=task_executors.retry_time(), errors=errors)
     else:
         task_cards.set_state(card["id"], task_cards.CANCELLED, "its rounds fail")

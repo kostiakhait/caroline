@@ -74,21 +74,19 @@ def test_a_restart_before_a_session_was_kept_starts_from_the_card(w):
     asyncio.run(go())
 
 
-def test_the_end_of_the_limit_is_told_once_asked_by_one_and_the_work_goes_on_by_itself(w):
+def test_the_end_of_the_limit_is_not_said_in_the_chat_asked_by_one_and_the_work_goes_on_by_itself(w):
     async def go():
         cards, who = await three(w)
         before = [s.session_id for s in sessions(w, who)]
         for s in sessions(w, who):
             await s.meets_limit()
         assert states(cards) == [tc.WAITING_LIMIT] * 3 and sessions(w, who) == [None] * 3
-        assert len(w.tabs["1"].told) == 1
         made = len(Work.made)
         await w.step(3, later=30)
         assert len(Work.made) == made                                  # nobody asks before its time
         await w.step(3, later=90)
         assert len(Work.made) == made + 1                              # one asks
         await Work.made[-1].meets_limit()
-        assert len(w.tabs["1"].told) == 1
         await w.step(2, later=90)
         assert len(Work.made) == made + 2
         limit_pauses.answered(w.mode)
@@ -96,7 +94,7 @@ def test_the_end_of_the_limit_is_told_once_asked_by_one_and_the_work_goes_on_by_
         assert len(Work.made) == made + 3                              # then one per step
         await w.step(2)
         assert states(cards) == [tc.WORKING] * 3 and [s.resumed for s in sessions(w, who)] == before
-        assert len(w.tabs["1"].told) == 1 and w.tabs["1"].notes == []
+        assert w.tabs["1"].notes == []
     asyncio.run(go())
 
 
@@ -114,16 +112,16 @@ def test_the_pause_holds_over_a_restart_and_only_its_mode(w):
     asyncio.run(go())
 
 
-def test_another_account_lets_the_waiting_work_go_on_in_new_sessions_from_the_cards(w):
+def test_another_account_lets_the_waiting_work_go_on_in_its_own_sessions(w):
     async def go():
         cards, who = await three(w)
+        before = [s.session_id for s in sessions(w, who)]
         for s in sessions(w, who):
             await s.meets_limit()
         w.accounts[w.mode] = f"{w.mode}-B"                              # signed in as another, no sign-out in between
         await w.step(4)
         assert states(cards) == [tc.WORKING] * 3 and not limit_pauses.paused(w.mode)
-        for s, card in zip(sessions(w, who), cards):
-            assert s.resumed is None and card["words"][0]["text"] in s.prompts[0] and f"second part of {card['title']}" in s.prompts[0]
+        assert [s.resumed for s in sessions(w, who)] == before          # all they know is with them
         assert w.tabs["1"].restarts == 1                               # the dialogue's process reads the new sign-in
     asyncio.run(go())
 
@@ -141,7 +139,7 @@ def test_work_that_runs_goes_over_to_the_new_account_at_its_next_step(w):
         await asyncio.sleep(0.01)
         await w.step(2)
         assert all(s.ended for s in old) and states(cards) == [tc.WORKING] * 3
-        assert all(s.resumed is None and "the last part" in s.prompts[0] for s in sessions(w, who))
+        assert all(s.resumed == o.session_id and "the last part" in s.prompts[0] for s, o in zip(sessions(w, who), old))
     asyncio.run(go())
 
 
@@ -162,4 +160,22 @@ def test_money_gone_holds_everything_and_its_return_lets_it_go(w, monkeypatch):
         reason["text"] = ""
         await w.step(4)
         assert states(cards) == [tc.WORKING] * 3
+    asyncio.run(go())
+
+
+def test_a_task_moved_to_another_engine_is_given_the_record_of_its_earlier_session(w):
+    async def go():
+        from app.durability import session_transcript_path
+
+        card = tc.create("1", "t", "do it", mode=w.mode)
+        await w.step()
+        old = w.work(card["id"])
+        record = session_transcript_path(str(w.folder), old.session_id)
+        record.parent.mkdir(parents=True, exist_ok=True)
+        record.write_text('{"type": "user"}\n', encoding="utf-8")
+        te.move(card["id"], next(m for m in MODES if m != w.mode))
+        await w.step(2)
+        new = w.work(card["id"])
+        assert new.resumed is None and str(record) in new.prompts[0]
+        record.unlink()
     asyncio.run(go())

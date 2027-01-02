@@ -3277,8 +3277,9 @@ async def ws_endpoint(websocket: WebSocket) -> None:
                 pending_text=original_text,
                 advice_for=original_text if unfinished_turn.is_real_user else None,
                 # The user's own request keeps its narrator (2026-11-01, confirmed live: inject_proactive's default
-                # suppressed it, and a resumed real task ran 8 minutes in silence); a resumed nudge stays without one.
-                suppress_narration=not unfinished_turn.is_real_user,
+                # suppressed it, and a resumed real task ran 8 minutes in silence); so does her own note that went
+                # on with the owner's work; the resumed matter of an outside event stays without one.
+                suppress_narration=not unfinished_turn.owner_work,
             )
             # Bug fix (2026-09-15), root-caused live: inject_proactive()
             # (called just above) always passes is_real_user=False to

@@ -27,8 +27,6 @@ from app.logging_setup import log_event
 RETRY_AFTER_S = limit_pauses.PROBE_EVERY_S
 # Turns that ended with nothing handed in and no step written, before what the executor said last is taken as its result.
 SILENT_ENDS_MAX = 2
-# Turns in a row that failed before the owner hears that the task does not move.
-ERRORS_BEFORE_WORD = 3
 # How often the dialogue is given the same result when its turn ended without a decision; then it stays in its digest.
 ACCEPTANCE_NOTES_MAX = 3
 STOPPED_BY_OWNER = "stopped by the user"
@@ -317,16 +315,66 @@ def runnable(card: dict[str, Any]) -> bool:
     return before is None or before["state"] not in task_cards.OPEN_STATES
 
 
+def session_of(card: dict[str, Any]) -> str | None:
+    """The session this task was last worked on in, whoever works on it."""
+    from app import akinakes_agents
+    from app.durability import load_tab_session_id
+
+    kept, mode, rec = (card.get("sessions") or {}).get(card["mode"]), card["mode"], None
+    if card.get("agent"):
+        rec = akinakes_agents.load(card["agent"])
+        if rec is None or rec.get("task") != card["id"]:      # between its rounds the card itself keeps it
+            return kept
+    tab = pseudo_tab.pseudo_tab_id(rec["tabId"] if rec else card["tab"], card.get("agent") or card["id"])
+    return load_tab_session_id(str(_ws.WORKSPACE_DIR), tab, engine=mode) or (kept if rec else None)
+
+
+def carry_session(card: dict[str, Any], tab_id: str) -> dict[str, Any]:
+    """The task goes to a worker of its own in this tab, or to another tab: it goes on in the very same session. What the card
+    says of its sessions then."""
+    from app.durability import save_tab_session_id
+
+    session_id = session_of(card)
+    if not session_id:
+        return {"sessions": {}}
+    save_tab_session_id(str(_ws.WORKSPACE_DIR), pseudo_tab.pseudo_tab_id(tab_id, card["id"]), session_id, engine=card["mode"])
+    return {"sessions": {card["mode"]: "own"}}
+
+
+async def earlier_session(card: dict[str, Any]) -> str:
+    """Another engine cannot open the session the task was worked on in before: the new one is told where its whole record is,
+    the way a reset session is (app/archive_chunks.py splits a long one). "" when there was none."""
+    if not card.get("earlierSession"):
+        return ""
+    from app.archive_chunks import chunk_archive
+    from app.durability import dehydrated_dir, session_transcript_path
+
+    folder, session_id = str(_ws.WORKSPACE_DIR), card["earlierSession"]
+
+    def record() -> str | None:
+        path = session_transcript_path(folder, session_id)
+        if not path.exists():
+            return None
+        return str(chunk_archive(path, dehydrated_dir(folder) / f"{session_id}-chunks") or path)
+
+    try:
+        where = await asyncio.to_thread(record)
+    except Exception as exc:  # noqa: BLE001 -- the card alone is given then
+        log_event("engine", "task_earlier_session_unreadable", task=card["id"], error=str(exc)[:300])
+        return ""
+    return (f"\n\nThe whole record of the earlier session of this task is at {where}. Read it before you go on: everything found, tried and done "
+            "there is yours to build on.") if where else ""
+
+
 async def _start(card: dict[str, Any]) -> bool:
     from app import memory_turns
     from app.durability import clear_tab_session_id, load_tab_session_id
 
     card_id, mode = card["id"], card["mode"]
     tab = pseudo_tab.pseudo_tab_id(card["tab"], card_id)
-    fresh = (not (card.get("sessions") or {}).get(mode) or other_account(card)
-             or not load_tab_session_id(str(_ws.WORKSPACE_DIR), tab, engine=mode))
+    fresh = not (card.get("sessions") or {}).get(mode) or not load_tab_session_id(str(_ws.WORKSPACE_DIR), tab, engine=mode)
     words = task_cards.ungiven(card)
-    prompt = start_prompt(card) if fresh else resume_prompt(card, words)
+    prompt = start_prompt(card) + await earlier_session(card) if fresh else resume_prompt(card, words)
     if fresh:
         clear_tab_session_id(str(_ws.WORKSPACE_DIR), tab, engine=None)
     from app.task_router import choose_level
@@ -550,7 +598,8 @@ def send_back(card_id: str, what: str) -> str:
 
 
 def move(card_id: str, mode: str) -> str:
-    """To another mode, or from its agent to a worker of its own (the owner's word only): a new session there, from the card."""
+    """To another mode, or from its agent to a worker of its own (the owner's word only). Without its agent it goes on in the
+    same session; another engine cannot open it and is given its record (earlier_session)."""
     card = task_cards.load(card_id)
     if card is None or card["state"] not in task_cards.OPEN_STATES:
         return "this task is closed"
@@ -558,12 +607,12 @@ def move(card_id: str, mode: str) -> str:
         if not card.get("agent"):
             return "no agent has this task"
         was = card["state"]
+        carried = carry_session(card, card["tab"])
         open_question = was == task_cards.WAITING_OWNER and bool(card.get("question"))
-        task_cards.set_state(card_id, was if open_question or was == task_cards.ACCEPTANCE else task_cards.QUEUED, sessions={}, account=None,
-                             retryAfter=None)
+        task_cards.set_state(card_id, was if open_question or was == task_cards.ACCEPTANCE else task_cards.QUEUED, retryAfter=None)
         if was == task_cards.WORKING:
             _cut_off(card)
-        task_cards.change(card_id, agent=None, sessions={})
+        task_cards.change(card_id, agent=None, **carried)
         kick()
         return "it goes on without the agent, from the last step written"
     if mode not in task_cards.MODES:
@@ -574,7 +623,8 @@ def move(card_id: str, mode: str) -> str:
         return f"it already runs on {mode}"
     was = card["state"]
     state = task_cards.QUEUED if was in (task_cards.WORKING, task_cards.WAITING_LIMIT) else was
-    task_cards.set_state(card_id, state, mode=mode, sessions={}, account=None, retryAfter=None)
+    task_cards.set_state(card_id, state, mode=mode, earlierSession=session_of(card) or card.get("earlierSession"), sessions={}, account=None,
+                         retryAfter=None)
     if was == task_cards.WORKING:
         _cut_off(card)
     kick()
@@ -619,13 +669,13 @@ def stop_everything() -> int:
 
 def at_step(card_id: str) -> str:
     """After a step was written: "" to go on, or why the work is to stop here for now (it is then cut off and waits in the
-    queue): another account came, and a long task goes on there in a new session from this very step; or its agent has an urgent one."""
+    queue): another account came, and a process that reads the new sign-in goes on with this very session; or its agent has an urgent one."""
     card = task_cards.load(card_id)
     if card is None or card["state"] != task_cards.WORKING:
         return ""
     if other_account(card):
-        task_cards.set_state(card_id, task_cards.QUEUED, sessions={})
-        why = "the work goes on in a new session from this step"
+        task_cards.set_state(card_id, task_cards.QUEUED)
+        why = "the work goes on in this session in a moment"
     elif card.get("agent") and not card.get("urgent") and any(c.get("urgent") and runnable(c) for c in task_cards.open_of_agent(card["agent"])):
         task_cards.set_state(card_id, task_cards.QUEUED, "an urgent task goes first")
         why = "an urgent task of the user's goes first; this work goes on after it"
@@ -660,22 +710,9 @@ def on_limit(tab_id: str) -> None:
     _later(lambda: _cut_off(card))
 
 
-def tell_of_limit(tab_id: str, mode: str, reason: str) -> None:
-    """Once per pause, in the dialogue it was met in (or of the task that met it)."""
-    target = _target(pseudo_tab.real_tab_id_from_pseudo(tab_id)) or _target("1")
-    if target is None:
-        return
-    tasks = sum(1 for c in task_cards.all_open() if c["mode"] == mode and c["kind"] == task_cards.TASK
-                and c["state"] in (task_cards.QUEUED, task_cards.WORKING, task_cards.WAITING_LIMIT))
-    text = (f"{reason.strip().rstrip('.')}. " if reason.strip() else "The AI subscription's limit is used up. ") + (
-        f"{'The task under way waits' if tasks == 1 else f'{tasks} tasks under way wait'} and go on by themselves from where they stopped as soon as "
-        "the limit is back or another account is signed in." if tasks else "I go on by myself as soon as the limit is back or another account is signed in.")
-    asyncio.get_running_loop().create_task(target.say_by_code(text))
-
-
 def _account_changed(mode: str) -> None:
-    """Another account of this mode: the tasks that waited go on there in new sessions (their card's account differs), those
-    that run go over at their next written step (at_step), the dialogues get a process that reads the new sign-in."""
+    """Another account of this mode: the tasks that waited go on there in their own sessions, those that run go over at
+    their next written step (at_step), the dialogues get a process that reads the new sign-in."""
     for tab in _tabs():
         session = _target(tab)
         if session is None or limit_pauses.mode_of(session) != mode or not getattr(session, "client", None):
@@ -700,16 +737,11 @@ def _note_text(card: dict[str, Any]) -> str:
             "- It leaves a letter, a message or a post in the user's name for you to send: show them the final text word for word, send it yourself "
             "after their yes, and accept the task when it has gone.\n"
             "- It is as good as it can be made and something of what was asked is missing: accept it and say plainly what is missing.\n" + _VOICE)
-    if state == task_cards.WAITING_OWNER:
-        return (
+    return (
             f"{task_model.NOTE_HEADER} The work on \"{card['title']}\" ({card['id']}) needs something of the user:\n\n{card['question']['text']}\n\n"
             "Put it to them now, this one question and nothing else, in your own words; a draft is shown word for word, whole. If the "
             f"conversation or your memory already holds the answer, do not ask: pass it on with task_message (task={card['id']}) and reply "
             "exactly [[NO_UPDATE]]. Their answer goes back to the work by itself.\n" + _VOICE)
-    return (
-        f"{task_model.NOTE_HEADER} The work on \"{card['title']}\" ({card['id']}) does not move: {card.get('stateWhy') or 'its turns fail'} "
-        f"({card.get('errors')} times in a row). It is tried again by itself. Tell the user in one or two sentences what it is stuck at, without "
-        "technical detail, and what they can do, if anything.\n" + _VOICE)
 
 
 _VOICE = ("You speak for yourself: it is your own work, done by you. Name the matter at the start, so that they know at once which of their "
@@ -724,9 +756,7 @@ def _note_key(card: dict[str, Any]) -> str:
 def _needs_note(card: dict[str, Any]) -> bool:
     if card["state"] == task_cards.ACCEPTANCE:
         return _noted.get(_note_key(card), 0) < ACCEPTANCE_NOTES_MAX
-    if card["state"] == task_cards.WAITING_OWNER:
-        return bool(card.get("question")) and not card.get("told")
-    return card["state"] == task_cards.QUEUED and int(card.get("errors") or 0) >= ERRORS_BEFORE_WORD and not card.get("told")
+    return card["state"] == task_cards.WAITING_OWNER and bool(card.get("question")) and not card.get("told")
 
 
 def _free(session: Any) -> bool:
@@ -747,7 +777,7 @@ def tab_closed(tab_id: str, home: str = "1") -> int:
         if running:
             task_cards.set_state(card["id"], task_cards.QUEUED)
             _cut_off(card)
-        task_cards.change(card["id"], tab=home, **({} if card.get("agent") else {"sessions": {}}))
+        task_cards.change(card["id"], tab=home, **({} if card.get("agent") else carry_session(card, home)))
         moved += 1
     task_model.DialogueHold(tab_id).forget()
     if moved:
@@ -770,7 +800,7 @@ def give_notes() -> None:
         if card["state"] == task_cards.WAITING_OWNER and tab in asked:
             continue
         busy.add(tab)
-        if session.inject_own_note(_note_text(card)):
+        if session.inject_own_note(_note_text(card), suppress_narration=False):     # the owner's own task: the narrator speaks
             key = _note_key(card)
             _noted[key] = _noted.get(key, 0) + 1
             task_cards.change(card["id"], told=task_cards.now_iso())

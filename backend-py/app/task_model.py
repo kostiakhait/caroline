@@ -6,24 +6,22 @@ hold_of(tab) answers what the ladder (chat_session_mixins/ladder.py) asks at eve
 and so which model it stands on. Nothing said inside the task changes it -- not a check, a note, a report, a clarification.
 It may be raised once, to the strongest model allowed, when the executor plainly fails.
 
-The dialogue of a tab is held too: it talks, hands tasks out and accepts them on one model. It goes up when it is to accept
-work made on a stronger one, and never comes down by itself."""
+The dialogue of a tab is held too: it talks, hands tasks out and accepts them on one model, always the same. Only an answer
+stopped by a safety filter, and the taking of what agents sent the tab (plan 1e), are given by a stronger one."""
 
 from __future__ import annotations
 
 import json
-import re
 from pathlib import Path
 from typing import Any
 
-from app import claude_ladder, product_role, pseudo_tab, tab_profile, task_cards
+from app import claude_ladder, file_mirror, product_role, pseudo_tab, tab_profile, task_cards
 from app import workspace_dir as _ws
 from app.logging_setup import log_event
 
 
 # The first words of every note app/task_executors.py gives to the dialogue about a task (a result to accept, a question).
 NOTE_HEADER = "[Your tasks]"
-_ID = re.compile(r"\btk-[0-9a-f]{10}\b")
 
 
 def enabled(tab_id: str | None) -> bool:
@@ -74,8 +72,8 @@ class DialogueHold:
 
     def _load(self) -> dict[str, Any]:
         try:
-            data = json.loads(self._path.read_text(encoding="utf-8"))
-        except (OSError, ValueError):
+            data = json.loads(file_mirror.read_text(self._path) or "")
+        except ValueError:
             return {}
         return data if isinstance(data, dict) else {}
 
@@ -83,13 +81,14 @@ class DialogueHold:
         return "strong"
 
     def rest(self, cold: bool) -> None:
-        """Raised for an acceptance, it goes back when that costs nothing: the cache has gone cold, so the next turn writes
+        """Moved up for a turn, it goes back when that costs nothing: the cache has gone cold, so the next turn writes
         the context anew on any model."""
         if cold and self._load().get("up"):
             self.forget()
 
     def forget(self) -> None:
         self._path.unlink(missing_ok=True)
+        file_mirror.note_removed(self._path)
 
     def model(self, mode: str) -> str | None:
         data = self._load()
@@ -104,9 +103,10 @@ class DialogueHold:
         same = data.get("mode") == mode
         keep_raised = data.get("raised") if same else None
         self._path.parent.mkdir(parents=True, exist_ok=True)
-        self._path.write_text(json.dumps({"mode": mode, "model": model, "raised": raised[:300] or keep_raised,
-                                          "up": bool(same and data.get("model"))}, ensure_ascii=False) + "\n",
-                              encoding="utf-8")
+        text = json.dumps({"mode": mode, "model": model, "raised": raised[:300] or keep_raised,
+                                          "up": bool(same and data.get("model"))}, ensure_ascii=False) + "\n"
+        self._path.write_text(text, encoding="utf-8")
+        file_mirror.note_written(self._path, text)
 
 
 def card_of_tab(tab_id: str | None) -> dict[str, Any] | None:
@@ -138,18 +138,8 @@ def is_note(text: str) -> bool:
     return NOTE_HEADER in (text or "")
 
 
-def floor_of_note(text: str, mode: str, rungs: tuple[str, ...]) -> int:
-    """Work is accepted on a model no weaker than the one it was made on: the rung of a note's task, 0 for any other turn."""
-    found = _ID.search(text) if is_note(text) else None
-    card = task_cards.load(found.group(0)) if found else None
-    if card is None or card["state"] != task_cards.ACCEPTANCE:
-        return 0
-    made_on = claude_ladder.rung_index(card.get("model"), rungs) if card.get("modelMode") == mode else None
-    return made_on if made_on is not None else task_cards.rung_of(card.get("level") or "strong", len(rungs))
-
-
 def rungs_for_turn(hold: "CardHold | DialogueHold", mode: str, rungs: tuple[str, ...], floor: int) -> tuple[str, ...]:
-    """The ladder of this turn: the held model alone, or with the strongest above it while the one raise is not spent. The
+    """The ladder of this turn: the held model alone, or with the strongest above it while a task's one raise is not spent. The
     first turn of the task settles the model."""
     held = claude_ladder.rung_index(hold.model(mode), rungs)
     top = len(rungs) - 1
@@ -157,6 +147,6 @@ def rungs_for_turn(hold: "CardHold | DialogueHold", mode: str, rungs: tuple[str,
     if held != place:
         hold.keep(mode, rungs[place])
         log_event("engine", "task_model_held", key=hold.key, mode=mode, model=rungs[place], was=rungs[held] if held is not None else None)
-    if place == top or hold.raised(mode):
+    if place == top or hold.raised(mode) or isinstance(hold, DialogueHold):
         return (rungs[place],)
     return (rungs[place], rungs[top])

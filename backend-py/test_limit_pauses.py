@@ -53,3 +53,10 @@ def test_a_pause_survives_a_restart():
     lp.hit("openai", "1", "x")
     lp.reset_for_tests()
     assert lp.paused("openai") and lp.probe_due("openai")
+
+
+def test_a_refusal_whose_reset_time_has_passed_is_no_limit_any_more():
+    now = lp.time.time()
+    assert lp.still_rejected({"status": "rejected", "resets_at": now + 60}) and lp.still_rejected({"status": "rejected", "resets_at": None})
+    assert not lp.still_rejected({"status": "rejected", "resets_at": now - 1})
+    assert not lp.still_rejected({"status": "allowed"}) and not lp.still_rejected(None)

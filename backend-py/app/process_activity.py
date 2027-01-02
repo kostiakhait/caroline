@@ -178,6 +178,10 @@ class ProcessActivityMonitor:
             self._last_activity_at = time.monotonic()
         return active
 
+    def restart_clock(self) -> None:
+        """The process was idle because it was given nothing to do: that time is no silence."""
+        self._last_activity_at = time.monotonic()
+
     def seconds_since_last_activity(self) -> float:
         return time.monotonic() - self._last_activity_at
 

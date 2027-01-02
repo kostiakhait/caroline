@@ -93,15 +93,6 @@ class LadderMixin:
         if wire is not None:
             await self.send({"type": "sdk_message", "message": wire, "isVoice": False})
 
-    async def say_by_code(self, text: str) -> None:
-        """A line of the product's own to the owner (the limit is used up), in his language, which no reply check may withhold."""
-        wire = await self._translate_wire_visible_text({
-            "type": "assistant", "parent_tool_use_id": None,
-            "message": {"role": "assistant", "content": [{"type": "text", "text": text}]},
-        }, must_show=True)
-        if wire is not None:
-            await self.send({"type": "sdk_message", "message": wire, "isVoice": False})
-
     def _rung_advice_begin(self, item: dict[str, Any]) -> None:
         """Starts the start-rung advice for a real user's message as soon as _input_stream takes it, so it runs
         alongside the memory advisor; _ladder_before_yield waits for it. Internal notes and the ladder's own
@@ -187,7 +178,7 @@ class LadderMixin:
     def _refusal_can_move_up(self) -> bool:
         top = len(self._ladder_ceiling(claude_ladder.RUNGS)) - 1   # an agent's highest model bounds this step too
         turn = self._ladder
-        if turn is not None and turn.active and turn.hold is not None:
+        if turn is not None and turn.active and isinstance(turn.hold, task_model.CardHold):
             return getattr(self, "engine_kind", "") == "claude" and not turn.is_top
         return getattr(self, "engine_kind", "") == "claude" and self._refused_rung() < top
 
@@ -201,7 +192,12 @@ class LadderMixin:
         turn = self._ladder if self._ladder is not None and self._ladder.active else None
         top = len(self._ladder_ceiling(claude_ladder.RUNGS)) - 1
         higher = claude_ladder.RUNGS[refused + 1] if refused < top else None
-        if turn is not None and turn.hold is not None:
+        if turn is not None and isinstance(turn.hold, task_model.DialogueHold):
+            # The dialogue keeps one model; only a refusal by a filter takes it to another, since it has no answer otherwise.
+            higher = claude_ladder.RUNGS[top] if refused < top else None
+            if higher is not None:
+                turn.rungs, turn.rung = (turn.model, higher), 0
+        elif turn is not None and turn.hold is not None:
             higher = None if turn.is_top else turn.rungs[-1]     # a held task goes to the strongest at once, and once
         if higher is None or not await self._ladder_set_model(higher):
             await self._send_refusal_explanation()  # no model to hand it to: never leave the user without a word
@@ -291,7 +287,7 @@ class LadderMixin:
                 mode = self._ladder_mode()
                 last = self._ladder_last_result_at
                 hold.rest(last is None or time.monotonic() - last > claude_ladder.CACHE_TTL_S)
-                floor = max(floor, self._refusal_floor, task_model.floor_of_note(text, mode, rungs))
+                floor = max(floor, self._refusal_floor)
                 # One task, one model (app/task_model.py): the advice above only says whether the turn may act for the user.
                 turn = claude_ladder.LadderTurn(user_text=text, real_user=real_user, stall_step=True, hold=hold,
                                                 rungs=task_model.rungs_for_turn(hold, mode, rungs, floor))

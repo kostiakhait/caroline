@@ -74,13 +74,15 @@ A tab of the secretary is a dialogue. It understands, hands out, accepts and rep
   agent's task queues; an urgent one goes first at the next written step.
 * **One session, one model per task.** `task.model` picks the level once, `LadderMixin` holds it (`task_model.hold_of`). Checks,
   notes and clarifications change nothing. It rises once, to the strongest model, when the executor plainly fails (stuck, refused,
-  or sent back twice). The dialogue has a held model too; it rises to accept work made on a stronger one and goes back when its
-  cache is cold.
-* **Back to the owner.** One note at a time, only between turns: a result to check, one question, a task that does not move. The
+  or sent back twice). The dialogue keeps one model; only an answer stopped by a safety filter and the taking of what agents sent
+  the tab go to a stronger one, and it comes back when its cache is cold.
+* **Back to the owner.** One note at a time, only between turns: a result to check or one question. The
   dialogue checks the result itself and calls `task_accept` or `task_return`.
-* **Limits and accounts** (`limit_pauses.py`): one pause per mode and account, told once, probed by one session every 90 s. When
-  the limit is back or the account is another one, work goes on one piece per tick, by importance; on another account in a new
-  session, from the card.
+* **Limits and accounts** (`limit_pauses.py`): one pause per mode and account, probed by one session every 90 s. It is shown on the
+  status bar only, never in the chat; a session that waits is not hung (`_check_hang`). When the limit is back or the account is
+  another one, work goes on one piece per tick, by importance, in the same sessions.
+* **Context.** A task goes on in its own session after a failure, on another account, without its agent, in another tab; its size
+  is kept by compaction. Another engine cannot open that session: the new one is given its whole record (`earlier_session`).
 * **Restart.** An executor that vanished is resumed from its session, or from the card when there is none. An action recorded as
   done or with an unknown outcome is not made again (`operations.dispatch`).
 * **Stop** on a tab cuts its tasks off; they wait for the owner's word.

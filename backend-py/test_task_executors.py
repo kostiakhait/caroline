@@ -172,7 +172,7 @@ def test_a_session_with_work_in_the_background_is_kept(w, monkeypatch):
     asyncio.run(go())
 
 
-def test_failing_turns_are_tried_again_and_the_owner_hears_after_the_third(w):
+def test_failing_turns_are_tried_again_and_nothing_of_it_goes_to_the_chat(w):
     async def go():
         card = task()
         for _ in range(3):
@@ -181,7 +181,7 @@ def test_failing_turns_are_tried_again_and_the_owner_hears_after_the_third(w):
             tc.change(card["id"], retryAfter=None)
         tc.change(card["id"], retryAfter=te._iso_in(60))
         await w.step(2)
-        assert state(card) == tc.QUEUED and len(w.tabs["1"].notes) == 1 and "does not move" in w.tabs["1"].notes[0]
+        assert state(card) == tc.QUEUED and w.tabs["1"].notes == []
     asyncio.run(go())
 
 
@@ -346,9 +346,10 @@ def test_a_task_taken_from_its_agent_goes_on_without_it(w):
         rec = agent()
         card = task(agent=rec["id"])
         await w.step()
+        session = w.work(rec["id"]).session_id
         te.move(card["id"], "worker")
         await w.step()
-        assert w.work(rec["id"]) is None and w.work(card["id"]) is not None and w.work(card["id"]).resumed is None
+        assert w.work(rec["id"]) is None and w.work(card["id"]).resumed == session      # it knows all the agent knew
     asyncio.run(go())
 
 

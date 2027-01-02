@@ -74,3 +74,21 @@ def test_ids_from_outside_reach_nothing_else():
 @pytest.mark.parametrize("level,places", [("light", [0, 0]), ("strongest", [2, 1])])
 def test_the_level_is_a_place_on_any_ladder(level, places):
     assert [tc.rung_of(level, 3), tc.rung_of(level, 2)] == places
+
+
+def test_on_the_loop_cards_are_read_from_memory(monkeypatch):
+    from pathlib import Path
+
+    card = tc.create("1", "t", "do it")
+    closed = tc.create("1", "old", "done long ago")
+    tc.set_state(closed["id"], tc.DONE)
+    tc.reset_for_tests()
+    assert [c["id"] for c in tc.all_open()] == [card["id"]]             # from the disk, once
+
+    def no_disk(*_a, **_k):
+        raise AssertionError("the disk was read")
+
+    monkeypatch.setattr(Path, "read_text", no_disk)
+    monkeypatch.setattr(Path, "iterdir", no_disk)
+    tc.note_step(card["id"], "one", "two")
+    assert tc.load(card["id"])["next"] == "two" and tc.open_of_tab("1") and [c["id"] for c in tc.closed_of_tab("1")] == [closed["id"]]

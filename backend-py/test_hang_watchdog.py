@@ -149,3 +149,36 @@ def test_the_sw_mode_limit_for_one_turn_is_off_only_in_the_game_constructor(monk
             asyncio.run(attempt)
         assert stalled.value.kind == "absolute"
 
+
+def test_a_tab_that_waits_for_the_limit_never_hangs_however_long_it_lasts(monkeypatch):
+    from app import limit_pauses
+
+    tab = Tab(turn_age_s=5 * 3600)
+    tab.api_retry_timer = limit_pauses.LimitWait("claude", tab.tab_id, lambda: None, dialogue=True)
+    check(monkeypatch, tab)
+    tab.api_retry_timer.cancel()
+    assert tab.client.interrupts == 0 and tab.injected == [] and tab.hang_count == 0
+
+
+def test_after_the_wait_the_clocks_start_anew(tmp_path, monkeypatch):
+    from app import limit_pauses, product_role, task_model
+    from app.chat_session import ChatSession
+
+    async def go():
+        async def send(_envelope):
+            pass
+
+        s = ChatSession(tab_id="2", workspace_dir=str(tmp_path), send=send)
+        monkeypatch.setattr(product_role, "self_resume_applies", lambda *_a: True)
+        monkeypatch.setattr(task_model, "enabled", lambda _tab: True)
+        notes = []
+        monkeypatch.setattr(s, "inject_own_note", lambda text, *a, **k: notes.append(text))
+        limit_pauses.activate()
+        s.turn_pending = True
+        s.turn_pending_since = time.monotonic() - 5 * 3600
+        s._schedule_api_retry("rate_limit_rejected:test", False)
+        assert s._waits_for_limit()
+        s.api_retry_timer.go()
+        assert notes and not s._waits_for_limit() and time.monotonic() - s.turn_pending_since < 5
+    asyncio.run(go())
+    limit_pauses.reset_for_tests()

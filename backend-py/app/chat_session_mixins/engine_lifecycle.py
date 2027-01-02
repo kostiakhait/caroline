@@ -1257,6 +1257,7 @@ class EngineLifecycleMixin:
 
                         elif not message.error and not self.forced_compaction_result_pending:
                             limit_pauses.answered(limit_pauses.mode_of(self))     # a real answer: the limit, if it was one, is back
+                            self.last_rate_limit_info = None
 
                     # --- structured rate-limit event ---
                     if isinstance(message, RateLimitEvent):
@@ -1947,7 +1948,7 @@ class EngineLifecycleMixin:
                     self._schedule_api_retry("api_retry:rate_limit", self.turn_is_voice)
                     continue
 
-                if self.last_rate_limit_info and self.last_rate_limit_info.get("status") == "rejected":
+                if limit_pauses.still_rejected(self.last_rate_limit_info):
                     log_event("engine", "silent_death_rate_limit_rejected", tab_id=self.tab_id)
                     self.turn_pending = False
                     clear_pending_turn(self.workspace_dir, self.tab_id)
