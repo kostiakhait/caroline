@@ -86,7 +86,12 @@ class RetryReconnectMixin:
         else:
             await self._apply_conn_state("connected")
         if self.client:
-            self.force_restart()     # a fresh CLI process reads the new login; the queue below waits for it
+            # A fresh CLI process reads the new login. The broken turn is among the held ones, so it is not pending here
+            # any more (the end of the old process would replay it, and it would be done twice), and the old process is
+            # closed first (it would take the first message of the queue with it).
+            self.turn_pending = False
+            self.pending_user_text, self.pending_attachments = None, []
+            await self._safe_disconnect(self.client)
         for item in held:
             self.submit(**item)
 

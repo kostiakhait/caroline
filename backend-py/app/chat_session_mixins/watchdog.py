@@ -442,8 +442,11 @@ class WatchdogMixin:
             # completely separate stall detection for this turn -- _TurnStalled/
             # STALL_TIMEOUT_S). Skip entirely; nothing here applies to this mode.
             return
-        if self.client is None and self._login_blocked():
-            return      # no engine runs while the tab waits signed out (an SW tab without its model key): nothing can hang
+        if self._login_blocked():
+            # The turn stays pending for as long as the tab waits signed out, engine process or not: nothing can hang.
+            # Live 2027-01-02: every tab with an expired sign-in was interrupted after 90 s and restarted, over and over.
+            self.hang_interrupted_at = self.hang_interrupt_reason = None
+            return
         if self._waits_for_limit():
             self.hang_interrupted_at = self.hang_interrupt_reason = None
             return      # its turn stays pending for as long as the limit lasts

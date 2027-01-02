@@ -58,6 +58,10 @@ class Tab(WatchdogMixin):
         self._process_activity_monitor = Monitor()
         self.client = Client()
         self.injected = []
+        self.signed_out = False
+
+    def _login_blocked(self):
+        return self.signed_out
 
     def inject_own_note(self, text, *a, **k):   # her own notes (2026-12-29): the same, without the guard
         return self.inject_proactive(text)
@@ -218,3 +222,11 @@ def test_a_broken_turn_goes_on_as_before(monkeypatch):
 def test_an_engine_switch_on_an_idle_tab_has_no_narrator(monkeypatch):
     notes, _tab = failed(monkeypatch, pending=False, switch=("claude", "openai"))
     assert notes == [{"suppress_narration": True}]
+
+
+def test_a_tab_that_waits_for_the_sign_in_never_hangs(monkeypatch):
+    """2027-01-02, live: interrupted after 90 s and restarted every 111 s in every tab, though only a sign-in helps."""
+    tab = Tab(4000)
+    tab.signed_out = True
+    check(monkeypatch, tab)
+    assert tab.client.interrupts == 0 and tab.injected == [] and tab.hang_count == 0

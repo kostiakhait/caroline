@@ -166,3 +166,24 @@ def test_a_note_that_waited_is_still_not_for_the_narrator(session, monkeypatch, 
 
     asyncio.run(go())
     assert session.turn_pending and session.current_turn_suppress_narration is True
+
+
+def test_the_broken_turn_goes_on_once_and_only_after_the_old_process_is_closed(session, monkeypatch):
+    """It was pending and held at once: the end of the old process replayed it, and the queue brought it a second time."""
+    logged_in(monkeypatch, "own-anthropic-oauth")
+    order = []
+
+    class Old:
+        async def disconnect(self):
+            order.append(("closed", session.turn_pending, session.pending_user_text))
+
+    async def go():
+        session.client = Old()
+        session.turn_pending = True
+        session.pending_user_text, session.pending_is_real_user = "pay the bill", True
+        session._hold_broken_turn_for_login()
+        session.submit = lambda text, *a, **k: order.append(text)
+        assert await session._check_login_restored(force=True) is True
+
+    asyncio.run(go())
+    assert order == [("closed", False, None), "pay the bill"]
