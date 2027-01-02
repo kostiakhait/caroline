@@ -182,3 +182,39 @@ def test_after_the_wait_the_clocks_start_anew(tmp_path, monkeypatch):
         assert notes and not s._waits_for_limit() and time.monotonic() - s.turn_pending_since < 5
     asyncio.run(go())
     limit_pauses.reset_for_tests()
+
+
+def failed(monkeypatch, *, pending, switch=None):
+    """_handle_failure on a tab whose engine process has ended: (the notes it put in with their arguments, the tab)."""
+    monkeypatch.setattr(watchdog, "load_chat_mode", lambda *a: "claude")
+    monkeypatch.setattr(watchdog.sw_codex, "small_model", lambda mode: False)
+    monkeypatch.setattr(watchdog, "current_language_name", lambda *a: "Russian")
+    monkeypatch.setattr(watchdog, "refresh_language_in_background", lambda *a: None)
+    tab = Tab(5)
+    tab.turn_pending = pending
+    tab.forced_compaction_result_pending = False
+    tab.restart_engine_switch = switch
+    tab.restart_timestamps = []
+    tab.pending_user_text = None
+    tab.last_saved_session_id = None
+    tab.states, notes = [], []
+    tab._clear_mcp_reconnect_timers = lambda: None
+    tab._set_conn_state = lambda kind, *a, **k: tab.states.append(kind)
+    tab.inject_own_note = lambda text, **k: notes.append(k)
+    asyncio.run(tab._handle_failure(RuntimeError("codex process ended unexpectedly")))
+    return notes, tab
+
+
+def test_an_idle_tab_whose_process_ended_gets_no_turn(monkeypatch):
+    notes, tab = failed(monkeypatch, pending=False)
+    assert notes == [] and tab.states == ["connected"]
+
+
+def test_a_broken_turn_goes_on_as_before(monkeypatch):
+    notes, tab = failed(monkeypatch, pending=True)
+    assert notes == [{}] and tab.states == ["restarting"]
+
+
+def test_an_engine_switch_on_an_idle_tab_has_no_narrator(monkeypatch):
+    notes, _tab = failed(monkeypatch, pending=False, switch=("claude", "openai"))
+    assert notes == [{"suppress_narration": True}]

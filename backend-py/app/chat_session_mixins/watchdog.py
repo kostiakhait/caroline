@@ -697,6 +697,7 @@ class WatchdogMixin:
             "engine", "handle_failure_entered", tab_id=self.tab_id, hang_count=self.hang_count,
             turn_pending=self.turn_pending, error=str(exc), error_chain=_format_exception_chain(exc),
         )
+        was_idle = not self.turn_pending
         # Where the failure was raised: error/error_chain alone could not locate it (a bare
         # "'str' object has no attribute 'get'" on 2026-10-27 gave no file or line).
         import traceback as _traceback
@@ -775,6 +776,13 @@ class WatchdogMixin:
                 f"-- retrying in {RESTART_BACKOFF_MS // 1000}s",
             )
             await asyncio.sleep(RESTART_BACKOFF_MS / 1000)
+        if was_idle and self.pending_user_text is None and not engine_switch:
+            # Nothing was under way, so nothing was broken off: the run loop builds a new process and the tab stays idle.
+            # Seen on 2027-01-02: RoCat was closed, an idle tab's process ended with it, the "continue or stay silent" note
+            # became a turn of its own, and the narrator told the owner she was "still working on your request".
+            log_event("engine", "idle_process_ended_no_turn", tab_id=self.tab_id, error=str(exc))
+            self._set_conn_state("connected")
+            return
         self._set_conn_state("restarting", str(exc))
         # Per explicit instruction (2026-09-10, revised 2026-09-15): a
         # genuinely slow-but-alive tool call (a recursive grep/filesystem
@@ -871,6 +879,8 @@ class WatchdogMixin:
             else:
                 log_event("engine", "handle_failure_continue_or_silent_nudge", tab_id=self.tab_id, lang=lang)
                 refresh_language_in_background(self.last_saved_session_id, self.tab_id)
-                self.inject_own_note(f"{watchdog_note}\n\n{CONTINUE_OR_SILENT_NUDGE_TEMPLATE.format(language=lang)}")
+                # An engine switch on an idle tab: no work of the owner's is under way, the narrator has nothing to tell.
+                silent = {"suppress_narration": True} if was_idle else {}
+                self.inject_own_note(f"{watchdog_note}\n\n{CONTINUE_OR_SILENT_NUDGE_TEMPLATE.format(language=lang)}", **silent)
         log_event("engine", "handle_failure_done", tab_id=self.tab_id)
     # edition:end
