@@ -350,16 +350,28 @@ async def _call_with_funds_wait(call_fn: Callable[[], "asyncio.Future[str]"], ta
             return result
         mark_funds_exhausted(reason)
         log_event("engine", "small_model_funds_exhausted", tab_id=tab_id, reason=reason, waited_s=round(waited_s))
-        emit(f"The balance is insufficient ({reason}) -- waiting for a top-up.")
+        balance = _balance_named(reason)
+        emit(f"{balance[0].upper()}{balance[1:]} has run out -- waiting for a top-up.")
         if waited_s >= _FUNDS_EXHAUSTED_MAX_WAIT_S:
             raise _FundsExhaustedGivingUp(reason)
         await asyncio.sleep(_FUNDS_EXHAUSTED_RETRY_INTERVAL_S)
         waited_s += _FUNDS_EXHAUSTED_RETRY_INTERVAL_S
 
 
+def _balance_named(reason: str) -> str:
+    """Which balance ran out, in words for the person: the reason itself ("SquirrelWisdom returned 402 Insufficient
+    funds: ...", "Agent error: OpenRouter returned 402 ...") is for the log and the status bar. Seen live 2026-12 to
+    2027-01, every hour: it went to the chat inside the answer, and "Ошибка агента: SquirrelWisdom вернул 402" was what
+    the person read (reply.review's rewrites of it were thrown away by its own check)."""
+    low = reason.lower()
+    if "piastre" in low or "squirrelwisdom" in low:
+        return "the SquirrelWisdom piastre balance"
+    return "the balance"
+
+
 def _funds_exhausted_final_answer(reason: str) -> str:
     return (
-        f"I can't answer right now -- the balance has run out ({reason}). "
+        f"I can't answer right now -- {_balance_named(reason)} has run out. "
         "Once it is topped up, everything will work as before."
     )
 
